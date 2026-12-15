@@ -1,0 +1,10 @@
+services:
+  linejudge-bridge:
+    build: .
+    container_name: linejudge-bridge
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    volumes:
+      - ./secrets:/app/secrets:ro

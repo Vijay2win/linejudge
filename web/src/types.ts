@@ -1,0 +1,115 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export interface BridgeStatus {
+  online: boolean;
+  worker_connected?: boolean;
+  hostname?: string;
+  version?: string;
+  apns_enabled?: boolean;
+  last_seen?: Timestamp | null;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  text: string;
+  status: 'pending' | 'processing' | 'answered' | 'error';
+  requested_by: string;
+  channel?: 'web' | 'telegram' | 'tennis_web';
+  created_at?: Timestamp | null;
+  reply?: string;
+  actions?: string[];
+  snapshot_data_url?: string;
+  error?: string;
+  latency_ms?: number;
+}
+
+export interface TennisLineCall {
+  verdict: 'IN' | 'OUT' | 'UNCLEAR';
+  confidence: number;
+  line_name?: string;
+  margin?: string;
+  explanation: string;
+  coaching_tip?: string;
+  watch_message?: string;
+  snapshot_data_url?: string;
+  timestamp_sec?: number;
+  shot_type?: string;
+  est_speed_mph?: number;
+  court_xy?: [number, number] | null;
+}
+
+export interface TennisShotPlacement {
+  x: number;
+  y: number;
+  shot_type: string;
+  outcome: 'in' | 'out' | 'winner' | 'error';
+  speed_mph?: number;
+}
+
+export interface TennisShotBreakdown {
+  forehands?: number;
+  backhands?: number;
+  serves?: number;
+  volleys?: number;
+  overheads?: number;
+  avg_forehand_mph?: number;
+  avg_backhand_mph?: number;
+  max_serve_mph?: number;
+  deep_shot_pct?: number;
+  net_approaches?: number;
+}
+
+export interface TennisHighlightItem {
+  timestamp_sec?: number;
+  frame_index?: number;
+  shot_type?: string;
+  speed_mph?: number;
+  title: string;
+  note: string;
+  fix?: string;
+  thumbnail_data_url?: string;
+}
+
+export interface TennisSessionRecord {
+  session_id: string;
+  title: string;
+  overall_grade: string;
+  summary: string;
+  metrics?: {
+    consistency_score?: number;
+    footwork_score?: number;
+    positioning_score?: number;
+    estimated_rallies?: number;
+    avg_rally_shots?: number;
+  };
+  shot_breakdown?: TennisShotBreakdown;
+  shot_placements?: TennisShotPlacement[];
+  highlights?: TennisHighlightItem[];
+  lowlights?: TennisHighlightItem[];
+  drills?: string[];
+  line_calls?: TennisLineCall[];
+  match_score?: {
+    summary: string;
+    sets_me?: number;
+    sets_opp?: number;
+    games_me?: number;
+    games_opp?: number;
+    completed_sets?: Array<{ me: number; opp: number }>;
+  };
+  live_stats?: {
+    firstServesIn?: number;
+    firstServesTotal?: number;
+    secondServesIn?: number;
+    secondServesTotal?: number;
+    aces?: number;
+    doubleFaults?: number;
+    winnersMe?: number;
+    winnersOpp?: number;
+    unforcedErrorsMe?: number;
+    unforcedErrorsOpp?: number;
+    pointsPlayed?: number;
+  };
+  duration_sec?: number;
+  source?: string;
+  created_at?: Timestamp | null;
+}

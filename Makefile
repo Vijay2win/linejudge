@@ -1,0 +1,46 @@
+.PHONY: help test test-python test-web test-e2e check-secrets validate-caltennis ios-build ios-open deploy-web deploy-worker deploy-bridge
+
+help:
+	@echo "LineJudge — Available Targets:"
+	@echo "  make test                Run all Python unit tests, web build, and secret-leak check"
+	@echo "  make test-e2e            Run full Chrome E2E test with piped caltennis video + live Spark VLM"
+	@echo "  make validate-caltennis  Run live Spark line-call accuracy benchmark on demalenk/caltennis"
+	@echo "  make ios-build           Generate & compile the native LineJudge iPhone app (ios/LineJudge.xcodeproj)"
+	@echo "  make ios-open            Open LineJudge.xcodeproj in Xcode to run/install on your iPhone"
+	@echo "  make deploy-web          Build and deploy Firebase Hosting + Firestore rules"
+	@echo "  make deploy-worker       Sync & rebuild linejudge-worker (port 8096) on vijay@spark"
+	@echo "  make deploy-bridge       Sync & rebuild linejudge-bridge on vijay@spark"
+
+test:
+	./scripts/run-tests.sh
+
+test-python:
+	./scripts/run-tests.sh --python-only
+
+test-web:
+	cd web && npm run build
+
+test-e2e:
+	node scripts/e2e-web-test.mjs
+
+check-secrets:
+	./scripts/run-tests.sh --secrets-only
+
+validate-caltennis:
+	ssh "$${SPARK_HOST:-vijay@spark}" 'SANAHOME_WORKER_URL=http://127.0.0.1:8096 python3 -' < scripts/validate-caltennis.py
+
+ios-build:
+	cd ios && xcodegen generate && xcodebuild -project LineJudge.xcodeproj -scheme LineJudge -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+
+ios-open:
+	cd ios && xcodegen generate && open LineJudge.xcodeproj
+
+deploy-web:
+	cd web && npm run build
+	firebase deploy
+
+deploy-worker:
+	./scripts/deploy-worker.sh
+
+deploy-bridge:
+	./scripts/deploy-bridge.sh

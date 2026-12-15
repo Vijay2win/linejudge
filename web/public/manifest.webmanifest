@@ -1,0 +1,10 @@
+{
+  "name": "LineJudge",
+  "short_name": "LineJudge",
+  "description": "Local DGX Spark AI Tennis Line Judge, Live Scoreboard & Match Coach",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0e13",
+  "theme_color": "#0c0e13",
+  "orientation": "any"
+}

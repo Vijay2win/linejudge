@@ -1,0 +1,3910 @@
+:root {
+  color-scheme: dark;
+  --bg: #0c0e13;
+  --surface: #171a22;
+  --surface-elevated: #202532;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --text: #f5f7fb;
+  --muted: #94a1b8;
+  --accent: #3b82f6;
+  --accent-glow: rgba(59, 130, 246, 0.34);
+  --on-bg: rgba(251, 191, 36, 0.14);
+  --on-border: rgba(251, 191, 36, 0.52);
+  --green: #22c55e;
+  --amber: #f59e0b;
+  --red: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  width: 100%;
+  overflow-x: clip;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+/* Auth / Center Screen */
+.center-screen {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  gap: 16px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 24px;
+  padding: 36px 32px;
+  text-align: center;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.auth-card h1 {
+  margin: 12px 0 10px;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.auth-badge {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  padding: 6px 14px;
+  border-radius: 999px;
+}
+
+.auth-badge.danger {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.muted {
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 0 0 24px;
+}
+
+.alert-error {
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  font-size: 14px;
+}
+
+.btn-primary-lg,
+.btn-secondary-lg {
+  width: 100%;
+  min-height: 62px;
+  border-radius: 16px;
+  border: none;
+  font-size: 19px;
+  font-weight: 650;
+  transition: transform 0.08s ease;
+}
+
+.btn-primary-lg {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 10px 28px var(--accent-glow);
+}
+
+.btn-primary-lg:active:not(:disabled),
+.btn-secondary-lg:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-secondary-lg {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+.btn-link {
+  margin-top: 14px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  padding: 10px 14px;
+}
+
+/* Tesla Native App Shell */
+.tesla-shell {
+  min-height: 100dvh;
+  width: 100%;
+  overflow-x: clip;
+  display: flex;
+  flex-direction: column;
+  padding: calc(18px + env(safe-area-inset-top)) 28px calc(24px + env(safe-area-inset-bottom));
+  max-width: 1320px;
+  margin: 0 auto;
+}
+
+.tesla-bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.tesla-bar-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.tesla-bar-right {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Tesla Segmented Control */
+.tesla-tabs {
+  display: inline-flex;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  gap: 4px;
+}
+
+.tesla-tab {
+  position: relative;
+  min-width: 112px;
+  min-height: 46px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.tab-mob-icon {
+  display: none;
+}
+
+.tesla-tab.is-active {
+  background: #2b3244;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.tab-count {
+  font-size: 13px;
+  font-weight: 700;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(251, 191, 36, 0.25);
+  color: #fde68a;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.status-online .status-dot {
+  background: var(--green);
+  box-shadow: 0 0 12px var(--green);
+}
+
+.status-degraded .status-dot {
+  background: var(--amber);
+  box-shadow: 0 0 12px var(--amber);
+}
+
+.status-offline .status-dot {
+  background: var(--red);
+  box-shadow: 0 0 12px var(--red);
+}
+
+.btn-ghost {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 10px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Primary Garage Stage (Centered, Full-Focus, Zero Scroll on Tesla) */
+.garage-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding-bottom: 16px;
+}
+
+.garage-mega-btn {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  max-width: 760px;
+  min-height: 320px;
+  border-radius: 36px;
+  border: 2px solid rgba(59, 130, 246, 0.55);
+  background: radial-gradient(circle at 30% 20%, #1e3154 0%, #131926 70%);
+  padding: 36px 42px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 36px;
+  text-align: left;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(96, 165, 250, 0.16);
+  transition: transform 0.08s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.garage-mega-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.garage-mega-btn.is-pending {
+  border-color: #60a5fa;
+}
+
+.garage-mega-btn.is-triggered {
+  border-color: rgba(34, 197, 94, 0.9);
+  background: radial-gradient(circle at 30% 20%, #14422c 0%, #0f1d17 70%);
+}
+
+.garage-mega-btn.is-offline {
+  opacity: 0.55;
+  border-color: rgba(239, 68, 68, 0.5);
+}
+
+.garage-mega-ring {
+  flex-shrink: 0;
+  width: 136px;
+  height: 136px;
+  border-radius: 50%;
+  background: rgba(59, 130, 246, 0.16);
+  border: 2px solid rgba(147, 197, 253, 0.38);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #93c5fd;
+  box-shadow: inset 0 0 28px rgba(59, 130, 246, 0.18);
+}
+
+.garage-mega-btn.is-triggered .garage-mega-ring {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(134, 239, 172, 0.55);
+  color: #86efac;
+}
+
+.garage-mega-ring .icon-svg {
+  width: 72px;
+  height: 72px;
+}
+
+.garage-mega-text {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.garage-mega-title {
+  font-size: 42px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.05;
+}
+
+.garage-mega-status {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  color: #bfdbfe;
+}
+
+.garage-mega-btn.is-triggered .garage-mega-status {
+  color: #bbf7d0;
+}
+
+.garage-mega-last {
+  font-size: 15px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.cooldown-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 9px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.cooldown-fill {
+  height: 100%;
+  background: var(--green);
+  transition: width 0.1s linear;
+}
+
+/* Quick Arrival Lights Strip */
+.arrival-strip {
+  width: 100%;
+  max-width: 760px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+
+.arrival-pill {
+  min-height: 84px;
+  border-radius: 22px;
+  padding: 0 22px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.arrival-pill:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.arrival-pill.is-on {
+  background: var(--on-bg);
+  border-color: var(--on-border);
+}
+
+.arrival-pill.is-unavailable {
+  opacity: 0.45;
+}
+
+.arrival-pill-icon {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.arrival-pill-icon .icon-svg {
+  width: 28px;
+  height: 28px;
+}
+
+.arrival-pill-name {
+  flex: 1;
+  text-align: left;
+  font-size: 19px;
+  font-weight: 650;
+}
+
+/* All Switches Tab */
+.switches-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-bottom: 24px;
+}
+
+.section-label {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+
+.device-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 14px;
+}
+
+.device-tile {
+  min-height: 112px;
+  border-radius: 22px;
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.device-tile:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.device-tile.is-on {
+  background: var(--on-bg);
+  border-color: var(--on-border);
+  box-shadow: 0 8px 24px rgba(251, 191, 36, 0.12);
+}
+
+.device-tile.is-unavailable {
+  opacity: 0.42;
+}
+
+.tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.tile-icon {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.tile-icon .icon-svg {
+  width: 28px;
+  height: 28px;
+}
+
+.tile-badge {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+}
+
+.tile-badge.on {
+  background: rgba(251, 191, 36, 0.25);
+  color: #fde68a;
+}
+
+.tile-name {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.25;
+  margin-top: 10px;
+}
+
+.empty-state {
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 22px;
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* Spinners */
+.spinner-xl,
+.spinner-lg,
+.spinner-sm {
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.18);
+  border-top-color: #93c5fd;
+  animation: spin 0.75s linear infinite;
+}
+
+.spinner-xl {
+  width: 54px;
+  height: 54px;
+  border-width: 4px;
+}
+
+.spinner-lg {
+  width: 38px;
+  height: 38px;
+}
+
+.spinner-sm {
+  width: 22px;
+  height: 22px;
+  border-width: 2.5px;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Cameras Multi-View Live Wall & Fullscreen Player */
+.cameras-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 16px;
+}
+
+.camera-wall-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+  width: 100%;
+}
+
+.camera-live-tile {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  background: #07090e;
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  transition: transform 0.08s ease, border-color 0.15s ease;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+.camera-live-tile:active {
+  transform: scale(0.985);
+  border-color: rgba(96, 165, 250, 0.75);
+}
+
+.camera-tile-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #05070b;
+}
+
+.camera-tile-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 7, 11, 0.72);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 14px;
+  color: #cbd5e1;
+}
+
+.camera-tile-hud {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  padding: 12px 14px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0) 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.camera-tile-name {
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.camera-tile-expand-hint {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  background: rgba(0, 0, 0, 0.52);
+  padding: 4px 10px;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+/* Fullscreen / Expanded Camera View */
+.camera-fullscreen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: #05070b;
+  display: flex;
+  flex-direction: column;
+}
+
+.camera-fs-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: calc(12px + env(safe-area-inset-top)) 18px 12px;
+  background: rgba(12, 14, 19, 0.94);
+  border-bottom: 1px solid var(--border);
+}
+
+.camera-fs-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.camera-player-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.btn-cam-back {
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+  border-radius: 12px;
+  padding: 10px 16px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.live-badge {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.live-badge.is-live {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+}
+
+.live-badge.is-offline {
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
+.camera-offline-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.camera-offline-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.btn-cam-retry {
+  margin-top: 4px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.22);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.camera-player-title {
+  font-size: 20px;
+  font-weight: 750;
+}
+
+.camera-player-sub {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.camera-player-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-cam-ctrl {
+  border-radius: 12px;
+  padding: 10px 15px;
+  font-size: 14px;
+  font-weight: 650;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.camera-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.camera-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 7, 11, 0.72);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  font-size: 16px;
+  color: #cbd5e1;
+}
+
+/* Toast */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  padding: 14px 24px;
+  border-radius: 16px;
+  font-size: 16px;
+  font-weight: 600;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+  z-index: 50;
+  max-width: 92vw;
+  text-align: center;
+}
+
+.toast-success {
+  background: #14532d;
+  border: 1px solid #22c55e;
+  color: #dcfce7;
+}
+
+.toast-error {
+  background: #7f1d1d;
+  border: 1px solid #ef4444;
+  color: #fee2e2;
+}
+
+.toast-info {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+/* SanaHome Chat Stage */
+.chat-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.chat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.chat-chip {
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  transition: transform 0.08s ease, border-color 0.15s ease;
+}
+
+.chat-chip:active:not(:disabled) {
+  transform: scale(0.97);
+  border-color: rgba(96, 165, 250, 0.75);
+}
+
+.chat-feed {
+  flex: 1;
+  min-height: 280px;
+  max-height: 58vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 22px;
+  background: rgba(17, 21, 30, 0.78);
+  border: 1px solid var(--border);
+}
+
+.chat-empty {
+  margin: auto;
+  text-align: center;
+  max-width: 520px;
+  padding: 20px;
+}
+
+.chat-empty-title {
+  font-size: 24px;
+  font-weight: 750;
+  margin-bottom: 8px;
+}
+
+.chat-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-bubble {
+  max-width: 82%;
+  padding: 13px 16px;
+  border-radius: 18px;
+  font-size: 16px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-bubble-user {
+  align-self: flex-end;
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+  color: #ffffff;
+  border-bottom-right-radius: 6px;
+}
+
+.chat-bubble-assistant {
+  align-self: flex-start;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  border-bottom-left-radius: 6px;
+}
+
+.chat-bubble-assistant.is-error {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(127, 29, 29, 0.25);
+}
+
+.chat-thinking {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.chat-action-pill {
+  font-size: 12px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #bbf7d0;
+}
+
+.chat-snapshot-wrap {
+  margin-top: 10px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.chat-snapshot-img {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  height: auto;
+}
+
+.chat-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.chat-error-bar {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(127, 29, 29, 0.35);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fecaca;
+  font-size: 14px;
+}
+
+.chat-composer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.chat-input {
+  flex: 1;
+  min-height: 54px;
+  padding: 0 18px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 16px;
+  outline: none;
+}
+
+.chat-input:focus {
+  border-color: rgba(96, 165, 250, 0.8);
+}
+
+.chat-send-btn {
+  min-width: 96px;
+  min-height: 54px;
+  border-radius: 16px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  border: none;
+}
+
+.chat-send-btn:disabled {
+  opacity: 0.45;
+}
+
+/* Camera Sub-Tabs, 30d Notifications & Sensitivity */
+.cam-subbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 5px;
+  border-radius: 16px;
+  background: rgba(17, 21, 30, 0.85);
+  border: 1px solid var(--border);
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.cam-subtab {
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 12px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.cam-subtab.is-active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.cam-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.cam-filter-chip {
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.cam-filter-chip.is-active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(96, 165, 250, 0.7);
+  color: #dbeafe;
+}
+
+.cam-alerts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+}
+
+.alert-card {
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+}
+
+.alert-thumb-wrap {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #07090e;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.alert-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.alert-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.alert-cat-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+}
+
+.alert-cat-pill.cat-person {
+  background: rgba(239, 68, 68, 0.92);
+  color: #fff;
+}
+
+.alert-cat-pill.cat-vehicle {
+  background: rgba(56, 189, 248, 0.92);
+  color: #0f172a;
+}
+
+.alert-cat-pill.cat-animal,
+.alert-cat-pill.cat-pet {
+  background: rgba(245, 158, 11, 0.92);
+  color: #0f172a;
+}
+
+.alert-cat-pill.cat-package {
+  background: rgba(34, 197, 94, 0.92);
+  color: #052e16;
+}
+
+.alert-cat-pill.cat-hazard {
+  background: rgba(217, 70, 239, 0.95);
+  color: #fff;
+}
+
+.alert-play-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.alert-card-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.alert-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.alert-cam-name {
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.alert-time {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.alert-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  flex: 1;
+}
+
+.alert-card-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.alert-conf {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.btn-alert-watch {
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.22);
+  border: 1px solid rgba(96, 165, 250, 0.48);
+  color: #dbeafe;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* Alert Video Modal */
+.alert-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(4, 6, 10, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.alert-modal {
+  width: 100%;
+  max-width: 820px;
+  border-radius: 22px;
+  background: #0f131c;
+  border: 1px solid var(--border-strong);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.alert-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.alert-modal-title {
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.alert-modal-sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.alert-modal-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.alert-modal-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.alert-modal-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: #cbd5e1;
+}
+
+.alert-modal-desc {
+  margin: 0;
+  font-size: 14px;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
+/* Sensitivity Tab */
+.sens-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sens-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: rgba(17, 21, 30, 0.85);
+  border: 1px solid var(--border);
+}
+
+.sens-bulk-label {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.sens-bulk-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.sens-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+  gap: 16px;
+}
+
+.sens-card {
+  padding: 18px;
+  border-radius: 20px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sens-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sens-cam-name {
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.sens-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.sens-pill.sens-high {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.sens-pill.sens-medium {
+  background: rgba(59, 130, 246, 0.24);
+  color: #bfdbfe;
+}
+
+.sens-pill.sens-low {
+  background: rgba(34, 197, 94, 0.22);
+  color: #bbf7d0;
+}
+
+.sens-pill.sens-off {
+  background: rgba(148, 163, 184, 0.22);
+  color: #cbd5e1;
+}
+
+.sens-segments {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.sens-seg-btn {
+  min-height: 44px;
+  border-radius: 12px;
+  background: rgba(10, 12, 18, 0.7);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.sens-seg-btn.is-active.sens-high {
+  background: rgba(239, 68, 68, 0.3);
+  border-color: #ef4444;
+  color: #fff;
+}
+
+.sens-seg-btn.is-active.sens-medium {
+  background: rgba(59, 130, 246, 0.34);
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.sens-seg-btn.is-active.sens-low {
+  background: rgba(34, 197, 94, 0.28);
+  border-color: #22c55e;
+  color: #fff;
+}
+
+.sens-seg-btn.is-active.sens-off {
+  background: rgba(148, 163, 184, 0.28);
+  border-color: #94a3b8;
+  color: #fff;
+}
+
+.sens-detail {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.chat-channel-tag {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.85;
+  margin-bottom: 4px;
+}
+
+/* SanaHome Tennis Coach */
+.tennis-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+.tennis-court-wrap,
+.tennis-offline-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tennis-viewfinder {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 62vh;
+  border-radius: 22px;
+  overflow: hidden;
+  background: #06080d;
+  border: 1px solid var(--border-strong);
+}
+
+.tennis-viewfinder.is-idle {
+  aspect-ratio: auto;
+  max-height: none;
+  min-height: 260px;
+}
+
+.tennis-viewfinder.is-idle .tennis-video {
+  display: none;
+}
+
+.tennis-viewfinder.is-idle .tennis-idle-overlay {
+  position: relative;
+  inset: auto;
+}
+
+.tennis-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tennis-idle-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 11, 18, 0.88);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 14px;
+  padding: 24px;
+}
+
+.tennis-idle-title {
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.tennis-lines-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.tennis-hud-top {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+
+.tennis-wake-pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fde68a;
+}
+
+.tennis-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.btn-tennis-rec {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 50px;
+  padding: 0 24px;
+  border-radius: 16px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  border: none;
+  cursor: pointer;
+}
+
+.btn-tennis-rec.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.btn-tennis-call {
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 14px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 750;
+  border: none;
+}
+
+.btn-tennis-mark {
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+
+.btn-tennis-mark.is-hi {
+  border-color: rgba(34, 197, 94, 0.6);
+  color: #bbf7d0;
+}
+
+.btn-tennis-mark.is-lo {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fde68a;
+}
+
+.btn-tennis-stop {
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 14px;
+  background: #991b1b;
+  border: 1px solid #ef4444;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.tennis-cal-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgba(17, 21, 30, 0.85);
+  border: 1px solid var(--border);
+}
+
+.tennis-cal-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.tennis-analyzing-bar,
+.tennis-download-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 14px;
+}
+
+.tennis-oled-dim {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #000000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  user-select: none;
+}
+
+.tennis-dim-text {
+  color: rgba(255, 255, 255, 0.28);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+/* Front / Back Camera Picker */
+.tennis-cam-picker {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin: 4px 0 6px;
+}
+
+.tennis-cam-choice {
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tennis-cam-choice.is-active {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: #4ade80;
+  color: #f0fdf4;
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.22);
+}
+
+/* Always-Visible Last Ball Banner (Normal Controls View) */
+.tennis-last-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 18px;
+  border: 2px solid var(--border-strong);
+  background: rgba(15, 23, 42, 0.92);
+}
+
+.tennis-last-banner.is-in {
+  background: linear-gradient(135deg, rgba(21, 128, 61, 0.92), rgba(22, 101, 52, 0.95));
+  border-color: #4ade80;
+}
+
+.tennis-last-banner.is-out {
+  background: linear-gradient(135deg, rgba(185, 28, 28, 0.94), rgba(153, 27, 27, 0.96));
+  border-color: #f87171;
+}
+
+.tennis-last-banner-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.tennis-last-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.tennis-last-word {
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.tennis-last-detail {
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.btn-tennis-bigscreen {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.btn-cam-ctrl.is-auto-on {
+  border-color: rgba(74, 222, 128, 0.7);
+  color: #bbf7d0;
+}
+
+/* Full-Screen Giant IN / OUT Court Display (Front Camera Scoreboard) */
+@keyframes tennisBoardPop {
+  0% {
+    transform: scale(0.95);
+    filter: brightness(1.18);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+.tennis-court-board {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: calc(14px + env(safe-area-inset-top)) 18px calc(18px + env(safe-area-inset-bottom));
+  background: radial-gradient(circle at center, #1e293b 0%, #090d16 100%);
+  color: #ffffff;
+  user-select: none;
+}
+
+.tennis-court-board.is-in {
+  background: radial-gradient(circle at center, #16a34a 0%, #14532d 100%);
+}
+
+.tennis-court-board.is-out {
+  background: radial-gradient(circle at center, #dc2626 0%, #7f1d1d 100%);
+}
+
+.tennis-board-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tennis-board-top-left,
+.tennis-board-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tennis-board-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  font-size: 13px;
+  font-weight: 750;
+  color: #ffffff;
+}
+
+.tennis-board-pill.is-pulsing {
+  background: rgba(250, 204, 21, 0.28);
+  border-color: #fde047;
+  color: #fef9c3;
+}
+
+.tennis-board-mini-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tennis-board-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 12px 8px;
+  animation: tennisBoardPop 260ms ease-out;
+}
+
+.tennis-board-kicker {
+  font-size: clamp(14px, 2.8vw, 22px);
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  color: rgba(255, 255, 255, 0.82);
+  margin-bottom: 4px;
+}
+
+.tennis-board-verdict {
+  font-size: clamp(6.5rem, 32vw, 15rem);
+  font-weight: 950;
+  line-height: 0.92;
+  letter-spacing: -0.04em;
+  color: #ffffff;
+  text-shadow: 0 10px 34px rgba(0, 0, 0, 0.38);
+}
+
+.tennis-board-verdict.is-waiting {
+  font-size: clamp(3.5rem, 16vw, 8rem);
+  letter-spacing: 0.06em;
+  color: #e2e8f0;
+}
+
+.tennis-board-meta {
+  margin-top: 14px;
+  font-size: clamp(16px, 3.6vw, 26px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.95);
+}
+
+.tennis-board-note {
+  margin-top: 8px;
+  max-width: 640px;
+  font-size: clamp(14px, 2.8vw, 20px);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.tennis-board-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.tennis-board-tally {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  font-size: 18px;
+  font-weight: 850;
+}
+
+.tally-in {
+  color: #86efac;
+}
+
+.tally-out {
+  color: #fca5a5;
+}
+
+.tally-sep {
+  opacity: 0.5;
+}
+
+.tennis-board-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.tennis-board-btn {
+  min-height: 46px;
+  padding: 0 16px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.tennis-board-btn.is-primary {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: #ffffff;
+}
+
+.tennis-board-btn.is-stop {
+  background: rgba(15, 23, 42, 0.82);
+  border-color: #f87171;
+  color: #fecaca;
+}
+
+/* Floating PiP camera preview over Giant Court Display (keeps <video> mounted so iOS never drops recording) */
+.tennis-viewfinder.is-pip-court {
+  position: fixed;
+  right: 16px;
+  bottom: calc(136px + env(safe-area-inset-bottom));
+  z-index: 80;
+  width: clamp(118px, 24vw, 180px);
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tennis-viewfinder.is-pip-court.is-pip-hidden {
+  width: 2px;
+  height: 2px;
+  opacity: 0;
+  border: none;
+  box-shadow: none;
+}
+
+/* Pulsing Red Recording Indicator Icon */
+@keyframes recDotPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(0.92);
+    box-shadow: 0 0 0 7px rgba(239, 68, 68, 0);
+  }
+}
+
+.rec-dot-pulse {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ef4444;
+  flex-shrink: 0;
+  animation: recDotPulse 1.3s ease-in-out infinite;
+}
+
+.rec-dot-pulse.is-tab {
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+}
+
+.rec-dot-pulse.is-inline {
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.tennis-rec-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(153, 27, 27, 0.9);
+  border: 1px solid rgba(252, 165, 165, 0.6);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 850;
+  letter-spacing: 0.04em;
+}
+
+.tennis-rec-return-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: rgba(153, 27, 27, 0.9);
+  border: 1px solid #f87171;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+/* Immediate On-Screen Line-Call & Match Scoreboard (Normal View) */
+.tennis-immediate-hud {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(290px, 1.5fr);
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .tennis-immediate-hud {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tennis-imm-call {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 2px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tennis-imm-call.is-in {
+  background: linear-gradient(135deg, rgba(21, 128, 61, 0.92), rgba(20, 83, 45, 0.96));
+  border-color: #4ade80;
+}
+
+.tennis-imm-call.is-out {
+  background: linear-gradient(135deg, rgba(185, 28, 28, 0.94), rgba(127, 29, 29, 0.96));
+  border-color: #f87171;
+}
+
+.tennis-imm-call-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.tennis-imm-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.tennis-imm-tally {
+  font-size: 12px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.tennis-imm-verdict {
+  font-size: 40px;
+  font-weight: 950;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.tennis-imm-sub {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.tennis-imm-scoreboard {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tennis-imm-score-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tennis-imm-score-tools {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tennis-mini-ctrl {
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tennis-mini-ctrl:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tennis-mini-ctrl.is-reset {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.tennis-imm-score-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.tennis-imm-player-btn {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tennis-imm-player-btn:active {
+  transform: scale(0.98);
+  border-color: #60a5fa;
+}
+
+.tennis-imm-player-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #cbd5e1;
+}
+
+.tennis-imm-player-vals {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.tennis-imm-player-vals .val-sets {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.tennis-imm-player-vals .val-games {
+  font-size: 28px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.tennis-imm-player-vals .val-pts {
+  margin-left: auto;
+  padding: 2px 9px;
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.25);
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  font-size: 20px;
+  font-weight: 900;
+  color: #dbeafe;
+}
+
+.tennis-imm-tap-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tennis-imm-sets-bar {
+  font-size: 12px;
+  color: #cbd5e1;
+  font-weight: 650;
+}
+
+/* Live Score Strip inside Full-Screen Giant Court Display */
+.tennis-board-scorebar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.tennis-score-tap {
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.tennis-score-tap:active {
+  transform: scale(0.97);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.tennis-score-who {
+  font-size: 13px;
+  font-weight: 850;
+  letter-spacing: 0.08em;
+  opacity: 0.9;
+}
+
+.tennis-score-nums {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.tennis-score-nums small {
+  font-size: 13px;
+  font-weight: 750;
+  opacity: 0.78;
+}
+
+.tennis-score-nums strong {
+  font-size: clamp(26px, 6vw, 42px);
+  font-weight: 950;
+  line-height: 1;
+}
+
+.tennis-score-pt {
+  font-style: normal;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.18);
+  font-size: clamp(18px, 4.4vw, 28px);
+  font-weight: 900;
+}
+
+.tennis-score-plus {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+.tennis-score-mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 112px;
+}
+
+.tennis-score-vs {
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: 0.14em;
+  opacity: 0.85;
+}
+
+.tennis-score-state-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.28);
+  border: 1px solid #fde047;
+  color: #fef9c3;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.tennis-prev-sets {
+  font-size: 12px;
+  font-weight: 750;
+  opacity: 0.85;
+}
+
+.tennis-score-mid-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.tennis-board-mini-btn.is-warn {
+  border-color: rgba(253, 224, 71, 0.7);
+  color: #fef08a;
+}
+
+.tennis-board-mini-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.tennis-recent-trail {
+  margin-top: 14px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.tennis-trail-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 850;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.tennis-trail-pill.is-in {
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.65);
+}
+
+.tennis-trail-pill.is-out {
+  color: #fca5a5;
+  border-color: rgba(252, 165, 165, 0.65);
+}
+
+/* In-Screen Reset Sheet Modal */
+.tennis-reset-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(2, 6, 14, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.tennis-reset-sheet {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 22px;
+  background: #0f172a;
+  border: 1px solid var(--border-strong);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+}
+
+.tennis-reset-title {
+  font-size: 20px;
+  font-weight: 850;
+  color: #ffffff;
+}
+
+.tennis-reset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tennis-reset-opt {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tennis-reset-opt strong {
+  font-size: 15px;
+}
+
+.tennis-reset-opt span {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.tennis-reset-opt.is-warn {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(120, 53, 15, 0.35);
+}
+
+.tennis-reset-opt.is-danger {
+  border-color: rgba(239, 68, 68, 0.75);
+  background: rgba(127, 29, 29, 0.45);
+}
+
+.tennis-reset-cancel {
+  min-height: 46px;
+  border-radius: 14px;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: #cbd5e1;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .tennis-board-scorebar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .tennis-score-mid {
+    grid-column: 1 / -1;
+    order: 3;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+}
+
+.tennis-calls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.tennis-call-card {
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+.tennis-call-card.verdict-in {
+  border-color: rgba(34, 197, 94, 0.7);
+}
+
+.tennis-call-card.verdict-out {
+  border-color: rgba(239, 68, 68, 0.7);
+}
+
+.tennis-call-img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  display: block;
+}
+
+.tennis-call-body {
+  padding: 12px;
+  font-size: 13px;
+}
+
+.tennis-call-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+
+.tennis-marks-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tennis-upload-card {
+  padding: 18px;
+  border-radius: 20px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tennis-upload-controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tennis-report {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border-radius: 22px;
+  background: rgba(17, 21, 30, 0.85);
+  border: 1px solid var(--border-strong);
+}
+
+.tennis-report-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.tennis-report-head h2 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+
+.tennis-grade-badge {
+  min-width: 64px;
+  min-height: 64px;
+  border-radius: 18px;
+  background: rgba(37, 99, 235, 0.25);
+  border: 2px solid #3b82f6;
+  color: #dbeafe;
+  font-size: 26px;
+  font-weight: 850;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tennis-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.tennis-metric-box {
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tennis-metric-box span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tennis-metric-box strong {
+  font-size: 22px;
+}
+
+.tennis-hl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+}
+
+.tennis-hl-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tennis-moment-card {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.tennis-moment-card.is-hi {
+  border-left: 4px solid #22c55e;
+}
+
+.tennis-moment-card.is-lo {
+  border-left: 4px solid #f59e0b;
+}
+
+.tennis-moment-img {
+  width: 96px;
+  height: 64px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.tennis-moment-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.tennis-fix-note {
+  color: #fde68a;
+  margin-top: 4px;
+}
+
+.tennis-drills-card {
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+}
+
+.tennis-drills-card ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.tennis-match-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tennis-replay-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+.tennis-replay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tennis-replay-head .section-label {
+  margin-bottom: 0;
+}
+
+.tennis-replay-video {
+  width: 100%;
+  max-height: 50vh;
+  border-radius: 12px;
+  background: #000;
+}
+
+.tennis-report-calls {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tennis-report-call-row {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tennis-report-call-row.verdict-in {
+  border-left: 3px solid #22c55e;
+}
+
+.tennis-report-call-row.verdict-out {
+  border-left: 3px solid #ef4444;
+}
+
+.tennis-report-call-row p {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+.tennis-empty-sessions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+/* SwingVision Match Setup, Quick Stats, Heatmap, Challenge Replay & Slow-Mo Reel */
+.tennis-setup-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(10, 14, 24, 0.72);
+  border: 1px solid var(--border);
+}
+
+.tennis-setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tennis-setup-names {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.tennis-name-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--border-strong);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 750;
+  text-transform: uppercase;
+}
+
+.tennis-quick-stat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.court-filter-pill {
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid var(--border-strong);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.court-filter-pill.is-active {
+  background: rgba(59, 130, 246, 0.3);
+  border-color: #60a5fa;
+  color: #ffffff;
+}
+
+.court-map-card {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.court-map-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.court-map-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.court-svg-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+.court-svg {
+  width: 100%;
+  max-width: 280px;
+  height: auto;
+  display: block;
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.court-map-card.is-compact .court-svg {
+  max-width: 220px;
+}
+
+.court-map-legend {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  font-size: 12px;
+  color: #cbd5e1;
+  font-weight: 650;
+}
+
+.court-map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.leg-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+  border: 1px solid #fff;
+}
+
+.leg-dot.is-in {
+  background: #22c55e;
+}
+
+.leg-dot.is-win {
+  background: #facc15;
+}
+
+.leg-dot.is-out {
+  background: #ef4444;
+}
+
+/* Challenge Replay Modal */
+.challenge-modal {
+  width: 100%;
+  max-width: 560px;
+  border-radius: 22px;
+  background: #0f172a;
+  border: 1px solid var(--border-strong);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
+}
+
+.challenge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.challenge-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.challenge-verdict-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  background: rgba(148, 163, 184, 0.25);
+  color: #fff;
+}
+
+.challenge-verdict-pill.is-in {
+  background: #16a34a;
+}
+
+.challenge-verdict-pill.is-out {
+  background: #dc2626;
+}
+
+.challenge-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.challenge-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.challenge-frame-tag {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.challenge-scrub input[type='range'] {
+  width: 100%;
+  accent-color: #3b82f6;
+}
+
+.challenge-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.challenge-speeds {
+  display: flex;
+  gap: 4px;
+}
+
+.challenge-info {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(30, 41, 59, 0.72);
+  font-size: 13px;
+}
+
+.challenge-info-meta {
+  font-size: 11px;
+  font-weight: 800;
+  color: #93c5fd;
+  letter-spacing: 0.06em;
+  margin-bottom: 4px;
+}
+
+.challenge-info p {
+  margin: 0;
+  color: #e2e8f0;
+}
+
+/* Replay Slow-Mo & Auto-Cut Highlight Reel */
+.tennis-replay-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-alert-watch.is-reel-playing {
+  background: rgba(234, 179, 8, 0.28);
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.tennis-reel-banner {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  color: #dcfce7;
+  font-size: 13px;
+}
+
+.tennis-speed-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tennis-swing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+
+.tennis-shot-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tennis-shot-stat {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+}
+
+.tennis-shot-stat span {
+  color: var(--muted);
+}
+
+.tennis-shot-stat strong {
+  color: #f8fafc;
+}
+
+.tennis-trends-card {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(17, 24, 39, 0.85);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+.tennis-moment-card.is-clickable {
+  cursor: pointer;
+  transition: transform 0.08s ease, border-color 0.15s ease;
+}
+
+.tennis-moment-card.is-clickable:active {
+  transform: scale(0.985);
+}
+
+/* Native Mobile Layout (Phones & Narrow Tablets <= 860px) */
+@media (max-width: 860px) {
+  .tesla-shell {
+    padding: calc(10px + env(safe-area-inset-top)) 12px calc(86px + env(safe-area-inset-bottom));
+  }
+
+  /* Sleek single-row mobile top header */
+  .tesla-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .status-pill {
+    padding: 7px 11px;
+    font-size: 13px;
+    gap: 7px;
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+  }
+
+  .btn-ghost {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+
+  /* Native iOS Fixed Bottom Tab Bar */
+  .tesla-tabs {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    border-radius: 0;
+    border: none;
+    border-top: 1px solid var(--border-strong);
+    background: rgba(13, 16, 23, 0.94);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+
+  .tesla-tab {
+    min-width: 0;
+    min-height: 52px;
+    padding: 5px 2px;
+    border-radius: 12px;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+
+  .tab-mob-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 19px;
+    line-height: 1;
+    height: 20px;
+  }
+
+  .tab-desk-rec {
+    display: none;
+  }
+
+  .tesla-tab .rec-dot-pulse.is-tab {
+    margin-right: 0;
+    width: 11px;
+    height: 11px;
+  }
+
+  .tesla-tab .tab-count {
+    position: absolute;
+    top: 3px;
+    right: 6px;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
+
+  /* Lift toast above bottom tab bar */
+  .toast {
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    padding: 11px 16px;
+    font-size: 14px;
+  }
+
+  /* Auth Card */
+  .auth-card {
+    padding: 26px 20px;
+    border-radius: 20px;
+  }
+
+  .auth-card h1 {
+    font-size: 24px;
+  }
+
+  /* Garage Tab */
+  .garage-stage {
+    justify-content: flex-start;
+    padding-top: 4px;
+    gap: 14px;
+  }
+
+  .garage-mega-btn {
+    flex-direction: column;
+    text-align: center;
+    min-height: 236px;
+    padding: 24px 18px;
+    gap: 14px;
+    border-radius: 26px;
+  }
+
+  .garage-mega-ring {
+    width: 96px;
+    height: 96px;
+  }
+
+  .garage-mega-ring .icon-svg {
+    width: 52px;
+    height: 52px;
+  }
+
+  .garage-mega-title {
+    font-size: 28px;
+  }
+
+  .garage-mega-status {
+    font-size: 15px;
+  }
+
+  .garage-mega-last {
+    font-size: 13px;
+  }
+
+  .arrival-strip {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .arrival-pill {
+    min-height: 68px;
+    padding: 0 16px;
+    border-radius: 18px;
+  }
+
+  .arrival-pill-name {
+    font-size: 16px;
+  }
+
+  /* Switches Tab */
+  .switches-stage {
+    gap: 18px;
+  }
+
+  .device-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .device-tile {
+    min-height: 98px;
+    padding: 13px 14px;
+    border-radius: 18px;
+  }
+
+  .tile-name {
+    font-size: 15px;
+    margin-top: 8px;
+  }
+
+  /* Sub-tabs & Filter Chips (Horizontal Swipe) */
+  .cam-subbar {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 12px;
+  }
+
+  .cam-subbar::-webkit-scrollbar,
+  .cam-filter-row::-webkit-scrollbar,
+  .chat-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cam-subtab {
+    flex: 1 0 auto;
+    min-height: 38px;
+    padding: 0 12px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .cam-filter-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    margin-bottom: 12px;
+  }
+
+  .cam-filter-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+
+  /* Cameras, Alerts & Sensitivity */
+  .camera-wall-grid,
+  .cam-alerts-grid,
+  .sens-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .camera-live-tile,
+  .alert-card,
+  .sens-card {
+    border-radius: 18px;
+  }
+
+  .camera-tile-name {
+    font-size: 15px;
+  }
+
+  .camera-fs-topbar {
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+    gap: 8px;
+  }
+
+  .camera-player-title {
+    font-size: 16px;
+  }
+
+  .btn-cam-back,
+  .btn-cam-ctrl {
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+
+  .alert-modal {
+    padding: 14px;
+    border-radius: 18px;
+    max-height: 90dvh;
+    overflow-y: auto;
+  }
+
+  .sens-bulk-bar {
+    padding: 12px 14px;
+  }
+
+  .sens-card {
+    padding: 14px;
+  }
+
+  /* Unified Chat Tab */
+  .chat-stage {
+    height: calc(100dvh - 148px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    min-height: 360px;
+    gap: 10px;
+  }
+
+  .chat-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 7px;
+    padding-bottom: 2px;
+  }
+
+  .chat-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 8px 13px;
+    font-size: 13px;
+  }
+
+  .chat-feed {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    padding: 12px;
+    border-radius: 18px;
+    gap: 10px;
+  }
+
+  .chat-empty-title {
+    font-size: 20px;
+  }
+
+  .chat-bubble {
+    max-width: 90%;
+    padding: 11px 13px;
+    font-size: 15px;
+  }
+
+  .chat-composer {
+    gap: 8px;
+  }
+
+  .chat-input {
+    min-height: 46px;
+    padding: 0 14px;
+    border-radius: 14px;
+    font-size: 16px;
+  }
+
+  .chat-send-btn {
+    min-width: 68px;
+    min-height: 46px;
+    border-radius: 14px;
+    font-size: 15px;
+  }
+
+  /* Tennis Coach Mobile Layout */
+  .tennis-stage {
+    gap: 10px;
+  }
+
+  .tennis-court-wrap,
+  .tennis-offline-stage {
+    gap: 12px;
+  }
+
+  .tennis-immediate-hud {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .tennis-imm-call,
+  .tennis-imm-scoreboard {
+    padding: 12px 14px;
+    border-radius: 16px;
+  }
+
+  .tennis-imm-verdict {
+    font-size: 32px;
+  }
+
+  .tennis-imm-player-btn {
+    padding: 9px 10px;
+  }
+
+  .tennis-imm-player-vals {
+    gap: 6px;
+  }
+
+  .tennis-imm-player-vals .val-games {
+    font-size: 24px;
+  }
+
+  .tennis-imm-player-vals .val-pts {
+    font-size: 17px;
+    padding: 2px 7px;
+  }
+
+  .tennis-idle-overlay {
+    padding: 18px 14px;
+    gap: 10px;
+  }
+
+  .tennis-idle-title {
+    font-size: 20px;
+  }
+
+  .tennis-idle-overlay .muted {
+    margin-bottom: 4px;
+    font-size: 14px;
+  }
+
+  .tennis-cam-picker {
+    width: 100%;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tennis-cam-choice {
+    width: 100%;
+    font-size: 13px;
+    padding: 10px 12px;
+  }
+
+  .btn-tennis-rec {
+    width: 100%;
+    min-height: 48px;
+    font-size: 15px;
+  }
+
+  .tennis-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .tennis-controls .btn-tennis-call,
+  .tennis-controls .btn-tennis-stop {
+    grid-column: 1 / -1;
+  }
+
+  .tennis-controls button {
+    min-height: 44px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
+  /* Full-Screen Giant Court Display on Portrait Phones */
+  .tennis-court-board {
+    padding: calc(10px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .tennis-board-pill,
+  .tennis-rec-chip {
+    font-size: 11px;
+    padding: 5px 9px;
+  }
+
+  .tennis-board-mini-btn {
+    font-size: 11px;
+    padding: 5px 9px;
+  }
+
+  .tennis-board-verdict {
+    font-size: clamp(4.8rem, 26vw, 10rem);
+  }
+
+  .tennis-board-meta {
+    font-size: 15px;
+    margin-top: 8px;
+  }
+
+  .tennis-board-note {
+    font-size: 13px;
+  }
+
+  .tennis-board-tally {
+    font-size: 15px;
+    padding: 6px 14px;
+  }
+
+  .tennis-board-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .tennis-board-btn {
+    min-height: 44px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+
+  .tennis-viewfinder.is-pip-court {
+    width: 104px;
+    right: 10px;
+    bottom: calc(158px + env(safe-area-inset-bottom));
+    border-radius: 10px;
+  }
+
+  .tennis-report {
+    padding: 14px;
+    border-radius: 18px;
+  }
+
+  .tennis-report-head h2 {
+    font-size: 18px;
+  }
+
+  .tennis-grade-badge {
+    min-width: 52px;
+    min-height: 52px;
+    font-size: 22px;
+  }
+
+  .tennis-hl-grid,
+  .tennis-calls-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .tennis-upload-card {
+    padding: 14px;
+    border-radius: 18px;
+  }
+
+  .tennis-upload-controls {
+    flex-direction: column;
+  }
+
+  .tennis-download-bar {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
+}
+
+/* Native iOS Landscape Compact Court Display */
+@media (orientation: landscape) and (max-height: 520px) {
+  .tennis-court-board {
+    padding: calc(8px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right))
+      calc(8px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+  }
+
+  .tennis-board-scorebar {
+    margin-top: 6px;
+  }
+
+  .tennis-board-verdict {
+    font-size: clamp(3.8rem, 16vh, 7.5rem);
+  }
+
+  .tennis-board-actions {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .tennis-viewfinder.is-pip-court {
+    bottom: calc(96px + env(safe-area-inset-bottom));
+    width: 112px;
+  }
+}
+
+/* ==========================================================================
+   Unified Settings Menu (Camera Sensitivity, Tennis Coach, Notifications, App)
+   ========================================================================== */
+
+.btn-settings-trigger.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #e0f2fe;
+}
+
+.settings-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding-bottom: 24px;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.settings-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  scroll-margin-top: 20px;
+}
+
+.settings-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 4px;
+}
+
+.settings-group-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.settings-group-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.settings-card {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  overflow: hidden;
+}
+
+.settings-card-plain {
+  width: 100%;
+}
+
+.settings-empty {
+  padding: 20px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.settings-row:last-child {
+  border-bottom: none;
+}
+
+.settings-row.is-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.settings-row-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-row-label {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.settings-row-desc {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.settings-seg {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.settings-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.settings-seg-btn.is-active {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(59, 130, 246, 0.35);
+}
+
+.settings-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-pill-btn {
+  border: 1px solid var(--border-strong);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.settings-pill-btn.is-active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #e0f2fe;
+}
+
+.settings-switch {
+  position: relative;
+  width: 50px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(51, 65, 85, 0.7);
+  padding: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.settings-switch.is-on {
+  background: #22c55e;
+  border-color: #22c55e;
+}
+
+.settings-switch-thumb {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transform: translateX(0);
+  transition: transform 0.18s ease;
+}
+
+.settings-switch.is-on .settings-switch-thumb {
+  transform: translateX(20px);
+}
+
+.settings-names-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.settings-vs {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.settings-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.settings-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.settings-badge.is-ok {
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+
+.settings-badge.is-muted {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #cbd5e1;
+}
+
+.settings-badge.is-err {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.btn-cam-ctrl.is-danger {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+/* Compact Tennis config summary chip (points to Settings) */
+.tennis-config-summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border-strong);
+  font-size: 13px;
+  color: #cbd5e1;
+  margin-bottom: 14px;
+}
+
+.tennis-config-edit-btn {
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.16);
+  color: #bfdbfe;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .settings-btn-text {
+    display: none;
+  }
+
+  .settings-title {
+    font-size: 22px;
+  }
+
+  .settings-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 13px 14px;
+  }
+
+  .settings-seg {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .settings-seg-btn {
+    flex: 1;
+    text-align: center;
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
+
+  .settings-inline-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+}

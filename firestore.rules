@@ -1,0 +1,90 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Allowlist of verified Google accounts permitted to use LineJudge.
+    function isAllowedUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          "vijay2win@gmail.com",
+          "narmadha.r@gmail.com"
+        ];
+    }
+
+    // Bridge heartbeat: readable by authorized players, written only by Admin SDK on spark.
+    match /bridge/{docId} {
+      allow read: if isAllowedUser();
+      allow write: if false;
+    }
+
+    // Saved recorded tennis match reports (grade, shot breakdown, heatmap, highlights, lowlights, drills).
+    match /tennis_sessions/{sessionId} {
+      allow read: if isAllowedUser();
+      allow write: if false;
+    }
+
+    // Live line-call & recorded-match analysis requests from phone/web -> DGX Spark VLM.
+    match /tennis_requests/{reqId} {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedUser()
+        && request.resource.data.kind in ['auto_map_court', 'line_call', 'analyze_session']
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requested_by == request.auth.token.email
+        && request.resource.data.created_at == request.time
+        && request.resource.data.frames is list
+        && request.resource.data.frames.size() > 0
+        && request.resource.data.frames.size() <= 16;
+      allow update, delete: if false;
+    }
+
+    // Apple Watch Telegram -> active recording phone live commands (e.g. 'in or out?').
+    match /tennis_live_commands/{reqId} {
+      allow read: if isAllowedUser();
+      allow create, delete: if false;
+      allow update: if isAllowedUser()
+        && resource.data.status == 'requested'
+        && request.resource.data.status in ['frames_ready', 'acknowledged', 'error']
+        && request.resource.data.responded_by == request.auth.token.email;
+    }
+
+    // Tennis AI Coach chat relay (web/iOS <-> DGX Spark <-> Telegram/Watch).
+    match /chat_messages/{msgId} {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedUser()
+        && request.resource.data.keys().hasOnly([
+          'text', 'status', 'requested_by', 'created_at', 'channel'
+        ])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 1000
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requested_by == request.auth.token.email
+        && request.resource.data.created_at == request.time;
+      allow update, delete: if false;
+    }
+
+    // Native iOS APNs push tokens for LineJudge iPhone app.
+    match /push_tokens/{tokenId} {
+      allow read: if isAllowedUser();
+      allow create, update: if isAllowedUser()
+        && request.resource.data.keys().hasOnly([
+          'token', 'environment', 'platform', 'device_name', 'owner', 'updated_at'
+        ])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 32
+        && request.resource.data.token.size() <= 256
+        && request.resource.data.environment in ['sandbox', 'production']
+        && request.resource.data.platform == 'ios'
+        && request.resource.data.device_name is string
+        && request.resource.data.owner == request.auth.token.email
+        && request.resource.data.updated_at == request.time;
+      allow delete: if isAllowedUser();
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,54 @@
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p8
+*service-account*.json
+secrets/
+**/secrets/
+
+# Firebase local state & debug logs
+.firebase/
+.firebaserc
+firebase-debug*.log
+firestore-debug.log
+ui-debug.log
+
+# Node / TypeScript / Vite
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime data & videos
+worker/data/
+*.jsonl
+*.mp4
+*.y4m
+*.log
+
+# iOS Xcode secrets & build artifacts
+ios/LineJudge/GoogleService-Info.plist
+ios/LocalConfig.xcconfig
+ios/LineJudge.xcodeproj/
+ios/build/
+ios/DerivedData/
+*.xcuserdata/
+xcuserdata/
+
+# OS & editors
+.DS_Store
+._*
+.vscode/
+.idea/
