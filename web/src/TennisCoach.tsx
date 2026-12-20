@@ -29,8 +29,10 @@ import {
   projectFrameToCourt,
   type CourtCalibration,
   type CourtQuad,
+  type DistanceMetricsSnapshot,
 } from './onDeviceJudge';
 import { TrackNetClient } from './tracknetClient';
+import { PersonDetectorClient } from './personDetectorClient';
 import OutCallStream from './OutCallStream';
 import TennisVideoStudio, {
   type LiveBallSample,
@@ -300,10 +302,19 @@ export default function TennisCoach({
   const [hasManualCorners, setHasManualCorners] = useState(false);
   const onDeviceJudgeRef = useRef<OnDeviceLineJudge | null>(null);
   const tracknetRef = useRef<TrackNetClient | null>(null);
+  const personDetectorRef = useRef<PersonDetectorClient | null>(null);
+  const personStatsRef = useRef<{ count: number; inferMs: number; frames: number; boxes: number[][] }>({
+    count: 0,
+    inferMs: 0,
+    frames: 0,
+    boxes: [],
+  });
   const turnTrackerRef = useRef<MatchTurnTracker>(new MatchTurnTracker('near'));
   const [matchTurnState, setMatchTurnState] = useState<MatchTurnState>(() =>
     turnTrackerRef.current.getState()
   );
+  const [distanceMetrics, setDistanceMetrics] = useState<DistanceMetricsSnapshot | null>(null);
+  const lastDistUiAtRef = useRef<number>(0);
   const lastRoiSigRef = useRef<string>('');
   const lastAutoCallDedupRef = useRef<{ label: string; sec: number } | null>(null);
   const recentBounceSecsRef = useRef<number[]>([]);
@@ -969,6 +980,27 @@ export default function TennisCoach({
       tracknetRef.current = new TrackNetClient();
     }
     const tracknet = tracknetRef.current;
+    if (!personDetectorRef.current) {
+      personDetectorRef.current = new PersonDetectorClient();
+    }
+    const personDet = personDetectorRef.current;
+    let lastPersonAt = 0;
+    personDet.start((persons, pNow, pInferMs) => {
+      if (stopped) return;
+      personStatsRef.current = {
+        count: persons.length,
+        inferMs: pInferMs,
+        frames: personStatsRef.current.frames + 1,
+        boxes: persons.slice(0, 6).map((p) => [p.x1, p.y1, p.x2, p.y2, p.conf]),
+      };
+      const jv = videoRef.current;
+      const ar = jv && jv.videoHeight > 0 ? jv.videoWidth / jv.videoHeight : 16 / 9;
+      judge.ingestPersons(persons, courtModeRef.current, pNow, ar);
+      if (pNow - lastDistUiAtRef.current >= 200) {
+        lastDistUiAtRef.current = pNow;
+        setDistanceMetrics(judge.getDistanceMetrics(pNow));
+      }
+    });
 
     let stopped = false;
     let rafId = 0;
@@ -1180,7 +1212,29 @@ export default function TennisCoach({
           },
           qwenVideoCalls: qwenVideoCallsRef.current,
           qwenVerdicts: qwenVerdictsRef.current,
+          persons: personStatsRef.current,
           turn: turnTrackerRef.current.getState(),
+          distance: (() => {
+            const dm = judge.getDistanceMetrics(wallNow);
+            return {
+              ballHeightFt: dm.ballHeightFt,
+              ballCameraDistFt: dm.ballCameraDistFt,
+              lastShotDistFt: dm.lastShotDistFt,
+              lastBounceMarginFt: dm.lastBounceMarginFt,
+              lastBounceMarginLabel: dm.lastBounceMarginLabel,
+              totalPlayerMovementFt: dm.totalPlayerMovementFt,
+              playersTracked: dm.players.length,
+              players: dm.players.map((p) => ({
+                label: p.label,
+                side: p.side,
+                u: p.u,
+                v: p.v,
+                distToNetFt: p.distToNetFt,
+                cameraDistFt: p.cameraDistFt,
+                movedFt: Math.round(p.distanceMovedFt),
+              })),
+            };
+          })(),
           videoCurrentTime: Number((v?.currentTime || 0).toFixed(2)),
           videoDuration: Number((v && Number.isFinite(v.duration) ? v.duration : 0).toFixed(2)),
           isUploadedPlayback: isUploadedPlaybackRef.current,
@@ -1234,6 +1288,18 @@ export default function TennisCoach({
         optFpsCounter += 1;
         if (optRes.ball || optRes.bounceEvent) {
           applyTrackerResult(optRes, wallNow);
+        }
+        // Human-scale player & 3D perspective depth update. Neural YOLO person boxes (below) own this when
+        // the detector is live; the colour-blob scanner is only a fallback if the person model can't load.
+        if (judge.getCalibration().locked && !personDet.isReady()) {
+          judge.updatePlayersFromVideo(v, courtModeRef.current, wallNow);
+          if (wallNow - lastDistUiAtRef.current >= 240) {
+            lastDistUiAtRef.current = wallNow;
+            setDistanceMetrics(judge.getDistanceMetrics(wallNow));
+          }
+        }
+        if (personDet.isReady() && judge.getCalibration().locked && perfNow - lastPersonAt >= 170) {
+          if (personDet.submitVideoFrame(v, wallNow)) lastPersonAt = perfNow;
         }
       }
 
@@ -1698,6 +1764,8 @@ export default function TennisCoach({
       streamRef.current?.getTracks().forEach((t) => t.stop());
       tracknetRef.current?.dispose();
       tracknetRef.current = null;
+      personDetectorRef.current?.dispose();
+      personDetectorRef.current = null;
       if (uploadedFileUrlRef.current) {
         URL.revokeObjectURL(uploadedFileUrlRef.current);
         uploadedFileUrlRef.current = null;
@@ -2838,6 +2906,7 @@ export default function TennisCoach({
               courtCalibration={courtCalib}
               courtMode={matchScore.courtMode}
               matchTurnState={matchTurnState}
+              distanceMetrics={distanceMetrics}
               onToggleServerSide={() => {
                 const nextSide = matchTurnState.serverSide === 'near' ? 'far' : 'near';
                 setMatchTurnState(turnTrackerRef.current.setServerSide(nextSide, Date.now()));
@@ -3244,6 +3313,7 @@ export default function TennisCoach({
                     ballTrailEnabled={ballTrailEnabled}
                     showBoxes={showBoxes}
                     courtCalibration={courtCalib}
+                    players={distanceMetrics?.players}
                     editingCorners={editingCorners}
                     onChangeQuad={(nextQuad: CourtQuad) => {
                       const nextCal = onDeviceJudgeRef.current?.setManualQuad(nextQuad);

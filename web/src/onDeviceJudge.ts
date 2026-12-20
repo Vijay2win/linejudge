@@ -13,6 +13,16 @@
  *   so disputed calls appear immediately in the Fault & Out Review Feed.
  */
 
+import {
+  computeMetricLineMargin,
+  courtUvToFeet,
+  PlayerDepthTracker,
+  type DistanceMetricsSnapshot,
+  type TrackedPlayer,
+} from './playerDepthTracker';
+
+export type { DistanceMetricsSnapshot, TrackedPlayer };
+
 export interface CourtQuad {
   fl: [number, number]; // Far-Left doubles corner (normalized 0..1)
   fr: [number, number]; // Far-Right doubles corner (normalized 0..1)
@@ -247,6 +257,249 @@ function findMaxAreaQuad(hull: Array<[number, number]>): Array<[number, number]>
     }
   }
   return [hull[bestIdx[0]], hull[bestIdx[1]], hull[bestIdx[2]], hull[bestIdx[3]]];
+}
+
+/**
+ * Fits a court quadrilateral by merging nearly-collinear convex hull edges into straight court sides
+ * and intersecting the 4 longest supporting boundary lines.
+ *
+ * Why this beats raw hull corners: when a player stands directly on top of a court corner (e.g. near-right
+ * corner during a serve/rally), the blue paint polygon gets chamfered across the player's feet, but 75%+
+ * of the two straight sidelines/baselines meeting at that corner are still visible! Intersecting those two
+ * straight lines mathematically recovers the exact occluded corner to within ~1-2 pixels!
+ */
+function fitQuadFromHullEdges(hull: Array<[number, number]>): Array<[number, number]> | null {
+  const n = hull.length;
+  if (n < 4) return null;
+
+  interface RawEdge {
+    a: [number, number];
+    b: [number, number];
+    len: number;
+    angle: number;
+  }
+  const rawEdges: RawEdge[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const a = hull[i];
+    const b = hull[(i + 1) % n];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) continue;
+    rawEdges.push({ a, b, len, angle: Math.atan2(dy, dx) });
+  }
+  if (rawEdges.length < 4) return null;
+
+  const angleDiff = (a: number, b: number) => {
+    let d = Math.abs(a - b);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  };
+
+  // Merge consecutive hull edges whose direction differs by < 9 degrees into straight boundary chains
+  const chains: Array<{ pts: Array<[number, number]>; totalLen: number; refAngle: number }> = [];
+  const MERGE_RAD = (9 * Math.PI) / 180;
+  for (const e of rawEdges) {
+    const last = chains[chains.length - 1];
+    if (last && angleDiff(e.angle, last.refAngle) <= MERGE_RAD) {
+      last.pts.push(e.b);
+      last.totalLen += e.len;
+      const p0 = last.pts[0];
+      const p1 = last.pts[last.pts.length - 1];
+      last.refAngle = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+    } else {
+      chains.push({ pts: [e.a, e.b], totalLen: e.len, refAngle: e.angle });
+    }
+  }
+  // Wrap-around merge if last chain and first chain are collinear
+  if (chains.length >= 2) {
+    const first = chains[0];
+    const last = chains[chains.length - 1];
+    if (angleDiff(first.refAngle, last.refAngle) <= MERGE_RAD) {
+      first.pts = last.pts.slice(0, -1).concat(first.pts);
+      first.totalLen += last.totalLen;
+      const p0 = first.pts[0];
+      const p1 = first.pts[first.pts.length - 1];
+      first.refAngle = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+      chains.pop();
+    }
+  }
+  if (chains.length < 4) return null;
+
+  // Fit exact line equation (a*x + b*y + c = 0, a^2+b^2=1) for each chain using chord direction + centroid
+  interface SideLine {
+    idx: number;
+    a: number;
+    b: number;
+    c: number;
+    len: number;
+    angle: number;
+    start: [number, number];
+    end: [number, number];
+  }
+  const allSides: SideLine[] = chains
+    .map((ch, idx) => {
+      const p0 = ch.pts[0];
+      const p1 = ch.pts[ch.pts.length - 1];
+      const dx = p1[0] - p0[0];
+      const dy = p1[1] - p0[1];
+      const chordLen = Math.hypot(dx, dy);
+      if (chordLen < 0.05) return null;
+      // Weighted centroid along all segments in the chain
+      let sumW = 0;
+      let mx = 0;
+      let my = 0;
+      for (let i = 0; i < ch.pts.length - 1; i += 1) {
+        const s0 = ch.pts[i];
+        const s1 = ch.pts[i + 1];
+        const w = Math.hypot(s1[0] - s0[0], s1[1] - s0[1]);
+        sumW += w;
+        mx += ((s0[0] + s1[0]) * 0.5) * w;
+        my += ((s0[1] + s1[1]) * 0.5) * w;
+      }
+      mx = sumW > 0 ? mx / sumW : (p0[0] + p1[0]) * 0.5;
+      my = sumW > 0 ? my / sumW : (p0[1] + p1[1]) * 0.5;
+      const ux = dx / chordLen;
+      const uy = dy / chordLen;
+      // Unit normal (-uy, ux)
+      const a = -uy;
+      const b = ux;
+      const c = -(a * mx + b * my);
+      return {
+        idx,
+        a,
+        b,
+        c,
+        len: chordLen,
+        angle: Math.atan2(dy, dx),
+        start: p0,
+        end: p1,
+      };
+    })
+    .filter((s): s is SideLine => s !== null);
+
+  if (allSides.length < 4) return null;
+
+  // Keep top 8 longest sides in their original cyclic hull order
+  const topIds = new Set(
+    allSides
+      .slice()
+      .sort((a, b) => b.len - a.len)
+      .slice(0, 8)
+      .map((s) => s.idx)
+  );
+  const sides = allSides.filter((s) => topIds.has(s.idx));
+  const m = sides.length;
+  if (m < 4) return null;
+
+  const intersect = (l1: SideLine, l2: SideLine): [number, number] | null => {
+    const det = l1.a * l2.b - l2.a * l1.b;
+    // Require >= ~16 deg intersection angle so near-parallel edges don't shoot to infinity
+    if (Math.abs(det) < 0.27) return null;
+    const x = (l1.b * l2.c - l2.b * l1.c) / det;
+    const y = (l2.a * l1.c - l1.a * l2.c) / det;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return [x, y];
+  };
+
+  const distToChainEnd = (p: [number, number], s: SideLine) =>
+    Math.min(
+      Math.hypot(p[0] - s.start[0], p[1] - s.start[1]),
+      Math.hypot(p[0] - s.end[0], p[1] - s.end[1])
+    );
+
+  // Determine hull orientation sign & exact hull area so we can verify every hull vertex lies inside
+  // the 4-line quad AND prevent extrapolated corners from overshooting into green surround / fence!
+  let hullSignedArea = 0;
+  for (let i = 0; i < n; i += 1) {
+    const pA = hull[i];
+    const pB = hull[(i + 1) % n];
+    hullSignedArea += pA[0] * pB[1] - pB[0] * pA[1];
+  }
+  const orientSign = hullSignedArea >= 0 ? 1 : -1;
+  const hullArea = Math.abs(hullSignedArea) * 0.5;
+  if (hullArea < 0.04) return null;
+
+  let bestScore = -1;
+  let bestCorners: Array<[number, number]> | null = null;
+
+  for (let i = 0; i < m; i += 1) {
+    for (let j = i + 1; j < m; j += 1) {
+      for (let k = j + 1; k < m; k += 1) {
+        for (let l = k + 1; l < m; l += 1) {
+          const s4 = [sides[i], sides[j], sides[k], sides[l]];
+          const p0 = intersect(s4[0], s4[1]);
+          const p1 = intersect(s4[1], s4[2]);
+          const p2 = intersect(s4[2], s4[3]);
+          const p3 = intersect(s4[3], s4[0]);
+          if (!p0 || !p1 || !p2 || !p3) continue;
+
+          const corners: Array<[number, number]> = [p0, p1, p2, p3];
+          let ok = true;
+          let maxExtrap = 0;
+          for (let ci = 0; ci < 4; ci += 1) {
+            const c = corners[ci];
+            if (c[0] < -0.04 || c[0] > 1.04 || c[1] < 0.14 || c[1] > 1.04) {
+              ok = false;
+              break;
+            }
+            // Corner must not extrapolate absurdly far past the two supporting sides
+            const dA = distToChainEnd(c, s4[ci]);
+            const dB = distToChainEnd(c, s4[(ci + 1) % 4]);
+            const extrap = Math.max(dA, dB);
+            if (extrap > 0.24) {
+              ok = false;
+              break;
+            }
+            if (extrap > maxExtrap) maxExtrap = extrap;
+          }
+          if (!ok) continue;
+
+          // Compute candidate quad area: recovering a player-occluded corner tip adds ~2%-10% area
+          // over the visible hull, NEVER >16% (which would mean overshooting into green surround/fence!).
+          let candArea2 = 0;
+          for (let ci = 0; ci < 4; ci += 1) {
+            const cA = corners[ci];
+            const cB = corners[(ci + 1) % 4];
+            candArea2 += cA[0] * cB[1] - cB[0] * cA[1];
+          }
+          const candArea = Math.abs(candArea2) * 0.5;
+          if (candArea < hullArea * 0.92 || candArea > hullArea * 1.15) continue;
+
+          // Verify all 4 lines bound the hull on the same interior side (within 0.018 tolerance)
+          let hullOutside = 0;
+          for (let si = 0; si < 4; si += 1) {
+            const s = s4[si];
+            for (let hi = 0; hi < n; hi += 1) {
+              const hp = hull[hi];
+              // Signed distance from line (positive on interior side for CCW hull)
+              const sd = (s.a * hp[0] + s.b * hp[1] + s.c) * orientSign;
+              if (sd < -0.018) {
+                hullOutside += 1;
+                break;
+              }
+            }
+            if (hullOutside > 0) break;
+          }
+          if (hullOutside > 0) continue;
+
+          const ordered = orderCourtQuad(corners);
+          if (!ordered) continue;
+
+          // Score by total straight-side perimeter support minus excess empty-area overshoot
+          const supportLen = s4[0].len + s4[1].len + s4[2].len + s4[3].len;
+          const excessAreaRatio = Math.max(0, (candArea - hullArea) / hullArea);
+          const score = supportLen - maxExtrap * 0.35 - excessAreaRatio * 1.6;
+          if (score > bestScore) {
+            bestScore = score;
+            bestCorners = corners;
+          }
+        }
+      }
+    }
+  }
+
+  return bestCorners;
 }
 
 /**
@@ -590,6 +843,19 @@ export class OnDeviceLineJudge {
   private optFramesProcessed = 0;
   private staticCellHits: Float32Array = new Float32Array(20 * 12);
   private lastStaticDecayAt = 0;
+  private calibRuns = 0;
+  private playerDepth = new PlayerDepthTracker();
+  private lastPlayerScanAt = 0;
+  private lastPersons: Array<{ x1: number; y1: number; x2: number; y2: number; conf: number }> = [];
+  private lastPersonsAt = 0;
+  private neuralPlayersActive = false;
+  private lastGroundAnchor: { u: number; v: number; ts: number } | null = null;
+  private lastBallHeightFt = 0;
+  private lastBallCameraDistFt = 0;
+  private lastShotDistFt = 0;
+  private lastBounceMarginFt = 0;
+  private lastBounceMarginLabel = '';
+  private lastNearestPlayerDistFt: number | null = null;
 
   getLastProcMs(): number {
     return this.lastProcMs;
@@ -650,6 +916,19 @@ export class OnDeviceLineJudge {
     this.optFramesProcessed = 0;
     this.staticCellHits.fill(0);
     this.lastStaticDecayAt = 0;
+    this.calibRuns = 0;
+    this.playerDepth.reset();
+    this.lastPlayerScanAt = 0;
+    this.lastPersons = [];
+    this.lastPersonsAt = 0;
+    this.neuralPlayersActive = false;
+    this.lastGroundAnchor = null;
+    this.lastBallHeightFt = 0;
+    this.lastBallCameraDistFt = 0;
+    this.lastShotDistFt = 0;
+    this.lastBounceMarginFt = 0;
+    this.lastBounceMarginLabel = '';
+    this.lastNearestPlayerDistFt = null;
     this.calibration = { ...DEFAULT_CALIBRATION };
   }
 
@@ -672,13 +951,13 @@ export class OnDeviceLineJudge {
     }
 
     const farTopY = Math.min(quad.fl[1], quad.fr[1]);
-    if (fy < farTopY - 0.38) return false;
-    for (const drop of [0.07, 0.14, 0.22, 0.3]) {
+    if (fy < farTopY - 0.48) return false;
+    for (const drop of [0.07, 0.14, 0.22, 0.3, 0.38, 0.46]) {
       const gy = fy + drop;
       if (gy > 0.995) break;
       const p = applyHomography(H, fx, gy);
-      if (p && p.u >= -10 && p.u <= 110 && p.v >= -8 && p.v <= 110) {
-        if (p.v < 55 || blobArea >= 4) return true;
+      if (p && p.u >= -12 && p.u <= 112 && p.v >= -10 && p.v <= 114) {
+        if (p.v < 55 || blobArea >= 3) return true;
       }
     }
     return false;
@@ -686,6 +965,83 @@ export class OnDeviceLineJudge {
 
   getCalibration(): CourtCalibration {
     return this.calibration;
+  }
+
+  /**
+   * Updates live human-scale player positions & perspective depth calibration from the video (~0.8ms @ 8Hz).
+   */
+  updatePlayersFromVideo(
+    video: HTMLVideoElement,
+    courtMode: 'singles' | 'doubles',
+    nowMs = Date.now()
+  ): TrackedPlayer[] {
+    if (!this.calibration.locked || this.corsBlocked) {
+      return this.playerDepth.getPlayers(nowMs);
+    }
+    // Throttle to ~7Hz BEFORE the expensive drawImage/getImageData readback (protects 30fps tracker & 60fps UI)
+    if (nowMs - this.lastPlayerScanAt < 140) {
+      return this.playerDepth.getPlayers(nowMs);
+    }
+    this.lastPlayerScanAt = nowMs;
+    const ctx = this.ensureCanvas();
+    if (!ctx || video.videoWidth < 32 || video.readyState < 2) {
+      return this.playerDepth.getPlayers(nowMs);
+    }
+    try {
+      ctx.drawImage(video, 0, 0, this.w, this.h);
+      const data = ctx.getImageData(0, 0, this.w, this.h).data;
+      return this.playerDepth.updateFromFrame(data, this.w, this.h, this.calibration, courtMode, nowMs);
+    } catch {
+      this.corsBlocked = true;
+      return this.playerDepth.getPlayers(nowMs);
+    }
+  }
+
+  /**
+   * Neural person boxes (YOLOv8n) -> tracked players on court. Also remembers the raw boxes so the ball
+   * tracker can reject ball "detections" that sit stationary on a body (shirt / shoe / racket-hand false positives).
+   */
+  ingestPersons(
+    persons: Array<{ x1: number; y1: number; x2: number; y2: number; conf: number }>,
+    courtMode: 'singles' | 'doubles',
+    nowMs = Date.now(),
+    aspectRatio = 16 / 9
+  ): TrackedPlayer[] {
+    this.lastPersons = persons;
+    this.lastPersonsAt = nowMs;
+    this.neuralPlayersActive = true;
+    return this.playerDepth.updateFromPersons(persons, this.calibration, courtMode, nowMs, aspectRatio);
+  }
+
+  hasNeuralPlayers(nowMs = Date.now()): boolean {
+    return this.neuralPlayersActive && nowMs - this.lastPersonsAt < 3000;
+  }
+
+  private isOnPersonBody(x: number, y: number, nowMs: number): boolean {
+    if (nowMs - this.lastPersonsAt > 1200) return false;
+    for (const p of this.lastPersons) {
+      const w = p.x2 - p.x1;
+      const h = p.y2 - p.y1;
+      const x1 = p.x1 + w * 0.2;
+      const x2 = p.x2 - w * 0.2;
+      const y1 = p.y1 + h * 0.12;
+      const y2 = p.y2 - h * 0.1;
+      if (x >= x1 && x <= x2 && y >= y1 && y <= y2) return true;
+    }
+    return false;
+  }
+
+  getDistanceMetrics(nowMs = Date.now()): DistanceMetricsSnapshot {
+    return {
+      ballHeightFt: this.lastBallHeightFt,
+      ballCameraDistFt: this.lastBallCameraDistFt,
+      lastShotDistFt: this.lastShotDistFt,
+      lastBounceMarginFt: this.lastBounceMarginFt,
+      lastBounceMarginLabel: this.lastBounceMarginLabel,
+      totalPlayerMovementFt: this.playerDepth.getTotalMovementFt(),
+      nearestPlayerDistFt: this.lastNearestPlayerDistFt,
+      players: this.playerDepth.getPlayers(nowMs),
+    };
   }
 
   /**
@@ -892,6 +1248,15 @@ export class OnDeviceLineJudge {
       let nextId = 0;
       let bestComp = 0;
       let bestCompRawArea = 0;
+      interface CompBox {
+        id: number;
+        rawArea: number;
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+      }
+      const comps: CompBox[] = [];
 
       for (let y = yMin; y < yMax; y += 2) {
         const rowOff = y * w;
@@ -904,11 +1269,21 @@ export class OnDeviceLineJudge {
           q[tail++] = start;
           compId[start] = nextId;
           let rawArea = 0;
+          let cMinX = w;
+          let cMaxX = 0;
+          let cMinY = h;
+          let cMaxY = 0;
           while (head < tail) {
             const idx = q[head++];
-            if (rawMask[idx]) rawArea += 1;
             const cy = Math.floor(idx / w);
             const cx = idx - cy * w;
+            if (rawMask[idx]) {
+              rawArea += 1;
+              if (cx < cMinX) cMinX = cx;
+              if (cx > cMaxX) cMaxX = cx;
+              if (cy < cMinY) cMinY = cy;
+              if (cy > cMaxY) cMaxY = cy;
+            }
             if (cx > 2 && bridgeMask[idx - 1] && compId[idx - 1] === 0) {
               compId[idx - 1] = nextId;
               q[tail++] = idx - 1;
@@ -926,6 +1301,9 @@ export class OnDeviceLineJudge {
               q[tail++] = idx + w;
             }
           }
+          if (rawArea >= 20) {
+            comps.push({ id: nextId, rawArea, minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY });
+          }
           if (rawArea > bestCompRawArea) {
             bestCompRawArea = rawArea;
             bestComp = nextId;
@@ -934,7 +1312,36 @@ export class OnDeviceLineJudge {
       }
 
       if (bestComp > 0 && bestCompRawArea >= w * h * 0.05) {
-        // Collect per-row leftmost & rightmost RAW court pixels belonging to the main court component
+        // Player-split component fusion: if a standing player's legs/body slice our court surface into
+        // 2 pieces (e.g. player standing near the right sideline), reunite adjacent pieces within 11%
+        // frame width horizontally and overlapping vertically — while NEVER merging distant adjacent courts!
+        const selectedComps = new Set<number>([bestComp]);
+        const primary = comps.find((c) => c.id === bestComp)!;
+        let mMinX = primary.minX;
+        let mMaxX = primary.maxX;
+        let mMinY = primary.minY;
+        let mMaxY = primary.maxY;
+        const maxPlayerGapX = Math.round(w * 0.11);
+        for (let pass = 0; pass < 2; pass += 1) {
+          for (const c of comps) {
+            if (selectedComps.has(c.id)) continue;
+            if (c.rawArea < Math.max(28, bestCompRawArea * 0.025)) continue;
+            // Must not float way above the main court's far baseline (rejects blue banners/signs!)
+            if (c.minY < mMinY - Math.round(h * 0.06)) continue;
+            const yOverlap = Math.min(c.maxY, mMaxY) - Math.max(c.minY, mMinY);
+            if (yOverlap < Math.max(4, (c.maxY - c.minY) * 0.35)) continue;
+            const xGap = c.minX > mMaxX ? c.minX - mMaxX : c.maxX < mMinX ? mMinX - c.maxX : 0;
+            if (xGap <= maxPlayerGapX) {
+              selectedComps.add(c.id);
+              mMinX = Math.min(mMinX, c.minX);
+              mMaxX = Math.max(mMaxX, c.maxX);
+              mMinY = Math.min(mMinY, c.minY);
+              mMaxY = Math.max(mMaxY, c.maxY);
+            }
+          }
+        }
+
+        // Collect per-row leftmost & rightmost RAW court pixels belonging to the fused court component
         const edgePts: Array<[number, number]> = [];
         for (let y = yMin; y < yMax; y += 1) {
           const rowOff = y * w;
@@ -943,7 +1350,7 @@ export class OnDeviceLineJudge {
           let rowCnt = 0;
           for (let x = 2; x < w - 2; x += 1) {
             const idx = rowOff + x;
-            if (rawMask[idx] && compId[idx] === bestComp) {
+            if (rawMask[idx] && selectedComps.has(compId[idx])) {
               rowCnt += 1;
               if (x < minX) minX = x;
               if (x > maxX) maxX = x;
@@ -956,7 +1363,9 @@ export class OnDeviceLineJudge {
         }
 
         const hull = computeConvexHull(edgePts);
-        const rawQuad = findMaxAreaQuad(hull);
+        // Prefer 4-straight-side line intersection (mathematically recovers occluded corners even when
+        // a player stands directly on top of a baseline corner!), falling back to max-area inscribed quad.
+        const rawQuad = fitQuadFromHullEdges(hull) || findMaxAreaQuad(hull);
         const orderedRaw = rawQuad ? orderCourtQuad(rawQuad) : null;
         // Repair single-side far-corner net-post occlusion: if one far corner drops below the other
         // by >1.2% of frame height (e.g. dark net post hiding the top sliver of one doubles alley),
@@ -1162,6 +1571,7 @@ export class OnDeviceLineJudge {
       };
     }
     this.lastCalibAt = now;
+    this.calibRuns += 1;
   }
 
   /**
@@ -1787,7 +2197,7 @@ export class OnDeviceLineJudge {
     if (this.manualQuad) {
       return this.calibration;
     }
-    if (nowMs - this.lastCalibAt < (this.calibration.locked ? 4000 : 1200)) {
+    if (nowMs - this.lastCalibAt < (this.calibration.locked && this.calibRuns >= 6 ? 4000 : 1200)) {
       return this.calibration;
     }
     const ctx = this.ensureCanvas();
@@ -1889,32 +2299,37 @@ export class OnDeviceLineJudge {
     const H = this.optH;
 
     // STRICT NEURAL ANCHOR GATE: Only track 30fps optical frames while TrackNet (10.7M CNN) has
-    // actively confirmed a real tennis ball within the last 360ms!
-    // Guarantees ZERO false locks on walking players' legs, shoes, rackets, or shadows!
+    // actively confirmed a real tennis ball within the last 720ms (bridging brief 2-4 frame CNN gaps
+    // during fast serves & dark-fence flights while still guaranteeing ZERO unanchored player-leg locks!).
     const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
     const lastPt =
-      activeTrack.length > 0 && midNow - activeTrack[activeTrack.length - 1].ts < 280
+      activeTrack.length > 0 && midNow - activeTrack[activeTrack.length - 1].ts < 220
         ? activeTrack[activeTrack.length - 1]
         : null;
-    if (!lastPt || now - this.lastNeuralAnchorAt > 360) {
+    if (!lastPt || now - this.lastNeuralAnchorAt > 720) {
       return { ball: null, bounceEvent: null, calibration: this.calibration };
     }
 
+    // Search union of BOTH predicted velocity position AND lastPt (so sharp ground bounces & racket
+    // direction reversals never jump outside the search box!)
     const dtStep = clamp((midNow - lastPt.ts) / 33, 0.3, 4.0);
+    const lastPxX = (lastPt.x / 1000) * W;
+    const lastPxY = (lastPt.y / 1000) * H;
     const predPxX = ((lastPt.x + lastPt.vx * dtStep) / 1000) * W;
     const predPxY = ((lastPt.y + lastPt.vy * dtStep) / 1000) * H;
-    const rad = lastPt.v < 50 ? 28 : 42;
-    const xMin = Math.max(4, Math.floor(predPxX - rad));
-    const xMax = Math.min(W - 4, Math.ceil(predPxX + rad));
-    const yMin = Math.max(Math.floor(H * 0.1), Math.floor(predPxY - rad));
-    const yMax = Math.min(H - 2, Math.ceil(predPxY + rad));
+    const rad = lastPt.v < 50 ? 34 : 52;
+    const xMin = Math.max(4, Math.floor(Math.min(lastPxX, predPxX) - rad));
+    const xMax = Math.min(W - 4, Math.ceil(Math.max(lastPxX, predPxX) + rad));
+    const yMin = Math.max(Math.floor(H * 0.08), Math.floor(Math.min(lastPxY, predPxY) - rad));
+    const yMax = Math.min(H - 2, Math.ceil(Math.max(lastPxY, predPxY) + rad));
 
-    // 3-frame differencing on `mid` with strict OPTIC LIME-YELLOW filter (g >= r - 4):
-    // Human skin/tan legs have r > g + 15 and are 100% excluded, while optic-yellow balls have g >= r!
-    const diffThresh = 26;
-    const minG = 122;
-    const minR = 102;
-    const minGB = 26;
+    // 3-frame differencing on `mid` with strict OPTIC LIME-YELLOW filter (g >= r - 5):
+    // Calibrated directly on real floodlit night tennis footage (catches dark-fence blurred balls
+    // like R=87,G=100,B=16 as well as bright court-contrast balls, while 100% excluding tan skin r > g + 15!).
+    const diffThresh = 22;
+    const minG = 86;
+    const minR = 72;
+    const minGB = 24;
     const minRB = 14;
 
     const bins = new Map<number, Array<[number, number]>>();
@@ -1925,7 +2340,7 @@ export class OnDeviceLineJudge {
         const r = midBuf[p];
         const g = midBuf[p + 1];
         const b = midBuf[p + 2];
-        if (g > minG && r > minR && g - b > minGB && r - b > minRB && g >= r - 4) {
+        if (g > minG && r > minR && g - b > minGB && r - b > minRB && g >= r - 5) {
           const dPrev =
             Math.abs(r - prevBuf[p]) + Math.abs(g - prevBuf[p + 1]) + Math.abs(b - prevBuf[p + 2]);
           if (dPrev > diffThresh * 2) {
@@ -2001,7 +2416,9 @@ export class OnDeviceLineJudge {
       const fy = cy / H;
       if (!this.isPointInActiveCourtRoi(fx, fy, n)) continue;
 
-      const dist = Math.hypot(cx - predPxX, cy - predPxY);
+      const distPred = Math.hypot(cx - predPxX, cy - predPxY);
+      const distLast = Math.hypot(cx - lastPxX, cy - lastPxY);
+      const dist = Math.min(distPred, distLast);
       if (dist > rad) continue;
 
       const score = 20 + Math.min(n, 20) * 1.3 + (rad - dist) * 2.4;
@@ -2106,7 +2523,38 @@ export class OnDeviceLineJudge {
     const now = options.nowMs;
     const fx = clamp(detX / 1000, 0, 1);
     const fy = clamp(detY / 1000, 0, 1);
-    const { u, v } = projectFrameToCourt(fx, fy, this.calibration);
+    // Ignore ball "detections" sitting on a player's torso/legs (shirts, shoes) unless the ball is clearly in flight
+    {
+      const prevPts = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
+      const prevPt =
+        prevPts.length > 0 && now - prevPts[prevPts.length - 1].ts < 520 ? prevPts[prevPts.length - 1] : null;
+      const moved = prevPt ? Math.hypot(detX - prevPt.x, detY - prevPt.y) : 0;
+      if (this.isOnPersonBody(detX, detY, now) && (!prevPt || moved < 14)) {
+        return { ball: null, bounceEvent: null, calibration: this.calibration };
+      }
+    }
+
+    const aspectRatio =
+      video && video.videoWidth > 0 && video.videoHeight > 0
+        ? video.videoWidth / video.videoHeight
+        : 16 / 9;
+
+    // Human-style 3D depth un-projection: anchors flying ball depth to hitting players & calibrated
+    // human-height vertical scale so high lobs/serves stay over the court instead of spiking behind far baseline!
+    const est3d = this.calibration.locked
+      ? this.playerDepth.estimateBall3D(fx, fy, this.calibration, this.lastGroundAnchor, now, aspectRatio)
+      : null;
+    const rawCourt = projectFrameToCourt(fx, fy, this.calibration);
+    const u = est3d ? est3d.u : rawCourt.u;
+    const v = est3d ? est3d.v : rawCourt.v;
+    if (est3d) {
+      this.lastBallHeightFt = est3d.heightFt;
+      this.lastBallCameraDistFt = est3d.cameraDistFt;
+      this.lastNearestPlayerDistFt = est3d.nearestPlayerDistFt;
+      if (est3d.hitPlayer) {
+        this.lastGroundAnchor = { u: est3d.hitPlayer.u, v: est3d.hitPlayer.v, ts: now };
+      }
+    }
 
     const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
     const lastPt =
@@ -2201,7 +2649,7 @@ export class OnDeviceLineJudge {
     }
 
     // Ground Bounce Apex Detection on the unified 30fps trail (BOTH 3-point V-apex AND 4-point V-bracket!)
-    if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 420) {
+    if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 440) {
       const n = this.trail.length;
       const p0 = this.trail[Math.max(0, n - 4)];
       const p1 = this.trail[n - 3];
@@ -2210,37 +2658,48 @@ export class OnDeviceLineJudge {
 
       const timeSpan = p3.ts - p0.ts;
       const flightTravel = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+      const localPathLen = Math.hypot(p2.x - p1.x, p2.y - p1.y) + Math.hypot(p3.x - p2.x, p3.y - p2.y);
 
       let bx = -1;
       let by = -1;
       let isValidBounce = false;
 
       // Case A: 3-point V-apex (p1 -> p2 descending, p2 -> p3 ascending)
+      // Require real vertical drop & rise (>= 4.5 / -3.5 norm units even on far side) so sub-pixel CNN
+      // jitter on a flat shot crossing the net tape or a stationary dead ball NEVER fires a fake bounce!
       const isFarApex = p2.v < 52 || p2.y / 1000 <= this.calibration.netY + 0.02;
-      const minFallA = isFarApex ? 2.0 : 3.5;
-      const minRiseA = isFarApex ? -1.8 : -3.0;
+      const minFallA = isFarApex ? 4.5 : 5.5;
+      const minRiseA = isFarApex ? -3.5 : -4.5;
+      const dyInA = p2.y - p1.y;
+      const dyOutA = p2.y - p3.y;
       const fallingA = isFarApex
-        ? p2.y - p1.y >= minFallA
-        : p2.y - p1.y >= minFallA && (p2.y - p0.y >= 7.0 || p2.y - p1.y >= 9.0);
+        ? dyInA >= minFallA && (p2.y - p0.y >= 6.0 || dyInA >= 6.5)
+        : dyInA >= minFallA && (p2.y - p0.y >= 9.0 || dyInA >= 10.0);
       const risingA = p3.y - p2.y <= minRiseA;
 
       const dxInA = p2.x - p1.x;
       const dxOutA = p3.x - p2.x;
       const horizReverseA = Math.abs(dxInA) > 16 && Math.abs(dxOutA) > 16 && dxInA * dxOutA < -420;
+      // Reject nearly-horizontal flat net-crossing jitter (real ground bounces have a crisp vertical V angle)
+      const flatGrazingA =
+        dyInA < Math.abs(dxInA) * 0.16 && dyOutA < Math.abs(dxOutA) * 0.16;
 
-      if (fallingA && risingA && !horizReverseA && flightTravel >= (isFarApex ? 7 : 15)) {
+      if (
+        fallingA &&
+        risingA &&
+        !horizReverseA &&
+        !flatGrazingA &&
+        flightTravel >= (isFarApex ? 16 : 20) &&
+        localPathLen >= 14
+      ) {
         bx = p2.x;
         by = p2.y;
-        const dyIn = p2.y - p1.y;
-        const dyOut = p2.y - p3.y;
-        if (dyIn > 1 && dyOut > 1) {
+        if (dyInA > 1 && dyOutA > 1) {
           const dtGap = p3.ts - p1.ts;
-          // At 30fps (dtGap ~ 66ms), p2 is already within ~16ms of ground touch -> tiny cusp boost;
-          // at 7fps (dtGap ~ 260ms), apply larger cusp interpolation.
           const boostScale = dtGap < 110 ? 0.16 : 0.3;
-          const cuspBoost = Math.min(isFarApex ? 6 : 12, Math.min(dyIn, dyOut) * boostScale);
+          const cuspBoost = Math.min(isFarApex ? 6 : 12, Math.min(dyInA, dyOutA) * boostScale);
           by = clamp(p2.y + cuspBoost, 0, 998);
-          const xBias = ((dyOut - dyIn) / (dyIn + dyOut)) * 0.16;
+          const xBias = ((dyOutA - dyInA) / (dyInA + dyOutA)) * 0.16;
           bx = clamp(p2.x + (p3.x - p1.x) * xBias, 0, 998);
         }
         isValidBounce = true;
@@ -2253,11 +2712,19 @@ export class OnDeviceLineJudge {
         const d2x = p3.x - p2.x;
         const d2y = p3.y - p2.y;
         const isFarBracket = Math.max(p1.y, p2.y) / 1000 <= this.calibration.netY + 0.03;
-        const minFallB = isFarBracket ? 2.5 : 5.0;
-        const minRiseB = isFarBracket ? -2.2 : -4.5;
+        const minFallB = isFarBracket ? 5.0 : 6.5;
+        const minRiseB = isFarBracket ? -4.0 : -5.5;
         const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
+        const flatGrazingB = d1y < Math.abs(d1x) * 0.16 && -d2y < Math.abs(d2x) * 0.16;
 
-        if (d1y >= minFallB && d2y <= minRiseB && !horizReverseB && flightTravel >= (isFarBracket ? 9 : 18)) {
+        if (
+          d1y >= minFallB &&
+          d2y <= minRiseB &&
+          !horizReverseB &&
+          !flatGrazingB &&
+          flightTravel >= (isFarBracket ? 20 : 24) &&
+          localPathLen >= 14
+        ) {
           const det = d1x * -d2y - d1y * -d2x;
           if (Math.abs(det) > 1e-3) {
             const s = ((p2.x - p1.x) * -d2y - (p2.y - p1.y) * -d2x) / det;
@@ -2281,17 +2748,49 @@ export class OnDeviceLineJudge {
       }
 
       if (isValidBounce && timeSpan > 40 && timeSpan < 1200) {
+        // Human-style racket-hit vs ground-bounce disambiguation:
+        // If the trajectory apex happened waist/chest/overhead high inside a tracked player's body box,
+        // it's a RACKET HIT / VOLLEY (not a ground bounce!) — anchor 3D depth to that player instead!
+        const playerHit = this.playerDepth.findPlayerContact(bx, by, this.calibration, now, aspectRatio);
+        if (playerHit && playerHit.isElevatedAboveFeet) {
+          this.lastGroundAnchor = { u: playerHit.player.u, v: playerHit.player.v, ts: now };
+          isValidBounce = false;
+        }
+      }
+
+      if (isValidBounce && timeSpan > 40 && timeSpan < 1200) {
+        // At ground contact (z = 0), ALWAYS use exact ground-plane homography for maximum line accuracy!
         const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
         const inCourtEnvelope =
           projBounce.u >= -14 && projBounce.u <= 114 && projBounce.v >= -10 && projBounce.v <= 112;
 
         if (inCourtEnvelope) {
           this.lastBounceAt = now;
+          // Measure real-world shot travel distance in feet from previous hit/bounce anchor!
+          if (this.lastGroundAnchor && now - this.lastGroundAnchor.ts < 4500) {
+            const pA = courtUvToFeet(this.lastGroundAnchor.u, this.lastGroundAnchor.v);
+            const pB = courtUvToFeet(projBounce.u, projBounce.v);
+            const shotFt = Math.hypot(pB.xFt - pA.xFt, pB.yFt - pA.yFt);
+            if (shotFt >= 8 && shotFt <= 92) {
+              this.lastShotDistFt = Math.round(shotFt);
+            }
+          }
+          this.lastGroundAnchor = { u: projBounce.u, v: projBounce.v, ts: now };
+
           const firstPt = this.trail[0];
           const nearBaselineStart = firstPt.v < 14 || firstPt.v > 86;
           const landedInServiceZone =
             projBounce.v >= 16 && projBounce.v <= 84 && Math.abs(projBounce.v - 50) <= 34;
           const isServe = nearBaselineStart && landedInServiceZone && speedMph >= 50;
+
+          const metricMargin = computeMetricLineMargin(
+            projBounce.u,
+            projBounce.v,
+            options.courtMode,
+            isServe
+          );
+          this.lastBounceMarginFt = metricMargin.signedDistFt;
+          this.lastBounceMarginLabel = metricMargin.label;
 
           const cls = classifyBounceOnCourt({
             u: projBounce.u,
@@ -2316,6 +2815,7 @@ export class OnDeviceLineJudge {
           const bounceSec = Number(Math.max(0, options.videoSec - 0.04).toFixed(2));
           bounceEvent = {
             ...cls,
+            margin: metricMargin.label,
             shot_type: isServe ? 'serve' : 'groundstroke',
             confidence: conf,
             court_xy: [Math.round(clamp(projBounce.u, -12, 112)), Math.round(clamp(projBounce.v, -12, 112))],

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { MatchTurnState } from './matchTurnTracker';
-import type { CourtCalibration } from './onDeviceJudge';
+import type { CourtCalibration, DistanceMetricsSnapshot } from './onDeviceJudge';
 import type { TennisHighlightItem, TennisLineCall, TennisShotPlacement } from './types';
 import { announceUmpireCall, getCallLabel, isFaultOrOut, unlockUmpireAudio } from './umpireAudio';
 
@@ -80,6 +80,7 @@ interface TennisVideoStudioProps {
   courtCalibration?: CourtCalibration | null;
   courtMode?: 'singles' | 'doubles';
   matchTurnState?: MatchTurnState | null;
+  distanceMetrics?: DistanceMetricsSnapshot | null;
   onToggleServerSide?: () => void;
 }
 
@@ -166,6 +167,7 @@ function CourtMap2D({
   liveDetectedBounces = [],
   nowMs,
   matchTurnState = null,
+  distanceMetrics = null,
   onToggleServerSide,
   onCycleOrientation,
   onResetAutoOrientation,
@@ -188,6 +190,7 @@ function CourtMap2D({
   liveDetectedBounces?: LiveBallSample[];
   nowMs?: number;
   matchTurnState?: MatchTurnState | null;
+  distanceMetrics?: DistanceMetricsSnapshot | null;
   onToggleServerSide?: () => void;
   onCycleOrientation: () => void;
   onResetAutoOrientation?: () => void;
@@ -426,6 +429,31 @@ function CourtMap2D({
         </div>
       )}
 
+      {distanceMetrics &&
+        (distanceMetrics.players.length > 0 ||
+          distanceMetrics.lastShotDistFt > 0 ||
+          distanceMetrics.lastBounceMarginLabel) && (
+          <div className="studio-distance-strip" aria-label="Live court distance measurements">
+            {distanceMetrics.lastShotDistFt > 0 && (
+              <span>Shot {distanceMetrics.lastShotDistFt} ft</span>
+            )}
+            {distanceMetrics.ballHeightFt > 0.4 && (
+              <span>Ball H {distanceMetrics.ballHeightFt.toFixed(1)} ft</span>
+            )}
+            {distanceMetrics.lastBounceMarginLabel && (
+              <span className="is-margin">{distanceMetrics.lastBounceMarginLabel}</span>
+            )}
+            {distanceMetrics.players.length > 0 && (
+              <span>
+                Players {distanceMetrics.players.length}
+                {distanceMetrics.totalPlayerMovementFt > 0
+                  ? ` • ${distanceMetrics.totalPlayerMovementFt} ft`
+                  : ''}
+              </span>
+            )}
+          </div>
+        )}
+
       <div
         className={`studio-court-canvas-wrap ${isVertical ? 'is-vertical-2d' : 'is-horizontal-2d'}`}
       >
@@ -603,6 +631,40 @@ function CourtMap2D({
               </g>
             );
           })()}
+
+          {/* Live moving player markers & subtle footwork trails (human-scale court positioning!) */}
+          {distanceMetrics &&
+            distanceMetrics.players.map((pl) => {
+              const [px, py] = toXY(pl.u, pl.v);
+              const col = pl.side === 'near' ? '#38bdf8' : '#fb923c';
+              return (
+                <g key={pl.id} aria-label={`Player ${pl.label} at ${pl.distToNetFt}ft from net`}>
+                  {pl.trail.length >= 2 && (
+                    <polyline
+                      points={pl.trail.map((pt) => toXY(pt.u, pt.v).join(',')).join(' ')}
+                      fill="none"
+                      stroke={col}
+                      strokeWidth="1.6"
+                      strokeDasharray="2 3"
+                      opacity="0.45"
+                    />
+                  )}
+                  <circle cx={px} cy={py} r="7.5" fill={col} fillOpacity="0.24" stroke={col} strokeWidth="1.4" />
+                  <circle cx={px} cy={py} r="5.2" fill={col} stroke="#0f172a" strokeWidth="1.2" />
+                  <text
+                    x={px}
+                    y={py + 2.4}
+                    textAnchor="middle"
+                    fill="#0f172a"
+                    fontSize="6.5"
+                    fontWeight="900"
+                    fontFamily="system-ui, -apple-system, sans-serif"
+                  >
+                    {pl.label}
+                  </text>
+                </g>
+              );
+            })}
 
           {/* Camera vantage indicator pill along the camera-side edge */}
           <g aria-label="Camera position">
@@ -996,6 +1058,7 @@ export default function TennisVideoStudio({
   courtCalibration = null,
   courtMode = 'doubles',
   matchTurnState = null,
+  distanceMetrics = null,
   onToggleServerSide,
 }: TennisVideoStudioProps) {
   const [tab, setTab] = useState<StudioTab>(defaultTab);
@@ -1400,6 +1463,7 @@ export default function TennisVideoStudio({
                 liveDetectedBounces={liveDetectedBounces}
                 nowMs={nowMs}
                 matchTurnState={matchTurnState}
+                distanceMetrics={distanceMetrics}
                 onToggleServerSide={onToggleServerSide}
                 onCycleOrientation={() =>
                   setManualOrientation(((activeOrientation + 1) % 4) as CourtOrientation2D)

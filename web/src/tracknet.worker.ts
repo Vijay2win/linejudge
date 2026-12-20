@@ -36,6 +36,12 @@ let prevSampleLuma: Uint8Array | null = null;
 // Active court 3x3 homography + 4 corners so TrackNet STRICTLY ignores adjacent courts & fence lights!
 let activeHomography: number[] | null = null;
 let activeQuad: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } | null = null;
+// Dead-ball / static-spot suppression grid (24x16 cells) so stationary spare balls sitting on the court
+// (e.g. behind a net player) never steal tracking from the live rally ball!
+const STATIC_COLS = 24;
+const STATIC_ROWS = 16;
+const staticGrid = new Float32Array(STATIC_COLS * STATIC_ROWS);
+let lastStaticDecayMs = 0;
 
 async function ensureModel(): Promise<void> {
   if (session) return;
@@ -99,6 +105,8 @@ function resetState(): void {
   lastNormY = -1;
   lastDetTs = 0;
   prevSampleLuma = null;
+  staticGrid.fill(0);
+  lastStaticDecayMs = 0;
 }
 
 /**
@@ -121,17 +129,17 @@ function isInActiveCourtVolume(nx01: number, ny01: number, area: number): boolea
   }
 
   // 2. Lob / serve airspace check: a ball in the air sits vertically ABOVE a ground point on OUR court!
-  // Check vertical drops of 6%..26% of frame height directly underneath (nx01, ny01).
-  // Require blob area >= 4 for higher airspace points so tiny distant adjacent-court balls stay excluded!
+  // Check vertical drops up to 46% of frame height directly underneath (nx01, ny01) so high serve tosses
+  // and high defensive lobs stay tracked while distant adjacent-court balls remain strictly excluded!
   const farTopY = Math.min(activeQuad.fl[1], activeQuad.fr[1]);
-  if (ny01 < farTopY - 0.38) return false; // sky / floodlights
-  for (const drop of [0.07, 0.14, 0.22, 0.30]) {
+  if (ny01 < farTopY - 0.48) return false; // sky / floodlights
+  for (const drop of [0.07, 0.14, 0.22, 0.30, 0.38, 0.46]) {
     const gy = ny01 + drop;
-    if (gy > 0.99) break;
+    if (gy > 0.995) break;
     const p = project(nx01, gy);
-    if (p && p[0] >= -10 && p[0] <= 110 && p[1] >= -8 && p[1] <= 110) {
-      // Near-side high balls are larger (area >= 4); far-side lobs stay horizontally near far court
-      if (p[1] < 55 || area >= 4) {
+    if (p && p[0] >= -12 && p[0] <= 112 && p[1] >= -10 && p[1] <= 114) {
+      // Near-side high balls are larger (area >= 3); far-side lobs stay horizontally near far court
+      if (p[1] < 55 || area >= 3) {
         return true;
       }
     }
@@ -141,7 +149,7 @@ function isInActiveCourtVolume(nx01: number, ny01: number, area: number): boolea
 
 /**
  * Verifies the candidate TrackNet blob actually MOVED compared to the previous frame
- * (eliminates static white fence string lights, net poles, and reflections that shimmer under video compression!).
+ * (eliminates static white fence string lights, net poles, and stationary dead balls on court!).
  */
 function hasLocalFrameMotion(
   curPlane: Float32Array,
@@ -164,10 +172,10 @@ function hasLocalFrameMotion(
       const dR = Math.abs(curPlane[2 * PLANE + i] - prevPlane[2 * PLANE + i]);
       const d = (dR + dG + dB) / 3;
       if (d > maxDiff) maxDiff = d;
-      if (d > 0.085) strongPixels += 1;
+      if (d > 0.075) strongPixels += 1;
     }
   }
-  return maxDiff >= 0.11 && strongPixels >= 2;
+  return maxDiff >= 0.095 && strongPixels >= 2;
 }
 
 /**
@@ -181,8 +189,15 @@ function extractBallFromScoremap(
   prevPlane: Float32Array
 ): { x: number; y: number; peak: number; area: number } | null {
   visited.fill(0);
-  const candidates: Array<{ cx: number; cy: number; peak: number; area: number }> = [];
-  const THRESH = 0.4;
+  if (nowMs - lastStaticDecayMs > 600) {
+    for (let i = 0; i < staticGrid.length; i += 1) {
+      staticGrid[i] *= 0.84;
+    }
+    lastStaticDecayMs = nowMs;
+  }
+
+  const candidates: Array<{ cx: number; cy: number; peak: number; area: number; staticHeat: number }> = [];
+  const THRESH = 0.38;
 
   for (let i = 0; i < PLANE; i += 1) {
     if (sm[i] < THRESH || visited[i]) continue;
@@ -242,9 +257,9 @@ function extractBallFromScoremap(
     // Far-side tennis balls (78ft away) are only 2-3px wide on 384x224; allow area>=2 & peak>=0.72 in upper frame
     const isFarHalf = meanY < H * 0.65;
     const minArea = isFarHalf ? 2 : 3;
-    const minPeak = isFarHalf ? 0.72 : 0.85;
+    const minPeak = isFarHalf ? 0.68 : 0.80;
     // Compact circular Gaussian ball peak (rejects 1px speckles and huge non-ball regions)
-    if (area >= minArea && area <= 220 && spanX <= 24 && spanY <= 24 && peak >= minPeak && sumW > 0) {
+    if (area >= minArea && area <= 220 && spanX <= 26 && spanY <= 26 && peak >= minPeak && sumW > 0) {
       const cx = sumX / sumW;
       const cy = meanY;
       // Reject static fence lights / net poles (must have real local motion vs prev frame)
@@ -253,29 +268,36 @@ function extractBallFromScoremap(
         isInActiveCourtVolume(cx / W, cy / H, area) &&
         hasLocalFrameMotion(curPlane, prevPlane, cx, cy)
       ) {
-        candidates.push({
-          cx,
-          cy,
-          peak,
-          area,
-        });
+        const gCol = Math.min(STATIC_COLS - 1, Math.max(0, Math.floor((cx / W) * STATIC_COLS)));
+        const gRow = Math.min(STATIC_ROWS - 1, Math.max(0, Math.floor((cy / H) * STATIC_ROWS)));
+        const heat = staticGrid[gRow * STATIC_COLS + gCol];
+        // Suppress persistent dead balls sitting stationary on court (e.g. spare ball behind net player)
+        if (heat < 4.5) {
+          candidates.push({
+            cx,
+            cy,
+            peak,
+            area,
+            staticHeat: heat,
+          });
+        }
       }
     }
   }
 
   if (candidates.length === 0) return null;
 
-  const hasRecent = lastNormX >= 0 && nowMs - lastDetTs < 450;
+  const hasRecent = lastNormX >= 0 && nowMs - lastDetTs < 520;
   let best = candidates[0];
   let bestScore = -1e9;
   for (const c of candidates) {
     const nx = (c.cx / W) * 1000;
     const ny = (c.cy / H) * 1000;
-    let score = c.peak * 25 + Math.min(c.area, 48) * 0.5;
+    let score = c.peak * 25 + Math.min(c.area, 48) * 0.5 - c.staticHeat * 14;
     if (hasRecent) {
       const dist = Math.hypot(nx - lastNormX, ny - lastNormY);
-      if (dist < 160) score += (160 - dist) * 1.4;
-      else score -= 45;
+      if (dist < 180) score += (180 - dist) * 1.3;
+      else score -= 40;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -285,6 +307,13 @@ function extractBallFromScoremap(
 
   const normX = Math.round((best.cx / W) * 1000);
   const normY = Math.round((best.cy / H) * 1000);
+  // If detection barely moved from the previous detection (<16 norm units), heat up its static cell
+  // so stationary dead balls sitting on court get suppressed automatically after a couple frames!
+  if (hasRecent && Math.hypot(normX - lastNormX, normY - lastNormY) < 16) {
+    const gCol = Math.min(STATIC_COLS - 1, Math.max(0, Math.floor((best.cx / W) * STATIC_COLS)));
+    const gRow = Math.min(STATIC_ROWS - 1, Math.max(0, Math.floor((best.cy / H) * STATIC_ROWS)));
+    staticGrid[gRow * STATIC_COLS + gCol] += 1.4;
+  }
   lastNormX = normX;
   lastNormY = normY;
   lastDetTs = nowMs;

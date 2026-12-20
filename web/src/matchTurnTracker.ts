@@ -50,6 +50,7 @@ export class MatchTurnTracker {
   private lastSideConfirmed: CourtHalf | null = null;
   private lastBounceAtMs = 0;
   private sameSideBounceCount = 0;
+  private sawOppositeMotionSinceBounce = false;
   private pointEndedAtMs = 0;
   private lastGamesCount = 0;
 
@@ -86,6 +87,7 @@ export class MatchTurnTracker {
     this.lastSideConfirmed = null;
     this.lastBounceAtMs = 0;
     this.sameSideBounceCount = 0;
+    this.sawOppositeMotionSinceBounce = false;
     this.pointEndedAtMs = 0;
     this.lastGamesCount = 0;
     this.state = this.makeState({
@@ -191,6 +193,10 @@ export class MatchTurnTracker {
         this.lastSideConfirmed = clearSide;
       } else if (Math.abs(dv) >= 4) {
         const heading: CourtHalf = dv > 0 ? 'near' : 'far';
+        // If ball strongly heads back toward the opposite half after a bounce, it was returned (not a double bounce!)
+        if (next.lastBounceSide && heading !== next.lastBounceSide && Math.abs(dv) >= 6) {
+          this.sawOppositeMotionSinceBounce = true;
+        }
         if (heading !== next.ballHeadingTo) {
           next.ballHeadingTo = heading;
           changed = true;
@@ -222,8 +228,13 @@ export class MatchTurnTracker {
       this.lastBounceAtMs = nowMs;
     } else if (next.phase === 'serving' || next.phase === 'in_rally') {
       const dtBounce = nowMs - this.lastBounceAtMs;
-      if (next.lastBounceSide === side && dtBounce >= 450 && dtBounce <= 2200) {
-        // Two consecutive ground bounces on the SAME half without crossing the net -> Double Bounce!
+      if (
+        next.lastBounceSide === side &&
+        !this.sawOppositeMotionSinceBounce &&
+        dtBounce >= 520 &&
+        dtBounce <= 1800
+      ) {
+        // Two consecutive ground bounces on the SAME half without return flight -> Double Bounce!
         this.sameSideBounceCount += 1;
         const winner: CourtHalf = side === 'near' ? 'far' : 'near';
         next = this.endPoint(next, `Double Bounce (${side === 'near' ? 'Near' : 'Far'})`, winner, nowMs);
@@ -236,6 +247,7 @@ export class MatchTurnTracker {
           next.rallyShots = Math.max(next.rallyShots + 1, 2);
         }
         this.sameSideBounceCount = 1;
+        this.sawOppositeMotionSinceBounce = false;
         next.lastBounceSide = side;
         next.ballHeadingTo = side === 'near' ? 'far' : 'near';
         this.lastSideConfirmed = side;

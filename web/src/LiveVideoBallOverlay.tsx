@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { applyHomography, solveHomography, type CourtCalibration, type CourtQuad } from './onDeviceJudge';
+import {
+  applyHomography,
+  solveHomography,
+  type CourtCalibration,
+  type CourtQuad,
+  type TrackedPlayer,
+} from './onDeviceJudge';
 import type { LiveBallSample } from './TennisVideoStudio';
 
 export interface ActiveCallBox {
@@ -18,6 +24,7 @@ interface LiveVideoBallOverlayProps {
   showBoxes: boolean;
   courtCalibration?: CourtCalibration | null;
   activeCallBox?: ActiveCallBox | null;
+  players?: TrackedPlayer[];
   editingCorners?: boolean;
   onChangeQuad?: (next: CourtQuad) => void;
 }
@@ -81,6 +88,7 @@ export default function LiveVideoBallOverlay({
   showBoxes,
   courtCalibration = null,
   activeCallBox = null,
+  players = [],
   editingCorners = false,
   onChangeQuad,
 }: LiveVideoBallOverlayProps) {
@@ -91,6 +99,8 @@ export default function LiveVideoBallOverlay({
   calRef.current = courtCalibration;
   const callBoxRef = useRef<ActiveCallBox | null>(activeCallBox);
   callBoxRef.current = activeCallBox;
+  const playersRef = useRef<TrackedPlayer[]>(players);
+  playersRef.current = players;
   const [draggingKey, setDraggingKey] = useState<keyof CourtQuad | null>(null);
 
   useEffect(() => {
@@ -183,6 +193,37 @@ export default function LiveVideoBallOverlay({
           ctx.beginPath();
           ctx.arc(corner[0], corner[1], 3, 0, Math.PI * 2);
           ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 0a. Human-scale live player foot-ground anchors + distance-to-net tags (as people move!)
+      const activePlayers = playersRef.current;
+      if (showBoxes && activePlayers.length > 0) {
+        ctx.save();
+        ctx.font = '700 10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+        for (const pl of activePlayers) {
+          const [fx, fy] = toPx(pl.footX * 1000, pl.footY * 1000);
+          const col = pl.side === 'near' ? '#38bdf8' : '#fb923c';
+          ctx.strokeStyle = col;
+          ctx.fillStyle = pl.side === 'near' ? 'rgba(56, 189, 248, 0.22)' : 'rgba(251, 146, 60, 0.22)';
+          ctx.lineWidth = 1.6;
+          // Ground-contact foot ellipse
+          ctx.beginPath();
+          ctx.ellipse(fx, fy, 11, 4.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          const tag = `${pl.label} • ${Math.round(pl.distToNetFt)}ft net`;
+          const tw = ctx.measureText(tag).width + 10;
+          const tx = Math.max(ox + 4, Math.min(ox + rw - tw - 4, fx - tw / 2));
+          const ty = Math.min(oy + rh - 4, fy + 16);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+          ctx.beginPath();
+          ctx.roundRect(tx, ty - 11, tw, 14, 4);
+          ctx.fill();
+          ctx.fillStyle = col;
+          ctx.fillText(tag, tx + 5, ty - 1);
         }
         ctx.restore();
       }
