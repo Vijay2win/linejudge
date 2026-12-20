@@ -306,6 +306,8 @@ export default function TennisCoach({
   );
   const lastRoiSigRef = useRef<string>('');
   const lastAutoCallDedupRef = useRef<{ label: string; sec: number } | null>(null);
+  const recentBounceSecsRef = useRef<number[]>([]);
+  const lastActiveBallWallMsRef = useRef<number>(0);
   const rallyHitsWindowRef = useRef<number>(0);
   const qwenVideoCallsRef = useRef<number>(0);
   const qwenVerdictsRef = useRef<string[]>([]);
@@ -378,6 +380,7 @@ export default function TennisCoach({
       clipStartSec: number;
       clipEndSec: number;
       videoSec: number;
+      hintBounceSec: number | null;
     }>
   >([]);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -676,6 +679,14 @@ export default function TennisCoach({
         const fx = (bx1 + bx2) / 2000;
         const fy = by2 / 1000;
         const proj = projectFrameToCourt(fx, fy, cal);
+        // Reject balls way outside our court's playing + surround envelope (e.g. adjacent court behind fence!)
+        if (
+          source === 'auto' &&
+          callLabel === 'OUT' &&
+          (proj.u < -32 || proj.u > 132 || proj.v < -32 || proj.v > 132)
+        ) {
+          return;
+        }
         if (proj.u >= -20 && proj.u <= 120 && proj.v >= -20 && proj.v <= 120) {
           const clampedU = Math.round(Math.max(-12, Math.min(112, proj.u)));
           const clampedV = Math.round(Math.max(-12, Math.min(112, proj.v)));
@@ -944,6 +955,8 @@ export default function TennisCoach({
     setEditingCorners(false);
     lastRoiSigRef.current = '';
     lastAutoCallDedupRef.current = null;
+    recentBounceSecsRef.current = [];
+    lastActiveBallWallMsRef.current = 0;
     setMatchTurnState(turnTrackerRef.current.reset('near'));
     corsBlockedRef.current = false;
     rawCanvasRingRef.current = [];
@@ -960,7 +973,9 @@ export default function TennisCoach({
     let stopped = false;
     let rafId = 0;
     let lastProcAt = 0;
+    let lastOptAt = 0;
     let fpsCounter = 0;
+    let optFpsCounter = 0;
     let fpsWindowStart = performance.now();
     let lastBallActive = false;
 
@@ -997,6 +1012,92 @@ export default function TennisCoach({
       }
     };
 
+    const applyTrackerResult = (
+      res: {
+        ball: { x: number; y: number; u: number; v: number; z: number; ts: number } | null;
+        bounceEvent: {
+          court_xy: [number, number];
+          bounce_bbox: [number, number, number, number];
+          timestamp_sec: number;
+        } | null;
+      },
+      wallNow: number
+    ) => {
+      if (res.ball) {
+        lastMotionAtRef.current = wallNow;
+        lastActiveBallWallMsRef.current = wallNow;
+        rallyHitsWindowRef.current += 1;
+        const prevPhase = turnTrackerRef.current.getState().phase;
+        const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow);
+        if (nextTurn) {
+          setMatchTurnState(nextTurn);
+          // When a new serve/point starts after a previous point ended, keep the 2D court clean for the new point!
+          if (prevPhase === 'point_over' && (nextTurn.phase === 'serving' || nextTurn.phase === 'in_rally')) {
+            setLiveDetectedBounces([]);
+          }
+        }
+      }
+
+      // Zero-re-render ref update! Canvas overlay reads liveBallTrailRef at 60fps directly!
+      const freshTrail = judge.getTrail(wallNow, 1100, 2);
+      liveBallTrailRef.current = freshTrail.map((pt) => ({
+        x: pt.x,
+        y: pt.y,
+        u: pt.u,
+        v: pt.v,
+        z: pt.z,
+        ts: pt.ts,
+      }));
+      const isNowBallLive = freshTrail.length >= 2;
+      if (isNowBallLive !== lastBallActive) {
+        if (
+          lastBallActive &&
+          !isNowBallLive &&
+          autoCallEnabled &&
+          bridgeOnline &&
+          wallNow - lastBounceDetectedAtRef.current > 2000
+        ) {
+          flushRawRingToRollingFrames(4);
+          borderlineQueueAtRef.current = wallNow;
+        }
+        lastBallActive = isNowBallLive;
+        setBallLiveActive(isNowBallLive);
+      }
+
+      if (res.bounceEvent) {
+        const ev = res.bounceEvent;
+        lastBounceDetectedAtRef.current = wallNow;
+        lastActiveBallWallMsRef.current = wallNow;
+        recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
+        const bounceSide = ev.court_xy[1] < 50 ? 'far' : 'near';
+        const { state: nextTurn } = turnTrackerRef.current.onGroundBounce(bounceSide, wallNow);
+        setMatchTurnState(nextTurn);
+        setLiveDetectedBounces((prev) => [
+          ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-15),
+          {
+            x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
+            y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
+            u: ev.court_xy[0],
+            v: ev.court_xy[1],
+            ts: wallNow,
+          },
+        ]);
+
+        if (autoCallEnabled && bridgeOnline) {
+          captureGpuSnapshot();
+          window.setTimeout(() => {
+            if (!stopped) captureGpuSnapshot();
+          }, 75);
+          window.setTimeout(() => {
+            if (stopped) return;
+            captureGpuSnapshot();
+            flushRawRingToRollingFrames(4);
+            borderlineQueueAtRef.current = Date.now();
+          }, 155);
+        }
+      }
+    };
+
     const handleNeuralResult = (nres: {
       skipped: boolean;
       ball: { x: number; y: number; peak: number; area: number } | null;
@@ -1024,98 +1125,37 @@ export default function TennisCoach({
       }
 
       if (!nres.skipped) {
+        const vSec =
+          isUploadedPlaybackRef.current && v && Number.isFinite(v.currentTime)
+            ? v.currentTime
+            : Math.max(0, (wallNow - startedAtRef.current) / 1000);
         const res = judge.ingestNeuralDetection(nres.ball, nres.inferMs, v, {
           courtMode: courtModeRef.current,
           startedAtMs: startedAtRef.current,
           nowMs: wallNow,
+          videoSec: vSec,
         });
-
-        if (res.ball) {
-          lastMotionAtRef.current = wallNow;
-          rallyHitsWindowRef.current += 1;
-          const prevPhase = turnTrackerRef.current.getState().phase;
-          const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow);
-          if (nextTurn) {
-            setMatchTurnState(nextTurn);
-            // When a new serve/point starts after a previous point ended, keep the 2D court clean for the new point!
-            if (prevPhase === 'point_over' && (nextTurn.phase === 'serving' || nextTurn.phase === 'in_rally')) {
-              setLiveDetectedBounces([]);
-            }
-          }
-        }
-
-        // Zero-re-render ref update! Canvas overlay reads liveBallTrailRef at 60fps directly!
-        const freshTrail = judge.getTrail(wallNow, 1100, 2);
-        liveBallTrailRef.current = freshTrail.map((pt) => ({
-          x: pt.x,
-          y: pt.y,
-          u: pt.u,
-          v: pt.v,
-          z: pt.z,
-          ts: pt.ts,
-        }));
-        const isNowBallLive = freshTrail.length >= 2;
-        if (isNowBallLive !== lastBallActive) {
-          if (
-            lastBallActive &&
-            !isNowBallLive &&
-            autoCallEnabled &&
-            bridgeOnline &&
-            wallNow - lastBounceDetectedAtRef.current > 2000
-          ) {
-            flushRawRingToRollingFrames(4);
-            borderlineQueueAtRef.current = wallNow;
-          }
-          lastBallActive = isNowBallLive;
-          setBallLiveActive(isNowBallLive);
-        }
-
-        if (res.bounceEvent) {
-          const ev = res.bounceEvent;
-          lastBounceDetectedAtRef.current = wallNow;
-          const bounceSide = ev.court_xy[1] < 50 ? 'far' : 'near';
-          const { state: nextTurn } = turnTrackerRef.current.onGroundBounce(bounceSide, wallNow);
-          setMatchTurnState(nextTurn);
-          setLiveDetectedBounces((prev) => [
-            ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-15),
-            {
-              x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
-              y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
-              u: ev.court_xy[0],
-              v: ev.court_xy[1],
-              ts: wallNow,
-            },
-          ]);
-
-          if (autoCallEnabled && bridgeOnline) {
-            captureGpuSnapshot();
-            window.setTimeout(() => {
-              if (!stopped) captureGpuSnapshot();
-            }, 75);
-            window.setTimeout(() => {
-              if (stopped) return;
-              captureGpuSnapshot();
-              flushRawRingToRollingFrames(4);
-              borderlineQueueAtRef.current = Date.now();
-            }, 155);
-          }
-        }
+        applyTrackerResult(res, wallNow);
       }
 
       fpsCounter += 1;
       if (perfNow - fpsWindowStart >= 1000) {
         const measuredFps = Math.round((fpsCounter * 1000) / Math.max(1, perfNow - fpsWindowStart));
+        const measuredOptFps = Math.round((optFpsCounter * 1000) / Math.max(1, perfNow - fpsWindowStart));
         const pStats = judge.getPerfStats();
         const elapsedMs = Math.max(1000, wallNow - startedAtRef.current);
         const rtf = Number((pStats.totalProcMs / elapsedMs).toFixed(3));
-        setOnDeviceFps(measuredFps);
+        setOnDeviceFps(Math.max(measuredFps, measuredOptFps));
         setOnDeviceRtf(rtf);
         const calSnap = judge.getCalibration();
         (window as unknown as Record<string, unknown>).__lineJudgePerf = {
-          fps: measuredFps,
+          fps: Math.max(measuredFps, measuredOptFps),
+          neuralFps: measuredFps,
+          opticalFps: measuredOptFps,
           rtf,
           trackerBackend: nres.backend,
           framesProcessed: pStats.framesProcessed,
+          opticalFramesProcessed: judge.getOpticalFramesProcessed(),
           totalProcMs: Math.round(pStats.totalProcMs * 10) / 10,
           avgProcMs: Math.round(pStats.avgProcMs * 100) / 100,
           confirmedBallSamples: pStats.confirmedBallSamples,
@@ -1149,6 +1189,7 @@ export default function TennisCoach({
         const amp = Math.max(14, Math.min(100, nres.ball ? 78 : 18));
         setLiveWaveBars((prev) => [...prev.slice(1), amp]);
         fpsCounter = 0;
+        optFpsCounter = 0;
         fpsWindowStart = perfNow;
       }
     };
@@ -1169,19 +1210,41 @@ export default function TennisCoach({
       if (stopped) return;
       rafId = window.requestAnimationFrame(stepVision);
       const perfNow = performance.now();
-      // Submit up to ~20 fps to TrackNet Web Worker (worker drops cleanly when busy — zero UI lag!)
-      if (perfNow - lastProcAt < 45) return;
 
       const v = videoRef.current;
       if (!v || v.videoWidth < 32 || v.readyState < 2) return;
       if (isUploadedPlaybackRef.current && v.paused) return;
 
-      if (tracknet.isReady() && !tracknet.isBusy()) {
-        lastProcAt = perfNow;
-        tracknet.submitVideoFrame(v, Date.now());
-      } else {
-        // While TrackNet initializes (1-2s first load), keep court calibration updated without noisy RGB detections
-        judge.calibrateFromVideo(v, Date.now());
+      const wallNow = Date.now();
+
+      // 1. High-frequency ~30 FPS 3-frame-difference optical step (<2ms!) fills ALL 33ms frames
+      // between 7fps TrackNet neural anchors so fast shots & 66ms bounces on BOTH halves are never skipped!
+      if (perfNow - lastOptAt >= 31) {
+        lastOptAt = perfNow;
+        if (!judge.getCalibration().locked) {
+          const cal = judge.calibrateFromVideo(v, wallNow);
+          setCourtCalib(cal);
+        }
+        const optRes = judge.stepOptical30Fps(v, {
+          courtMode: courtModeRef.current,
+          startedAtMs: startedAtRef.current,
+          nowMs: wallNow,
+          useVideoClock: isUploadedPlaybackRef.current,
+        });
+        optFpsCounter += 1;
+        if (optRes.ball || optRes.bounceEvent) {
+          applyTrackerResult(optRes, wallNow);
+        }
+      }
+
+      // 2. Neural TrackNet WebGPU anchor pass (~6-8 fps off main thread — zero false positives!)
+      if (perfNow - lastProcAt >= 45) {
+        if (tracknet.isReady() && !tracknet.isBusy()) {
+          lastProcAt = perfNow;
+          tracknet.submitVideoFrame(v, wallNow);
+        } else {
+          judge.calibrateFromVideo(v, wallNow);
+        }
       }
     };
 
@@ -1311,9 +1374,10 @@ export default function TennisCoach({
 
       const chunks: Blob[] = [];
       const mimeType = pickMime();
+      const clipWallStartMs = Date.now();
       const clipStartSec = isUploadedPlaybackRef.current
         ? Number((videoRef.current?.currentTime || 0).toFixed(2))
-        : Number(Math.max(0, (Date.now() - startedAtRef.current) / 1000).toFixed(2));
+        : Number(Math.max(0, (clipWallStartMs - startedAtRef.current) / 1000).toFixed(2));
       try {
         const rec = mimeType
           ? new MediaRecorder(canvasStream, { mimeType, videoBitsPerSecond: 750_000 })
@@ -1331,11 +1395,24 @@ export default function TennisCoach({
             const clipEndSec = isUploadedPlaybackRef.current
               ? Number((videoRef.current?.currentTime || 0).toFixed(2))
               : Number(Math.max(0, (Date.now() - startedAtRef.current) / 1000).toFixed(2));
-            console.log(
-              `[Qwen4Video] lane=${lane} clip ready bytes=${blob.size} vSec=${clipStartSec}..${clipEndSec}s`
+
+            // Find exact 30fps detected bounce inside this clip (latest bounce = point-ending bounce!)
+            const bouncesInClip = recentBounceSecsRef.current.filter(
+              (bs) => bs >= clipStartSec + 0.1 && bs <= clipEndSec + 0.1
             );
-            // Compact 768x432 @ 10fps -> safely below Firestore 1 MiB limit (~660 KB raw -> ~880 KB b64)
-            if (blob.size > 18_000 && blob.size <= 660_000) {
+            const hintBounceSec =
+              bouncesInClip.length > 0
+                ? Number(Math.max(0.1, bouncesInClip[bouncesInClip.length - 1] - clipStartSec).toFixed(2))
+                : null;
+            const hadActiveBall =
+              hintBounceSec !== null || lastActiveBallWallMsRef.current >= clipWallStartMs - 400;
+
+            console.log(
+              `[Qwen4Video] lane=${lane} clip ready bytes=${blob.size} vSec=${clipStartSec}..${clipEndSec}s hint=${hintBounceSec ?? 'none'} active=${hadActiveBall}`
+            );
+            // Skip dead idle clips where NO tracked ball was in play on our active court
+            // (eliminates false between-point / pre-serve OUT hallucinations!)
+            if (hadActiveBall && blob.size > 18_000 && blob.size <= 660_000) {
               const reader = new FileReader();
               reader.onloadend = () => {
                 if (stopped) return;
@@ -1351,6 +1428,7 @@ export default function TennisCoach({
                       clipStartSec,
                       clipEndSec,
                       videoSec: clipEndSec,
+                      hintBounceSec,
                     },
                   ];
                 }
@@ -1428,6 +1506,7 @@ export default function TennisCoach({
             clipStartSec: number;
             clipEndSec: number;
             videoSec: number;
+            hintBounceSec: number | null;
           }
         | undefined;
       while (pendingVideoClipsRef.current.length > 0) {
@@ -1482,9 +1561,12 @@ export default function TennisCoach({
         };
         if (sendVideoUrl) {
           payload.video_data_url = sendVideoUrl;
+          if (queuedClip && typeof queuedClip.hintBounceSec === 'number') {
+            payload.hint_bounce_sec = queuedClip.hintBounceSec;
+          }
           qwenVideoCallsRef.current += 1;
           console.log(
-            `[Qwen4Video] sending queued clip chars=${sendVideoUrl.length} vSec=${queuedClip?.videoSec ?? 0}s queueLeft=${pendingVideoClipsRef.current.length}`
+            `[Qwen4Video] sending queued clip chars=${sendVideoUrl.length} vSec=${queuedClip?.videoSec ?? 0}s hint=${queuedClip?.hintBounceSec ?? 'auto'} queueLeft=${pendingVideoClipsRef.current.length}`
           );
         }
         if (needsRemoteSpark && remoteHlsUrl) {

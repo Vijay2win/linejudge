@@ -108,6 +108,7 @@ async def extract_bounce_triplet_from_video_bytes(
     *,
     ext: str = "mp4",
     fps: int = 10,
+    hint_bounce_sec: Optional[float] = None,
 ) -> list[tuple[bytes, str]]:
     """Extract high-speed 10fps frames from a short clip and return a 5-frame bounce burst
     centered on the final lowest-Y moving yellow ball cluster!
@@ -149,6 +150,19 @@ async def extract_bounce_triplet_from_video_bytes(
         files = sorted(td_path.glob("f_*.jpg"))
         if len(files) < 3:
             return []
+
+        # When the on-device 30fps tracker already pinpointed the exact bounce time inside this clip,
+        # extract the 5 high-speed 10fps frames centered directly on hint_bounce_sec (zero guesswork!).
+        if hint_bounce_sec is not None and hint_bounce_sec >= 0.0:
+            center_idx = max(0, min(len(files) - 1, int(round(hint_bounce_sec * fps))))
+            burst: list[tuple[bytes, str]] = []
+            for seq_i, offset in enumerate((-2, -1, 0, 1, 2), 1):
+                fi = max(0, min(len(files) - 1, center_idx + offset))
+                raw = files[fi].read_bytes()
+                if raw:
+                    burst.append((raw, f"bounce_seq_{seq_i} (t={fi / fps:.2f}s)"))
+            if burst:
+                return burst
 
         imgs = []
         valid_files = []

@@ -52,10 +52,11 @@ COURT_MAP_SYSTEM_PROMPT = (
 LINE_CALL_SYSTEM_PROMPT = (
     "You are an ultra-strict, zero-false-positive tennis chair umpire and Hawk-Eye-style electronic line judge watching BOTH SIDES of the court "
     "(near side AND far side baselines, sidelines, service boxes, AND the net cord during serves).\n"
-    "RULE #1 — ZERO HALLUCINATION: A false OUT call ruins a tennis match! "
-    "You MUST actually SEE a distinct round yellow tennis ball clearly visible in the image/video right at its ground bounce (or hitting the net). "
+    "RULE #1 — ZERO HALLUCINATION & ACTIVE PLAY ONLY: A false OUT call ruins a tennis match! "
+    "You MUST actually SEE a distinct round yellow tennis ball clearly visible in the image/video right at its ground bounce (or hitting the net) during an ACTIVE LIVE SHOT IN PLAY. "
     "NEVER mistake a player's legs, shoes, racket, shadow, or blank court for a tennis ball! "
-    "If you cannot clearly see the actual yellow tennis ball at the bounce/net moment, you MUST set ball_visible=false and verdict=\"UNCLEAR\".\n"
+    "NEVER call OUT on a player bouncing a ball before serving, picking up/tossing balls between points, a dead ball rolling off-court after a point is over, or a ball on an ADJACENT COURT behind the fence — for ALL of those, you MUST return ball_visible=false and verdict=\"UNCLEAR\"! "
+    "If you cannot clearly see the actual yellow tennis ball landing from a live shot right at its ground bounce, you MUST set ball_visible=false and verdict=\"UNCLEAR\".\n"
     "CRITICAL COURT MODE RULES (check the specified Court Mode carefully!):\n"
     "- If Court Mode is DOUBLES: the FULL OUTER doubles sidelines (including BOTH doubles alleys, x=0..100) are IN for ALL rally shots! "
     "NEVER call a rally ball in the doubles alley OUT during doubles! (Only serves must land inside the inner service box.)\n"
@@ -1029,6 +1030,8 @@ class SparkTennisCoach:
             est_speed_mph=res.est_speed_mph,
             court_xy=res.court_xy,
             is_fault=res.is_fault,
+            is_net=res.is_net,
+            court_side=res.court_side,
             bounce_sec=res.bounce_sec,
             analysis_mode=analysis_mode,
         )

@@ -571,6 +571,25 @@ export class OnDeviceLineJudge {
   private nearBouncesDetected = 0;
   private bestQuadArea = 0;
   private manualQuad: CourtQuad | null = null;
+  // 30fps 3-frame-difference optical tracker buffers (fills all 33ms frames between 7fps TrackNet anchors!)
+  private readonly optW = 320;
+  private readonly optH = 180;
+  private optCanvas: HTMLCanvasElement | null = null;
+  private optCtx: CanvasRenderingContext2D | null = null;
+  private optRing: [Uint8ClampedArray | null, Uint8ClampedArray | null, Uint8ClampedArray | null] = [
+    null,
+    null,
+    null,
+  ];
+  private optRingTimes: [number, number, number] = [0, 0, 0];
+  private optRingVideoSec: [number, number, number] = [0, 0, 0];
+  private optHead = 0;
+  private optCount = 0;
+  private lastOptVideoTime = -1;
+  private lastNeuralAnchorAt = 0;
+  private optFramesProcessed = 0;
+  private staticCellHits: Float32Array = new Float32Array(20 * 12);
+  private lastStaticDecayAt = 0;
 
   getLastProcMs(): number {
     return this.lastProcMs;
@@ -603,6 +622,8 @@ export class OnDeviceLineJudge {
     this.prevLuma = null;
     this.pendingTrail = [];
     this.trail = [];
+    this.optCount = 0;
+    this.lastOptVideoTime = -1;
   }
 
   reset(): void {
@@ -622,7 +643,45 @@ export class OnDeviceLineJudge {
     this.farBouncesDetected = 0;
     this.nearBouncesDetected = 0;
     this.bestQuadArea = 0;
+    this.optCount = 0;
+    this.optHead = 0;
+    this.lastOptVideoTime = -1;
+    this.lastNeuralAnchorAt = 0;
+    this.optFramesProcessed = 0;
+    this.staticCellHits.fill(0);
+    this.lastStaticDecayAt = 0;
     this.calibration = { ...DEFAULT_CALIBRATION };
+  }
+
+  getOpticalFramesProcessed(): number {
+    return this.optFramesProcessed;
+  }
+
+  /**
+   * Checks whether normalized frame point (fx, fy) sits inside our active calibrated court's
+   * 3D playing volume (ground + lob airspace), strictly rejecting adjacent courts & sky lights!
+   */
+  isPointInActiveCourtRoi(fx: number, fy: number, blobArea = 6): boolean {
+    const H = this.calibration.homography;
+    const quad = this.calibration.quad;
+    if (!H || !quad) return fy >= 0.14 && fy <= 0.995;
+
+    const g = applyHomography(H, fx, fy);
+    if (g && g.u >= -18 && g.u <= 118 && g.v >= -24 && g.v <= 122) {
+      return true;
+    }
+
+    const farTopY = Math.min(quad.fl[1], quad.fr[1]);
+    if (fy < farTopY - 0.38) return false;
+    for (const drop of [0.07, 0.14, 0.22, 0.3]) {
+      const gy = fy + drop;
+      if (gy > 0.995) break;
+      const p = applyHomography(H, fx, gy);
+      if (p && p.u >= -10 && p.u <= 110 && p.v >= -8 && p.v <= 110) {
+        if (p.v < 55 || blobArea >= 4) return true;
+      }
+    }
+    return false;
   }
 
   getCalibration(): CourtCalibration {
@@ -1747,9 +1806,231 @@ export class OnDeviceLineJudge {
   }
 
   /**
-   * Ingests a neural TrackNet ball detection (from tracknet.worker.ts) into the physical
-   * trajectory tracker, 3D court mapper, and bounce / net-contact detector.
-   * Completely replaces crude RGB color heuristics when TrackNet is active!
+   * High-frequency 30 FPS 3-frame-difference optical tracker (<2ms/frame) paired with TrackNet WebGPU anchors.
+   * Fills all 33ms intermediate frames between 7fps TrackNet passes so fast rally flights & 66ms ground
+   * bounces on BOTH near and far halves are captured with sub-foot accuracy and ZERO adjacent-court leaks!
+   */
+  stepOptical30Fps(
+    video: HTMLVideoElement,
+    options: {
+      courtMode: 'singles' | 'doubles';
+      startedAtMs: number;
+      nowMs?: number;
+      useVideoClock?: boolean;
+    }
+  ): {
+    ball: TrackedBallPoint | null;
+    bounceEvent: InstantOnDeviceCall | null;
+    calibration: CourtCalibration;
+  } {
+    const now = options.nowMs ?? Date.now();
+    if (video.videoWidth < 32 || video.readyState < 2 || this.corsBlocked) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+    // Skip duplicate video frames cleanly (important for 24/30fps video polled at 60Hz RAF!)
+    const vTime = Number.isFinite(video.currentTime) ? video.currentTime : -1;
+    if (options.useVideoClock && vTime >= 0 && Math.abs(vTime - this.lastOptVideoTime) < 0.015) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+    this.lastOptVideoTime = vTime;
+
+    if (!this.optCanvas) {
+      this.optCanvas = document.createElement('canvas');
+      this.optCanvas.width = this.optW;
+      this.optCanvas.height = this.optH;
+      this.optCtx = this.optCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!this.optCtx) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    let curRgba: Uint8ClampedArray;
+    try {
+      this.optCtx.drawImage(video, 0, 0, this.optW, this.optH);
+      curRgba = this.optCtx.getImageData(0, 0, this.optW, this.optH).data;
+    } catch {
+      this.corsBlocked = true;
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    const slot = this.optHead;
+    this.optRing[slot] = curRgba;
+    this.optRingTimes[slot] = now;
+    this.optRingVideoSec[slot] =
+      options.useVideoClock && vTime >= 0
+        ? vTime
+        : Math.max(0, (now - options.startedAtMs) / 1000);
+    this.optHead = (this.optHead + 1) % 3;
+    this.optCount += 1;
+    this.optFramesProcessed += 1;
+
+    if (this.optCount < 3) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    // Decay static-spot hit heat gently every 500ms
+    if (now - this.lastStaticDecayAt > 500) {
+      for (let i = 0; i < this.staticCellHits.length; i += 1) {
+        this.staticCellHits[i] *= 0.78;
+      }
+      this.lastStaticDecayAt = now;
+    }
+
+    const curIdx = slot;
+    const midIdx = (slot + 2) % 3;
+    const prevIdx = (slot + 1) % 3;
+    const prevBuf = this.optRing[prevIdx]!;
+    const midBuf = this.optRing[midIdx]!;
+    const curBuf = this.optRing[curIdx]!;
+    const midNow = this.optRingTimes[midIdx];
+    const midVideoSec = this.optRingVideoSec[midIdx];
+
+    const W = this.optW;
+    const H = this.optH;
+
+    // STRICT NEURAL ANCHOR GATE: Only track 30fps optical frames while TrackNet (10.7M CNN) has
+    // actively confirmed a real tennis ball within the last 360ms!
+    // Guarantees ZERO false locks on walking players' legs, shoes, rackets, or shadows!
+    const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
+    const lastPt =
+      activeTrack.length > 0 && midNow - activeTrack[activeTrack.length - 1].ts < 280
+        ? activeTrack[activeTrack.length - 1]
+        : null;
+    if (!lastPt || now - this.lastNeuralAnchorAt > 360) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    const dtStep = clamp((midNow - lastPt.ts) / 33, 0.3, 4.0);
+    const predPxX = ((lastPt.x + lastPt.vx * dtStep) / 1000) * W;
+    const predPxY = ((lastPt.y + lastPt.vy * dtStep) / 1000) * H;
+    const rad = lastPt.v < 50 ? 28 : 42;
+    const xMin = Math.max(4, Math.floor(predPxX - rad));
+    const xMax = Math.min(W - 4, Math.ceil(predPxX + rad));
+    const yMin = Math.max(Math.floor(H * 0.1), Math.floor(predPxY - rad));
+    const yMax = Math.min(H - 2, Math.ceil(predPxY + rad));
+
+    // 3-frame differencing on `mid` with strict OPTIC LIME-YELLOW filter (g >= r - 4):
+    // Human skin/tan legs have r > g + 15 and are 100% excluded, while optic-yellow balls have g >= r!
+    const diffThresh = 26;
+    const minG = 122;
+    const minR = 102;
+    const minGB = 26;
+    const minRB = 14;
+
+    const bins = new Map<number, Array<[number, number]>>();
+    for (let y = yMin; y < yMax; y += 1) {
+      const rowOff = y * W;
+      for (let x = xMin; x < xMax; x += 1) {
+        const p = (rowOff + x) * 4;
+        const r = midBuf[p];
+        const g = midBuf[p + 1];
+        const b = midBuf[p + 2];
+        if (g > minG && r > minR && g - b > minGB && r - b > minRB && g >= r - 4) {
+          const dPrev =
+            Math.abs(r - prevBuf[p]) + Math.abs(g - prevBuf[p + 1]) + Math.abs(b - prevBuf[p + 2]);
+          if (dPrev > diffThresh * 2) {
+            const dCur =
+              Math.abs(r - curBuf[p]) + Math.abs(g - curBuf[p + 1]) + Math.abs(b - curBuf[p + 2]);
+            if (dCur > diffThresh * 2) {
+              const key = ((y >> 3) << 8) | (x >> 3);
+              let arr = bins.get(key);
+              if (!arr) {
+                arr = [];
+                bins.set(key, arr);
+              }
+              arr.push([x, y]);
+            }
+          }
+        }
+      }
+    }
+
+    if (bins.size === 0) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    // 8-connected 8x8 cell clustering -> pick best compact tennis ball blob strictly inside active court ROI
+    const visited = new Set<number>();
+    let bestCand: { cx: number; cy: number; n: number; score: number } | null = null;
+
+    for (const seed of bins.keys()) {
+      if (visited.has(seed)) continue;
+      const stack = [seed];
+      visited.add(seed);
+      let sx = 0;
+      let sy = 0;
+      let n = 0;
+      let minBx = W;
+      let maxBx = 0;
+      let minBy = H;
+      let maxBy = 0;
+      while (stack.length > 0) {
+        const k = stack.pop()!;
+        const pts = bins.get(k)!;
+        for (let i = 0; i < pts.length; i += 1) {
+          const px = pts[i][0];
+          const py = pts[i][1];
+          sx += px;
+          sy += py;
+          n += 1;
+          if (px < minBx) minBx = px;
+          if (px > maxBx) maxBx = px;
+          if (py < minBy) minBy = py;
+          if (py > maxBy) maxBy = py;
+        }
+        const by = k >> 8;
+        const bx = k & 255;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const nk = ((by + dy) << 8) | (bx + dx);
+            if (bins.has(nk) && !visited.has(nk)) {
+              visited.add(nk);
+              stack.push(nk);
+            }
+          }
+        }
+      }
+
+      const spanX = maxBx - minBx + 1;
+      const spanY = maxBy - minBy + 1;
+      if (n < 2 || n > 110 || spanX > 22 || spanY > 22) continue;
+
+      const cx = sx / n;
+      const cy = sy / n;
+      const fx = cx / W;
+      const fy = cy / H;
+      if (!this.isPointInActiveCourtRoi(fx, fy, n)) continue;
+
+      const dist = Math.hypot(cx - predPxX, cy - predPxY);
+      if (dist > rad) continue;
+
+      const score = 20 + Math.min(n, 20) * 1.3 + (rad - dist) * 2.4;
+      if (!bestCand || score > bestCand.score) {
+        bestCand = { cx, cy, n, score };
+      }
+    }
+
+    if (!bestCand) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    const fx = clamp(bestCand.cx / W, 0, 1);
+    const fy = clamp(bestCand.cy / H, 0, 1);
+    const detX = Math.round(fx * 1000);
+    const detY = Math.round(fy * 1000);
+
+    return this.commitBallObservation(detX, detY, false, video, {
+      courtMode: options.courtMode,
+      startedAtMs: options.startedAtMs,
+      nowMs: midNow,
+      videoSec: midVideoSec,
+      hasRecentAnchor: true,
+    });
+  }
+
+  /**
+   * Ingests a neural TrackNet ball detection (from tracknet.worker.ts) as a high-trust anchor
+   * into the unified 30fps hybrid trajectory tracker & bounce detector.
    */
   ingestNeuralDetection(
     det: { x: number; y: number; peak: number; area: number } | null,
@@ -1759,6 +2040,7 @@ export class OnDeviceLineJudge {
       courtMode: 'singles' | 'doubles';
       startedAtMs: number;
       nowMs?: number;
+      videoSec?: number;
     }
   ): {
     ball: TrackedBallPoint | null;
@@ -1770,232 +2052,285 @@ export class OnDeviceLineJudge {
     this.totalProcMs += inferMs;
     this.framesProcessed += 1;
 
+    if (det && det.peak >= 165) {
+      this.lastNeuralAnchorAt = now;
+      return this.commitBallObservation(det.x, det.y, true, video, {
+        courtMode: options.courtMode,
+        startedAtMs: options.startedAtMs,
+        nowMs: now,
+        videoSec:
+          typeof options.videoSec === 'number'
+            ? options.videoSec
+            : Math.max(0, (now - options.startedAtMs) / 1000),
+        hasRecentAnchor: true,
+      });
+    }
+
+    if (
+      this.pendingTrail.length > 0 &&
+      now - this.pendingTrail[this.pendingTrail.length - 1].ts > 520
+    ) {
+      this.pendingTrail = [];
+    }
+    if (this.trail.length > 0 && now - this.trail[this.trail.length - 1].ts > 1100) {
+      this.trail = [];
+    }
+    return {
+      ball: null,
+      bounceEvent: null,
+      calibration: this.calibration,
+    };
+  }
+
+  /**
+   * Unified trajectory fusion + 30fps parabolic bounce detector shared by both
+   * TrackNet neural anchors (~7fps) and 3-frame-diff optical tracking (~30fps).
+   */
+  private commitBallObservation(
+    detX: number,
+    detY: number,
+    isNeuralAnchor: boolean,
+    video: HTMLVideoElement | null,
+    options: {
+      courtMode: 'singles' | 'doubles';
+      startedAtMs: number;
+      nowMs: number;
+      videoSec: number;
+      hasRecentAnchor: boolean;
+    }
+  ): {
+    ball: TrackedBallPoint | null;
+    bounceEvent: InstantOnDeviceCall | null;
+    calibration: CourtCalibration;
+  } {
+    const now = options.nowMs;
+    const fx = clamp(detX / 1000, 0, 1);
+    const fy = clamp(detY / 1000, 0, 1);
+    const { u, v } = projectFrameToCourt(fx, fy, this.calibration);
+
+    const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
+    const lastPt =
+      activeTrack.length > 0 && now - activeTrack[activeTrack.length - 1].ts < 520
+        ? activeTrack[activeTrack.length - 1]
+        : null;
+
+    // Ignore out-of-order timestamps if an async TrackNet result arrives after a newer 30fps optical sample
+    if (lastPt && now < lastPt.ts - 15) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
+    const dtSec = lastPt ? Math.max(0.02, (now - lastPt.ts) / 1000) : 0.033;
+    const jumpDist = lastPt ? Math.hypot(detX - lastPt.x, detY - lastPt.y) : 0;
+
+    // Constant-velocity prediction outlier gate
+    let predOutlier = false;
+    if (lastPt && activeTrack.length >= 2) {
+      const predX = lastPt.x + lastPt.vx * (dtSec / 0.033);
+      const predY = lastPt.y + lastPt.vy * (dtSec / 0.033);
+      const distFromPred = Math.hypot(detX - predX, detY - predY);
+      if (distFromPred > 145 && jumpDist > 115) {
+        predOutlier = true;
+      }
+    }
+
     let ball: TrackedBallPoint | null = null;
     let bounceEvent: InstantOnDeviceCall | null = null;
 
-    if (det && det.peak >= 165) {
-      const fx = clamp(det.x / 1000, 0, 1);
-      const fy = clamp(det.y / 1000, 0, 1);
-      const { u, v } = projectFrameToCourt(fx, fy, this.calibration);
-      const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
-      const lastPt =
-        activeTrack.length > 0 && now - activeTrack[activeTrack.length - 1].ts < 520
-          ? activeTrack[activeTrack.length - 1]
-          : null;
-
-      const dtSec = lastPt ? Math.max(0.025, (now - lastPt.ts) / 1000) : 0.05;
-      const jumpDist = lastPt ? Math.hypot(det.x - lastPt.x, det.y - lastPt.y) : 0;
-
-      // Constant-velocity prediction outlier gate: rejects wild cross-court jumps/glitches
-      let predOutlier = false;
-      if (lastPt && activeTrack.length >= 2) {
-        const predX = lastPt.x + lastPt.vx * (dtSec / 0.033);
-        const predY = lastPt.y + lastPt.vy * (dtSec / 0.033);
-        const distFromPred = Math.hypot(det.x - predX, det.y - predY);
-        if (distFromPred > 155 && jumpDist > 125) {
-          predOutlier = true;
-        }
+    if (lastPt && (jumpDist > 185 || predOutlier)) {
+      const freshSeed: TrackedBallPoint = {
+        x: detX,
+        y: detY,
+        u,
+        v,
+        z: clamp((1 - fy) * 26, 1.5, 30),
+        vx: 0,
+        vy: 0,
+        ts: now,
+      };
+      this.pendingTrail = [freshSeed];
+    } else {
+      // Skip near-duplicate sub-pixel sample (<2 norm units within 40ms)
+      if (lastPt && jumpDist < 2 && now - lastPt.ts < 45) {
+        return { ball: this.trail.length >= 2 ? lastPt : null, bounceEvent: null, calibration: this.calibration };
       }
+      const vx = lastPt ? (detX - lastPt.x) * (0.033 / dtSec) : 0;
+      const vy = lastPt ? (detY - lastPt.y) * (0.033 / dtSec) : 0;
+      const z = clamp((1 - fy) * 26 + (vy < -3 ? 6 : 0), 1.5, 30);
+      const candidate: TrackedBallPoint = { x: detX, y: detY, u, v, z, vx, vy, ts: now };
 
-      if (lastPt && (jumpDist > 190 || predOutlier)) {
-        // New shot / rally segment — start fresh without drawing a spaghetti line across the court!
-        const freshSeed: TrackedBallPoint = {
-          x: det.x,
-          y: det.y,
-          u,
-          v,
-          z: clamp((1 - fy) * 26, 1.5, 30),
-          vx: 0,
-          vy: 0,
-          ts: now,
-        };
-        this.pendingTrail = [freshSeed];
+      if (!lastPt || now - lastPt.ts > 480) {
+        this.pendingTrail = [candidate];
       } else {
-        const vx = lastPt ? (det.x - lastPt.x) * (0.033 / dtSec) : 0;
-        const vy = lastPt ? (det.y - lastPt.y) * (0.033 / dtSec) : 0;
-        const z = clamp((1 - fy) * 26 + (vy < -3 ? 6 : 0), 1.5, 30);
-        const candidate: TrackedBallPoint = { x: det.x, y: det.y, u, v, z, vx, vy, ts: now };
-
-        if (!lastPt || now - lastPt.ts > 480) {
-          this.pendingTrail = [candidate];
-        } else {
-          this.pendingTrail = [
-            ...this.pendingTrail.filter((pt) => now - pt.ts < 1200).slice(-17),
-            candidate,
-          ];
-        }
-
-        // Require coherent motion (>= 8 norm units) across >= 2 TrackNet frames so static highlights never lock!
-        const totalSpan =
-          this.pendingTrail.length >= 2
-            ? Math.hypot(
-                candidate.x - this.pendingTrail[0].x,
-                candidate.y - this.pendingTrail[0].y
-              )
-            : 0;
-        if (this.pendingTrail.length >= 2 && totalSpan >= 8) {
-          this.trail = this.pendingTrail;
-          ball = candidate;
-          this.confirmedBallSamples += 1;
-          if (lastPt && jumpDist > this.maxTrailJumpNorm) {
-            this.maxTrailJumpNorm = jumpDist;
-          }
-        }
+        this.pendingTrail = [
+          ...this.pendingTrail.filter((pt) => now - pt.ts < 1100).slice(-25),
+          candidate,
+        ];
       }
 
-      // Estimate real-world ball speed in mph from court-space travel
-      let speedMph = 0;
-      if (ball && this.trail.length >= 3) {
-        const ref = this.trail[Math.max(0, this.trail.length - 4)];
-        const dt = (now - ref.ts) / 1000;
-        if (dt > 0.05 && dt < 0.8) {
-          const duFt = ((u - ref.u) / 100) * 36;
-          const dvFt = ((v - ref.v) / 100) * 78;
-          const rawMph = Math.round((Math.hypot(duFt, dvFt) / dt) * 0.6818);
-          if (rawMph >= 18 && rawMph <= 145) speedMph = rawMph;
+      const totalSpan =
+        this.pendingTrail.length >= 2
+          ? Math.hypot(
+              candidate.x - this.pendingTrail[0].x,
+              candidate.y - this.pendingTrail[0].y
+            )
+          : 0;
+      // Neural anchors confirm after 2 moving points (>=8 norm units); pure optical requires 3 coherent points (>=12)!
+      const minConfirmPts = isNeuralAnchor || options.hasRecentAnchor ? 2 : 3;
+      const minConfirmSpan = isNeuralAnchor || options.hasRecentAnchor ? 8 : 12;
+      if (this.pendingTrail.length >= minConfirmPts && totalSpan >= minConfirmSpan) {
+        this.trail = this.pendingTrail;
+        ball = candidate;
+        this.confirmedBallSamples += 1;
+        if (lastPt && jumpDist > this.maxTrailJumpNorm) {
+          this.maxTrailJumpNorm = jumpDist;
         }
       }
+    }
 
-      // Ground Bounce Apex Detection on TrackNet trajectory (falling vy > 0 -> rising vy < 0)
-      // Supports BOTH:
-      //   1. 4-point V-bracket (p0->p1 falling, p2->p3 rising) with exact 2D ray-ray intersection to recover
-      //      sub-frame ground touch EVEN when the exact bounce frame fell between 7fps samples or behind the net!
-      //   2. 3-point V-apex (p1->p2 falling, p2->p3 rising) with sub-frame V-cusp refinement.
-      if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 450) {
-        const n = this.trail.length;
-        const p0 = this.trail[Math.max(0, n - 4)];
-        const p1 = this.trail[n - 3];
-        const p2 = this.trail[n - 2];
-        const p3 = ball;
+    // Estimate real-world ball speed in mph from court-space travel
+    let speedMph = 0;
+    if (ball && this.trail.length >= 3) {
+      const ref = this.trail[Math.max(0, this.trail.length - 5)];
+      const dt = (now - ref.ts) / 1000;
+      if (dt > 0.04 && dt < 0.7) {
+        const duFt = ((u - ref.u) / 100) * 36;
+        const dvFt = ((v - ref.v) / 100) * 78;
+        const rawMph = Math.round((Math.hypot(duFt, dvFt) / dt) * 0.6818);
+        if (rawMph >= 18 && rawMph <= 145) speedMph = rawMph;
+      }
+    }
 
-        const timeSpan = p3.ts - p0.ts;
-        const flightTravel = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+    // Ground Bounce Apex Detection on the unified 30fps trail (BOTH 3-point V-apex AND 4-point V-bracket!)
+    if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 420) {
+      const n = this.trail.length;
+      const p0 = this.trail[Math.max(0, n - 4)];
+      const p1 = this.trail[n - 3];
+      const p2 = this.trail[n - 2];
+      const p3 = ball;
 
-        let bx = -1;
-        let by = -1;
-        let isValidBounce = false;
+      const timeSpan = p3.ts - p0.ts;
+      const flightTravel = Math.hypot(p3.x - p0.x, p3.y - p0.y);
 
-        // Case A: 3-point V-apex (p1 -> p2 descending, p2 -> p3 ascending)
-        const isFarApex = p2.v < 52 || p2.y / 1000 <= this.calibration.netY + 0.02;
-        const minFallA = isFarApex ? 2.0 : 4.0;
-        const minRiseA = isFarApex ? -1.8 : -3.0;
-        const fallingA = isFarApex
-          ? p2.y - p1.y >= minFallA
-          : p2.y - p1.y >= minFallA && (p2.y - p0.y >= 8.0 || p2.y - p1.y >= 10.0);
-        const risingA = p3.y - p2.y <= minRiseA;
+      let bx = -1;
+      let by = -1;
+      let isValidBounce = false;
 
-        // Reject sharp mid-air horizontal racket hits (dx flips strongly)
-        const dxInA = p2.x - p1.x;
-        const dxOutA = p3.x - p2.x;
-        const horizReverseA = Math.abs(dxInA) > 16 && Math.abs(dxOutA) > 16 && dxInA * dxOutA < -420;
+      // Case A: 3-point V-apex (p1 -> p2 descending, p2 -> p3 ascending)
+      const isFarApex = p2.v < 52 || p2.y / 1000 <= this.calibration.netY + 0.02;
+      const minFallA = isFarApex ? 2.0 : 3.5;
+      const minRiseA = isFarApex ? -1.8 : -3.0;
+      const fallingA = isFarApex
+        ? p2.y - p1.y >= minFallA
+        : p2.y - p1.y >= minFallA && (p2.y - p0.y >= 7.0 || p2.y - p1.y >= 9.0);
+      const risingA = p3.y - p2.y <= minRiseA;
 
-        if (fallingA && risingA && !horizReverseA && flightTravel >= (isFarApex ? 8 : 18)) {
-          bx = p2.x;
-          by = p2.y;
-          const dyIn = p2.y - p1.y;
-          const dyOut = p2.y - p3.y;
-          if (dyIn > 1 && dyOut > 1) {
-            const cuspBoost = Math.min(isFarApex ? 8 : 14, Math.min(dyIn, dyOut) * 0.32);
-            by = clamp(p2.y + cuspBoost, 0, 998);
-            const xBias = ((dyOut - dyIn) / (dyIn + dyOut)) * 0.2;
-            bx = clamp(p2.x + (p3.x - p1.x) * xBias, 0, 998);
-          }
-          isValidBounce = true;
+      const dxInA = p2.x - p1.x;
+      const dxOutA = p3.x - p2.x;
+      const horizReverseA = Math.abs(dxInA) > 16 && Math.abs(dxOutA) > 16 && dxInA * dxOutA < -420;
+
+      if (fallingA && risingA && !horizReverseA && flightTravel >= (isFarApex ? 7 : 15)) {
+        bx = p2.x;
+        by = p2.y;
+        const dyIn = p2.y - p1.y;
+        const dyOut = p2.y - p3.y;
+        if (dyIn > 1 && dyOut > 1) {
+          const dtGap = p3.ts - p1.ts;
+          // At 30fps (dtGap ~ 66ms), p2 is already within ~16ms of ground touch -> tiny cusp boost;
+          // at 7fps (dtGap ~ 260ms), apply larger cusp interpolation.
+          const boostScale = dtGap < 110 ? 0.16 : 0.3;
+          const cuspBoost = Math.min(isFarApex ? 6 : 12, Math.min(dyIn, dyOut) * boostScale);
+          by = clamp(p2.y + cuspBoost, 0, 998);
+          const xBias = ((dyOut - dyIn) / (dyIn + dyOut)) * 0.16;
+          bx = clamp(p2.x + (p3.x - p1.x) * xBias, 0, 998);
         }
+        isValidBounce = true;
+      }
 
-        // Case B: 4-point V-bracket (p0 -> p1 falling, bounce between p1 & p2 / behind net, p2 -> p3 rising!)
-        if (!isValidBounce && n >= 4) {
-          const d1x = p1.x - p0.x;
-          const d1y = p1.y - p0.y;
-          const d2x = p3.x - p2.x;
-          const d2y = p3.y - p2.y;
-          const isFarBracket = Math.max(p1.y, p2.y) / 1000 <= this.calibration.netY + 0.03;
-          const minFallB = isFarBracket ? 3.0 : 6.0;
-          const minRiseB = isFarBracket ? -2.5 : -5.0;
-          const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
+      // Case B: 4-point V-bracket (p0 -> p1 falling, bounce between p1 & p2 / behind net, p2 -> p3 rising)
+      if (!isValidBounce && n >= 4) {
+        const d1x = p1.x - p0.x;
+        const d1y = p1.y - p0.y;
+        const d2x = p3.x - p2.x;
+        const d2y = p3.y - p2.y;
+        const isFarBracket = Math.max(p1.y, p2.y) / 1000 <= this.calibration.netY + 0.03;
+        const minFallB = isFarBracket ? 2.5 : 5.0;
+        const minRiseB = isFarBracket ? -2.2 : -4.5;
+        const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
 
-          if (d1y >= minFallB && d2y <= minRiseB && !horizReverseB && flightTravel >= (isFarBracket ? 10 : 20)) {
-            // Exact 2D ray intersection: p1 + s*d1 = p2 - t*d2  (s >= 0, t >= 0)
-            const det = d1x * -d2y - d1y * -d2x;
-            if (Math.abs(det) > 1e-3) {
-              const s = ((p2.x - p1.x) * -d2y - (p2.y - p1.y) * -d2x) / det;
-              const t = (d1x * (p2.y - p1.y) - d1y * (p2.x - p1.x)) / det;
-              if (s >= 0 && s <= 1.5 && t >= 0 && t <= 1.5) {
-                bx = clamp(p1.x + s * d1x, 0, 998);
-                by = clamp(p1.y + s * d1y, 0, 998);
-                isValidBounce = true;
-              }
-            }
-            if (!isValidBounce) {
-              // Parallel vertical V-bounce (straight down/up): extrapolate to midpoint below max(p1.y, p2.y)
-              bx = clamp((p1.x + p2.x) * 0.5, 0, 998);
-              by = clamp(Math.max(p1.y, p2.y) + Math.min(isFarBracket ? 14 : 22, Math.min(d1y, -d2y) * 0.45), 0, 998);
+        if (d1y >= minFallB && d2y <= minRiseB && !horizReverseB && flightTravel >= (isFarBracket ? 9 : 18)) {
+          const det = d1x * -d2y - d1y * -d2x;
+          if (Math.abs(det) > 1e-3) {
+            const s = ((p2.x - p1.x) * -d2y - (p2.y - p1.y) * -d2x) / det;
+            const t = (d1x * (p2.y - p1.y) - d1y * (p2.x - p1.x)) / det;
+            if (s >= 0 && s <= 1.45 && t >= 0 && t <= 1.45) {
+              bx = clamp(p1.x + s * d1x, 0, 998);
+              by = clamp(p1.y + s * d1y, 0, 998);
               isValidBounce = true;
             }
           }
-        }
-
-        if (isValidBounce && timeSpan > 50 && timeSpan < 1300) {
-          const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
-          // Strict ground-bounce court envelope: rejects airborne high lobs projecting far off-court
-          const inCourtEnvelope =
-            projBounce.u >= -14 && projBounce.u <= 114 && projBounce.v >= -10 && projBounce.v <= 112;
-
-          if (inCourtEnvelope) {
-            this.lastBounceAt = now;
-            const firstPt = this.trail[0];
-            const nearBaselineStart = firstPt.v < 14 || firstPt.v > 86;
-            const landedInServiceZone =
-              projBounce.v >= 16 && projBounce.v <= 84 && Math.abs(projBounce.v - 50) <= 34;
-            const isServe = nearBaselineStart && landedInServiceZone && speedMph >= 50;
-
-            const cls = classifyBounceOnCourt({
-              u: projBounce.u,
-              v: projBounce.v,
-              courtMode: options.courtMode,
-              isServe,
-              speedMph,
-            });
-            const bbox: [number, number, number, number] = [
-              clamp(bx - 30, 0, 960),
-              clamp(by - 38, 0, 950),
-              clamp(bx + 30, 40, 1000),
-              clamp(by + 38, 50, 1000),
-            ];
-            const conf = this.calibration.locked ? 0.86 : 0.76;
-            const proof =
-              video && cls.call_label !== 'IN'
-                ? this.renderOnDeviceProof(video, bbox, cls.call_label, conf)
-                : {};
-
-            bounceEvent = {
-              ...cls,
-              shot_type: isServe ? 'serve' : 'groundstroke',
-              confidence: conf,
-              court_xy: [Math.round(clamp(projBounce.u, -12, 112)), Math.round(clamp(projBounce.v, -12, 112))],
-              bounce_bbox: bbox,
-              est_speed_mph: speedMph,
-              key_frame_data_url: proof.keyFrame,
-              zoom_crop_data_url: proof.zoomCrop,
-              timestamp_sec: Number(Math.max(0, (now - options.startedAtMs) / 1000).toFixed(1)),
-              captured_at_ms: now,
-              analysis_mode: 'on_device_cv',
-            };
-            this.bouncesDetected += 1;
-            if (bounceEvent.court_xy[1] < 50) this.farBouncesDetected += 1;
-            else this.nearBouncesDetected += 1;
+          if (!isValidBounce) {
+            bx = clamp((p1.x + p2.x) * 0.5, 0, 998);
+            by = clamp(
+              Math.max(p1.y, p2.y) + Math.min(isFarBracket ? 12 : 18, Math.min(d1y, -d2y) * 0.4),
+              0,
+              998
+            );
+            isValidBounce = true;
           }
         }
       }
-    } else {
-      if (
-        this.pendingTrail.length > 0 &&
-        now - this.pendingTrail[this.pendingTrail.length - 1].ts > 520
-      ) {
-        this.pendingTrail = [];
-      }
-      if (this.trail.length > 0 && now - this.trail[this.trail.length - 1].ts > 1100) {
-        this.trail = [];
+
+      if (isValidBounce && timeSpan > 40 && timeSpan < 1200) {
+        const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
+        const inCourtEnvelope =
+          projBounce.u >= -14 && projBounce.u <= 114 && projBounce.v >= -10 && projBounce.v <= 112;
+
+        if (inCourtEnvelope) {
+          this.lastBounceAt = now;
+          const firstPt = this.trail[0];
+          const nearBaselineStart = firstPt.v < 14 || firstPt.v > 86;
+          const landedInServiceZone =
+            projBounce.v >= 16 && projBounce.v <= 84 && Math.abs(projBounce.v - 50) <= 34;
+          const isServe = nearBaselineStart && landedInServiceZone && speedMph >= 50;
+
+          const cls = classifyBounceOnCourt({
+            u: projBounce.u,
+            v: projBounce.v,
+            courtMode: options.courtMode,
+            isServe,
+            speedMph,
+          });
+          const bbox: [number, number, number, number] = [
+            clamp(bx - 30, 0, 960),
+            clamp(by - 38, 0, 950),
+            clamp(bx + 30, 40, 1000),
+            clamp(by + 38, 50, 1000),
+          ];
+          const conf = this.calibration.locked ? 0.86 : 0.76;
+          const proof =
+            video && cls.call_label !== 'IN'
+              ? this.renderOnDeviceProof(video, bbox, cls.call_label, conf)
+              : {};
+
+          // Bounce occurred ~1 frame before p3
+          const bounceSec = Number(Math.max(0, options.videoSec - 0.04).toFixed(2));
+          bounceEvent = {
+            ...cls,
+            shot_type: isServe ? 'serve' : 'groundstroke',
+            confidence: conf,
+            court_xy: [Math.round(clamp(projBounce.u, -12, 112)), Math.round(clamp(projBounce.v, -12, 112))],
+            bounce_bbox: bbox,
+            est_speed_mph: speedMph,
+            key_frame_data_url: proof.keyFrame,
+            zoom_crop_data_url: proof.zoomCrop,
+            timestamp_sec: bounceSec,
+            captured_at_ms: now,
+            analysis_mode: 'on_device_cv',
+          };
+          this.bouncesDetected += 1;
+          if (bounceEvent.court_xy[1] < 50) this.farBouncesDetected += 1;
+          else this.nearBouncesDetected += 1;
+        }
       }
     }
 

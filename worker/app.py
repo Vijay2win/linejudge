@@ -176,6 +176,13 @@ class LineJudgeWorker:
         raw_frames = body.get("frames") or []
         video_data_url = str(body.get("video_data_url") or "").strip()
         stream_url = str(body.get("stream_url") or "").strip()
+        raw_hint = body.get("hint_bounce_sec")
+        try:
+            hint_bounce_sec = float(raw_hint) if raw_hint is not None and raw_hint != "" else None
+            if hint_bounce_sec is not None and (hint_bounce_sec < 0 or hint_bounce_sec > 12):
+                hint_bounce_sec = None
+        except (TypeError, ValueError):
+            hint_bounce_sec = None
 
         decoded: list[tuple[bytes, str]] = []
         if isinstance(raw_frames, list):
@@ -211,12 +218,13 @@ class LineJudgeWorker:
             try:
                 v_bytes, v_ext = decode_video_data_url(qwen_video_data_url)
                 bounce_triplet = await extract_bounce_triplet_from_video_bytes(
-                    v_bytes, ext=v_ext, fps=10
+                    v_bytes, ext=v_ext, fps=10, hint_bounce_sec=hint_bounce_sec
                 )
                 logger.info(
-                    "line-call video_bytes=%d ext=%s triplet=%s",
+                    "line-call video_bytes=%d ext=%s hint=%s triplet=%s",
                     len(v_bytes),
                     v_ext,
+                    hint_bounce_sec,
                     [t[1] for t in bounce_triplet],
                 )
                 if bounce_triplet:

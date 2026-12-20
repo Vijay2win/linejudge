@@ -241,6 +241,7 @@ class LineJudgeFirestoreBridge:
                             "frames": claimed.get("frames") or [],
                             "video_data_url": claimed.get("video_data_url", ""),
                             "stream_url": claimed.get("stream_url", ""),
+                            "hint_bounce_sec": claimed.get("hint_bounce_sec"),
                             "notify_watch": bool(claimed.get("notify_watch", True)),
                             "auto_watch": bool(claimed.get("auto_watch", False)),
                         },
