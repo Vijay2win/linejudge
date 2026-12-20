@@ -59,28 +59,115 @@ export default function SettingsView({
         <div className="settings-card">
           <div className="settings-row">
             <div className="settings-row-meta">
-              <div className="settings-row-label">Camera Lens</div>
+              <div className="settings-row-label">Video Source</div>
               <div className="settings-row-desc">
-                Front camera shows the giant always-on IN/OUT screen; back camera gives a wider view
+                Use your iPhone camera on the fence or stream a remote single-court webcam link
               </div>
             </div>
             <div className="settings-seg">
               <button
                 type="button"
-                className={`settings-seg-btn ${prefs.cameraFacing === 'user' ? 'is-active' : ''}`}
-                onClick={() => update({ cameraFacing: 'user' })}
+                className={`settings-seg-btn ${prefs.videoSource === 'camera' ? 'is-active' : ''}`}
+                onClick={() => update({ videoSource: 'camera' })}
               >
-                📱 Front Cam
+                📱 Camera
               </button>
               <button
                 type="button"
-                className={`settings-seg-btn ${prefs.cameraFacing === 'environment' ? 'is-active' : ''}`}
-                onClick={() => update({ cameraFacing: 'environment' })}
+                className={`settings-seg-btn ${prefs.videoSource === 'stream_url' ? 'is-active' : ''}`}
+                onClick={() => update({ videoSource: 'stream_url' })}
               >
-                📷 Back Cam
+                🌐 Link
+              </button>
+              <button
+                type="button"
+                className={`settings-seg-btn ${prefs.videoSource === 'upload_video' ? 'is-active' : ''}`}
+                onClick={() => update({ videoSource: 'upload_video' })}
+              >
+                🎞 Upload
               </button>
             </div>
           </div>
+
+          {prefs.videoSource === 'camera' ? (
+            <div className="settings-row">
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Camera Lens</div>
+                <div className="settings-row-desc">
+                  Front camera shows the giant always-on IN/OUT screen; back camera gives a wider view
+                </div>
+              </div>
+              <div className="settings-seg">
+                <button
+                  type="button"
+                  className={`settings-seg-btn ${prefs.cameraFacing === 'user' ? 'is-active' : ''}`}
+                  onClick={() => update({ cameraFacing: 'user' })}
+                >
+                  📱 Front Cam
+                </button>
+                <button
+                  type="button"
+                  className={`settings-seg-btn ${prefs.cameraFacing === 'environment' ? 'is-active' : ''}`}
+                  onClick={() => update({ cameraFacing: 'environment' })}
+                >
+                  📷 Back Cam
+                </button>
+              </div>
+            </div>
+          ) : prefs.videoSource === 'upload_video' ? (
+            <div className="settings-row is-stack">
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Local Video Replay & Live Ball Tracker</div>
+                <div className="settings-row-desc">
+                  Pick any local match recording (.mp4, .mov, .webm) on the Judge tab to watch the
+                  game side-by-side with the real-time ball tracker, court map, and live RTF meter —
+                  100% locally on your device.
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="settings-row is-stack">
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Court Stream Link (Single Court)</div>
+                <div className="settings-row-desc">
+                  Paste a club webcam page (e.g. SCVCC court cam), IPCamLive link, or direct .m3u8 URL.
+                  Optional login is stored only on this device and sent securely to DGX Spark.
+                </div>
+              </div>
+              <div className="stream-config-fields">
+                <input
+                  type="url"
+                  className="stream-field-input"
+                  placeholder="https://www.scvcc.com/Default.aspx?p=dynamicmodule&pageid=306&ssid=100370&vnf=1"
+                  value={prefs.streamUrl}
+                  onChange={(e) => onUpdatePrefs({ streamUrl: e.target.value })}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+                <div className="stream-creds-row">
+                  <input
+                    type="text"
+                    className="stream-field-input"
+                    placeholder="Site username (optional)"
+                    value={prefs.streamUsername}
+                    onChange={(e) => onUpdatePrefs({ streamUsername: e.target.value })}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    autoComplete="username"
+                  />
+                  <input
+                    type="password"
+                    className="stream-field-input"
+                    placeholder="Site password (optional)"
+                    value={prefs.streamPassword}
+                    onChange={(e) => onUpdatePrefs({ streamPassword: e.target.value })}
+                    autoComplete="current-password"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="settings-row">
             <div className="settings-row-meta">

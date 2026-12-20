@@ -24,17 +24,41 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Live line-call & recorded-match analysis requests from phone/web -> DGX Spark VLM.
+    // Live line-call, stream-link resolution & recorded-match analysis requests -> DGX Spark.
     match /tennis_requests/{reqId} {
       allow read: if isAllowedUser();
       allow create: if isAllowedUser()
-        && request.resource.data.kind in ['auto_map_court', 'line_call', 'analyze_session']
         && request.resource.data.status == 'pending'
         && request.resource.data.requested_by == request.auth.token.email
         && request.resource.data.created_at == request.time
-        && request.resource.data.frames is list
-        && request.resource.data.frames.size() > 0
-        && request.resource.data.frames.size() <= 16;
+        && (
+          (
+            request.resource.data.kind in ['auto_map_court', 'line_call', 'analyze_session']
+            && (
+              (
+                request.resource.data.frames is list
+                && request.resource.data.frames.size() > 0
+                && request.resource.data.frames.size() <= 16
+              )
+              || (
+                request.resource.data.video_data_url is string
+                && request.resource.data.video_data_url.size() > 32
+                && request.resource.data.video_data_url.size() <= 820000
+              )
+              || (
+                request.resource.data.stream_url is string
+                && request.resource.data.stream_url.size() > 8
+                && request.resource.data.stream_url.size() <= 2048
+              )
+            )
+          )
+          || (
+            request.resource.data.kind == 'resolve_stream'
+            && request.resource.data.stream_url is string
+            && request.resource.data.stream_url.size() > 8
+            && request.resource.data.stream_url.size() <= 2048
+          )
+        );
       allow update, delete: if false;
     }
 

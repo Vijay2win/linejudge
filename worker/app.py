@@ -22,11 +22,21 @@ import aiohttp
 from aiohttp import web
 
 from imaging import draw_bounding_boxes, make_web_thumbnail_data_url
+from stream_resolver import resolve_court_stream
 from tennis_coach import (
     LineCallResult,
     SparkTennisCoach,
     TennisHistoryStore,
+    build_out_sequence_frames,
+    crop_zoom_around_bbox,
     decode_data_url_bytes,
+)
+from video_stream import (
+    capture_hls_clip_and_frames,
+    decode_video_data_url,
+    extract_bounce_triplet_from_video_bytes,
+    extract_frames_from_video_bytes,
+    normalize_video_to_mp4_data_url,
 )
 
 logger = logging.getLogger("linejudge.worker")
@@ -38,6 +48,12 @@ class LineJudgeWorker:
         self.spark_vlm_api_key = os.environ.get("SPARK_VLM_API_KEY", "").strip()
         self.spark_vlm_model = os.environ.get("SPARK_VLM_MODEL", "").strip()
         self.spark_vlm_max_tokens = int(os.environ.get("SPARK_VLM_MAX_TOKENS", "4096"))
+        raw_thinking = os.environ.get("SPARK_VLM_ENABLE_THINKING", "auto").strip().lower()
+        self.spark_vlm_enable_thinking: Optional[bool] = (
+            True if raw_thinking in ("1", "true", "yes", "on") else (
+                False if raw_thinking in ("0", "false", "no", "off") else None
+            )
+        )
         self.listen_host = os.environ.get("LINEJUDGE_HOST", "127.0.0.1")
         self.listen_port = int(os.environ.get("LINEJUDGE_PORT", "8096"))
         self.data_dir = Path(os.environ.get("LINEJUDGE_DATA_DIR", "/app/data"))
@@ -47,12 +63,18 @@ class LineJudgeWorker:
         raw_chats = os.environ.get("TELEGRAM_CHAT_IDS", "").strip()
         self.telegram_chat_ids = [c.strip() for c in raw_chats.split(",") if c.strip()]
 
+        # Optional server-side court portal credentials (never committed; kept only in gitignored worker/.env)
+        self.default_court_stream_url = os.environ.get("COURT_STREAM_URL", "").strip()
+        self.default_court_stream_username = os.environ.get("COURT_STREAM_USERNAME", "").strip()
+        self.default_court_stream_password = os.environ.get("COURT_STREAM_PASSWORD", "").strip()
+
         self.store = TennisHistoryStore(self.data_dir / "tennis_sessions.jsonl")
         self.coach = SparkTennisCoach(
             base_url=self.spark_vlm_url,
             api_key=self.spark_vlm_api_key,
             model=self.spark_vlm_model,
             max_tokens=self.spark_vlm_max_tokens,
+            enable_thinking=self.spark_vlm_enable_thinking,
         )
 
         self._session: Optional[aiohttp.ClientSession] = None
@@ -93,6 +115,11 @@ class LineJudgeWorker:
 
     async def _handle_health(self, _req: web.Request) -> web.Response:
         model = self.coach.model or "auto"
+        if self._session is not None:
+            try:
+                model = await asyncio.wait_for(self.coach.resolve_model(self._session), timeout=2.5)
+            except Exception:
+                pass
         return web.json_response(
             {
                 "ok": True,
@@ -143,20 +170,67 @@ class LineJudgeWorker:
         session_id = str(body.get("session_id", "")).strip()
         question = str(body.get("question", "Was the last ball bounce IN or OUT?")).strip()
         court_lines = body.get("court_lines") if isinstance(body.get("court_lines"), dict) else None
+        court_mode = str(body.get("court_mode") or "doubles").strip().lower()
         notify_watch = bool(body.get("notify_watch", True))
         auto_watch = bool(body.get("auto_watch", False))
         raw_frames = body.get("frames") or []
-        if not isinstance(raw_frames, list) or not raw_frames:
-            return web.json_response({"ok": False, "error": "frames list is required"}, status=400)
+        video_data_url = str(body.get("video_data_url") or "").strip()
+        stream_url = str(body.get("stream_url") or "").strip()
 
         decoded: list[tuple[bytes, str]] = []
-        for idx, item in enumerate(raw_frames[:12], 1):
-            if isinstance(item, dict) and item.get("data_url"):
-                decoded.append(
-                    (decode_data_url_bytes(str(item["data_url"])), str(item.get("label") or f"frame_{idx}"))
+        if isinstance(raw_frames, list):
+            for idx, item in enumerate(raw_frames[:12], 1):
+                if isinstance(item, dict) and item.get("data_url"):
+                    decoded.append(
+                        (decode_data_url_bytes(str(item["data_url"])), str(item.get("label") or f"frame_{idx}"))
+                    )
+
+        # Direct server-side HLS live stream ingestion into Qwen4 video understanding!
+        if stream_url and not video_data_url:
+            try:
+                video_data_url, hls_frames = await capture_hls_clip_and_frames(
+                    stream_url, duration_sec=3.5, max_frames=6
                 )
-        if not decoded:
-            return web.json_response({"ok": False, "error": "No valid JPEG frames"}, status=400)
+                if not decoded and hls_frames:
+                    decoded = hls_frames
+            except Exception as exc:
+                logger.warning("HLS clip capture fallback to frames: %s", exc)
+
+        # Normalize live video clips to crisp faststart H.264 MP4 + extract exact 12fps bounce triplet
+        # so Qwen4 ALWAYS sees the 1/12s ground-contact frame without 2fps phase skips (~2.8s latency!)
+        qwen_video_data_url = video_data_url
+        if video_data_url:
+            try:
+                qwen_video_data_url = await normalize_video_to_mp4_data_url(
+                    video_data_url, slowmo_factor=1.0
+                )
+            except Exception as exc:
+                logger.warning("Video normalize skipped: %s", exc)
+
+        if qwen_video_data_url and not decoded:
+            try:
+                v_bytes, v_ext = decode_video_data_url(qwen_video_data_url)
+                bounce_triplet = await extract_bounce_triplet_from_video_bytes(
+                    v_bytes, ext=v_ext, fps=10
+                )
+                logger.info(
+                    "line-call video_bytes=%d ext=%s triplet=%s",
+                    len(v_bytes),
+                    v_ext,
+                    [t[1] for t in bounce_triplet],
+                )
+                if bounce_triplet:
+                    decoded = bounce_triplet
+                else:
+                    decoded = await extract_frames_from_video_bytes(v_bytes, ext=v_ext, max_frames=6)
+            except Exception as exc:
+                logger.warning("Video keyframe extraction skipped: %s", exc)
+
+        if not decoded and not qwen_video_data_url:
+            return web.json_response(
+                {"ok": False, "error": "frames, video_data_url, or stream_url is required"},
+                status=400,
+            )
 
         call: LineCallResult = await self.coach.analyze_line_call(
             session=self._session,
@@ -164,31 +238,67 @@ class LineJudgeWorker:
             court_lines=court_lines,
             question=question,
             auto_watch=auto_watch,
+            video_data_url=qwen_video_data_url,
+            court_mode=court_mode,
         )
         if not (auto_watch and call.verdict == "UNCLEAR"):
             self.store.append_line_call(call, session_id=session_id)
 
-        best_idx = max(0, min(len(decoded) - 1, call.best_frame - 1))
-        best_bytes = decoded[best_idx][0]
-        if auto_watch and call.verdict == "UNCLEAR":
+        # If Qwen4 pinpointed bounce_sec on a video clip and called OUT/FAULT/NET without a 12fps triplet, extract proof frames
+        has_triplet = bool(decoded and str(decoded[0][1]).startswith("bounce_"))
+        if call.is_stop_call and video_data_url and call.bounce_sec > 0.2 and not raw_frames and not has_triplet:
+            try:
+                v_bytes, v_ext = decode_video_data_url(video_data_url)
+                focused = await extract_frames_from_video_bytes(
+                    v_bytes, ext=v_ext, max_frames=4, focus_sec=call.bounce_sec
+                )
+                if focused:
+                    decoded = focused
+            except Exception:
+                pass
+
+        best_bytes = b""
+        if decoded:
+            best_idx = max(0, min(len(decoded) - 1, call.best_frame - 1))
+            best_bytes = decoded[best_idx][0]
+        zoom_crop_url = ""
+        out_sequence: list[dict[str, Any]] = []
+        if auto_watch and call.verdict == "UNCLEAR" or not best_bytes:
             annotated = best_bytes
             thumb_url = ""
         else:
             boxes = call.to_detection_boxes()
             annotated = draw_bounding_boxes(best_bytes, boxes) if boxes else best_bytes
             thumb_url = make_web_thumbnail_data_url(annotated, max_width=640) or ""
+            if call.is_stop_call:
+                zoom_crop_url = (
+                    crop_zoom_around_bbox(
+                        best_bytes,
+                        call.bounce_bbox,
+                        label=call.call_label,
+                        confidence=call.confidence,
+                    )
+                    or ""
+                )
+                out_sequence = build_out_sequence_frames(decoded, call, max_frames=4)
         watch_msg = call.format_watch_message()
 
-        result_dict = {
+        result_dict: dict[str, Any] = {
             "ok": True,
             **call.to_dict(),
             "watch_message": watch_msg,
-            "snapshot_data_url": thumb_url,
+            "key_frame_data_url": thumb_url,
         }
+        if not call.is_stop_call and thumb_url:
+            result_dict["snapshot_data_url"] = thumb_url
+        if zoom_crop_url:
+            result_dict["zoom_crop_data_url"] = zoom_crop_url
+        if out_sequence:
+            result_dict["out_sequence"] = out_sequence
         fut = self._waiters.get(req_id)
         if fut and not fut.done():
-            fut.set_result((result_dict, annotated))
-        elif notify_watch and self.telegram_bot_token and self.telegram_chat_ids:
+            fut.set_result((result_dict, annotated or None))
+        elif notify_watch and annotated and self.telegram_bot_token and self.telegram_chat_ids:
             for chat_id in self.telegram_chat_ids:
                 await self._tg_send_photo_bytes(chat_id, annotated, watch_msg)
 
@@ -206,22 +316,24 @@ class LineJudgeWorker:
         live_stats = body.get("live_stats") if isinstance(body.get("live_stats"), dict) else None
         notify_telegram = bool(body.get("notify_telegram", True))
         raw_frames = body.get("frames") or []
-        if not isinstance(raw_frames, list) or not raw_frames:
-            return web.json_response({"ok": False, "error": "frames list is required"}, status=400)
+        video_data_url = str(body.get("video_data_url") or "").strip()
+        if (not isinstance(raw_frames, list) or not raw_frames) and not video_data_url:
+            return web.json_response({"ok": False, "error": "frames or video_data_url is required"}, status=400)
 
         decoded: list[tuple[bytes, float, str]] = []
         thumbs_by_idx: dict[int, str] = {}
-        for idx, item in enumerate(raw_frames[:16], 1):
-            if isinstance(item, dict) and item.get("data_url"):
-                img_b = decode_data_url_bytes(str(item["data_url"]))
-                ts_sec = float(item.get("timestamp_sec", 0.0) or 0.0)
-                tag = str(item.get("tag", "")).strip()
-                decoded.append((img_b, ts_sec, tag))
-                t_url = make_web_thumbnail_data_url(img_b, max_width=360)
-                if t_url:
-                    thumbs_by_idx[idx] = t_url
-        if not decoded:
-            return web.json_response({"ok": False, "error": "No valid keyframes decoded"}, status=400)
+        if isinstance(raw_frames, list):
+            for idx, item in enumerate(raw_frames[:16], 1):
+                if isinstance(item, dict) and item.get("data_url"):
+                    img_b = decode_data_url_bytes(str(item["data_url"]))
+                    ts_sec = float(item.get("timestamp_sec", 0.0) or 0.0)
+                    tag = str(item.get("tag", "")).strip()
+                    decoded.append((img_b, ts_sec, tag))
+                    t_url = make_web_thumbnail_data_url(img_b, max_width=360)
+                    if t_url:
+                        thumbs_by_idx[idx] = t_url
+        if not decoded and not video_data_url:
+            return web.json_response({"ok": False, "error": "No valid keyframes or video clip decoded"}, status=400)
 
         report = await self.coach.analyze_session(
             session=self._session,
@@ -233,6 +345,7 @@ class LineJudgeWorker:
             line_calls=line_calls,
             match_score=match_score,
             live_stats=live_stats,
+            video_data_url=video_data_url,
         )
         for grp in (report.highlights, report.lowlights):
             for item in grp:
@@ -261,6 +374,23 @@ class LineJudgeWorker:
                 await self._tg_send_text(chat_id, "\n".join(lines))
 
         return web.json_response({"ok": True, "report": rep_dict})
+
+    async def _handle_resolve_stream(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        url = str(body.get("url") or self.default_court_stream_url or "").strip()
+        username = str(body.get("username") or "").strip()
+        password = str(body.get("password") or "")
+        if not url:
+            return web.json_response({"ok": False, "error": "url is required"}, status=400)
+        if not username and not password and self.default_court_stream_username and self.default_court_stream_password:
+            username = self.default_court_stream_username
+            password = self.default_court_stream_password
+        try:
+            resolved = await resolve_court_stream(url, username=username, password=password)
+            return web.json_response({"ok": True, **resolved.to_dict()})
+        except Exception as exc:
+            logger.warning("Court stream resolve failed for %s: %s", url.split("?")[0], exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     async def _handle_history(self, req: web.Request) -> web.Response:
         limit = max(1, min(50, int(req.query.get("limit", "20"))))
@@ -344,20 +474,29 @@ class LineJudgeWorker:
         headers = {"Content-Type": "application/json"}
         if self.spark_vlm_api_key:
             headers["Authorization"] = f"Bearer {self.spark_vlm_api_key}"
-        payload = {
-            "model": model_id,
-            "messages": msgs,
-            "temperature": 0.25,
-            "max_tokens": self.spark_vlm_max_tokens,
-        }
-        async with self._session.post(
-            f"{self.spark_vlm_url}/v1/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=aiohttp.ClientTimeout(total=60),
-        ) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
+
+        data: dict[str, Any] = {}
+        for attempt in range(2):
+            payload: dict[str, Any] = {
+                "model": model_id,
+                "messages": msgs,
+                "temperature": 0.25,
+                "max_tokens": self.spark_vlm_max_tokens,
+            }
+            if self.coach.is_qwen_model(model_id) and self.spark_vlm_enable_thinking is not True:
+                payload["chat_template_kwargs"] = {"enable_thinking": False}
+            async with self._session.post(
+                f"{self.spark_vlm_url}/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=60),
+            ) as resp:
+                if resp.status in (400, 404) and attempt == 0:
+                    model_id = await self.coach.resolve_model(self._session, force_refresh=True)
+                    continue
+                resp.raise_for_status()
+                data = await resp.json()
+                break
         reply = ((data.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
         return {"ok": True, "reply": reply or "Ready when you are — record a session and ask me anything!", "actions": []}
 
@@ -418,6 +557,7 @@ class LineJudgeWorker:
         app.router.add_get("/chat/mirror", self._handle_chat_mirror)
         app.router.add_post("/tennis/command-result", self._handle_command_result)
         app.router.add_post("/tennis/auto-map", self._handle_auto_map)
+        app.router.add_post("/tennis/resolve-stream", self._handle_resolve_stream)
         app.router.add_post("/tennis/line-call", self._handle_line_call)
         app.router.add_post("/tennis/analyze-session", self._handle_analyze_session)
         app.router.add_get("/tennis/history", self._handle_history)

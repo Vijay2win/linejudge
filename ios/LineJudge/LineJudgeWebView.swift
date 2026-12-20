@@ -5,6 +5,10 @@ final class WebViewState: ObservableObject {
     @Published var isLoading = true
     @Published var loadError: String?
     @Published var pendingTab: String?
+    @Published var activeTab: String = "court"
+    @Published var isRecording: Bool = false
+    @Published var isFullScreenLive: Bool = false
+    @Published var isAuthenticated: Bool = false
     @Published var pushRegistration: NativePushRegistration?
     var reloadTrigger = UUID()
 }
@@ -190,6 +194,13 @@ struct LineJudgeWebView: UIViewRepresentable {
                 NativeCapabilities.shared.triggerHaptic(payload["style"] as? String ?? "light")
             case "keepAwake":
                 NativeCapabilities.shared.setKeepAwake(payload["enabled"] as? Bool ?? false)
+            case "uiState":
+                if let tab = payload["tab"] as? String {
+                    state.activeTab = tab
+                }
+                state.isFullScreenLive = payload["fullScreenLive"] as? Bool ?? false
+                state.isRecording = payload["recording"] as? Bool ?? false
+                state.isAuthenticated = payload["authenticated"] as? Bool ?? false
             case "speak":
                 NativeCapabilities.shared.speak(payload["text"] as? String ?? "")
             case "notify":

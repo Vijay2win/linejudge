@@ -55,8 +55,11 @@ final class NativeCapabilities {
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
+        let isStopCall = clean.uppercased().contains("FAULT") || clean.uppercased().contains("OUT")
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.rate = 0.54
+        // High-projection cadence & pitch on FAULT/OUT so players hear across the court
+        utterance.rate = isStopCall ? 0.47 : 0.54
+        utterance.pitchMultiplier = isStopCall ? 1.12 : 1.0
         utterance.volume = 1.0
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         synthesizer.speak(utterance)

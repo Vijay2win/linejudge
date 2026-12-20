@@ -10,16 +10,14 @@ import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
 
 const configuredAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '';
 
-if (
+// Use the active Firebase Hosting domain (.web.app / .firebaseapp.com) as authDomain
+// so Safari ITP redirect sign-in stays first-party without bouncing away from lj-tennis.web.app
+const runtimeAuthDomain =
   typeof window !== 'undefined' &&
-  configuredAuthDomain &&
-  window.location.hostname.endsWith('.web.app') &&
-  window.location.hostname !== configuredAuthDomain
-) {
-  window.location.replace(
-    `https://${configuredAuthDomain}${window.location.pathname}${window.location.search}${window.location.hash}`
-  );
-}
+  (window.location.hostname.endsWith('.web.app') ||
+    window.location.hostname.endsWith('.firebaseapp.com'))
+    ? window.location.hostname
+    : configuredAuthDomain;
 
 const useEmulators =
   import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATORS === '1';
@@ -27,7 +25,7 @@ const useEmulators =
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || (useEmulators ? 'demo-linejudge-key' : ''),
   authDomain:
-    configuredAuthDomain || (useEmulators ? 'demo-linejudge.firebaseapp.com' : ''),
+    runtimeAuthDomain || (useEmulators ? 'demo-linejudge.firebaseapp.com' : ''),
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || (useEmulators ? 'demo-linejudge' : ''),
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',

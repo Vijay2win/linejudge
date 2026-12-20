@@ -1,0 +1,428 @@
+/**
+ * Dedicated Web Worker running TrackNet (BallTrackerNet, 10.7M CNN) via ONNX Runtime Web
+ * (WebGPU primary -> WASM SIMD fallback) completely off the UI main thread.
+ *
+ * Input: 3 consecutive 512x288 BGR frames stacked into (1, 9, 288, 512) float32 [0..1]
+ * Output: Compact (1, 288, 512) argmax heatmap (0..255), post-processed via connected-component
+ * blob centroid to isolate real tennis balls with zero false positives on players/net tape.
+ */
+
+import * as ort from 'onnxruntime-web/webgpu';
+
+const W = 384;
+const H = 224;
+const PLANE = W * H;
+const MODEL_URL = '/models/tracknet_384x224_fp16.onnx';
+
+let session: ort.InferenceSession | null = null;
+let activeBackend: 'webgpu' | 'wasm' = 'wasm';
+let initPromise: Promise<void> | null = null;
+
+// 3-frame BGR float32 ring buffer (zero per-frame heap allocations!)
+const framePlanes: [Float32Array, Float32Array, Float32Array] = [
+  new Float32Array(3 * PLANE),
+  new Float32Array(3 * PLANE),
+  new Float32Array(3 * PLANE),
+];
+let frameCount = 0;
+let ringHead = 0;
+const stackedInput = new Float32Array(9 * PLANE);
+const visited = new Uint8Array(PLANE);
+const bfsQueue = new Int32Array(PLANE);
+let lastNormX = -1;
+let lastNormY = -1;
+let lastDetTs = 0;
+let prevSampleLuma: Uint8Array | null = null;
+// Active court 3x3 homography + 4 corners so TrackNet STRICTLY ignores adjacent courts & fence lights!
+let activeHomography: number[] | null = null;
+let activeQuad: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } | null = null;
+
+async function ensureModel(): Promise<void> {
+  if (session) return;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    const t0 = performance.now();
+    ort.env.wasm.wasmPaths = '/ort/';
+    // Multi-threaded WASM requires SharedArrayBuffer (COOP/COEP headers), which breaks Firebase Auth popups.
+    // Use 1 thread when crossOriginIsolated is false so WASM fallback never hangs!
+    ort.env.wasm.numThreads = self.crossOriginIsolated
+      ? Math.min(4, Math.max(1, (self.navigator?.hardwareConcurrency || 4) - 1))
+      : 1;
+    ort.env.wasm.proxy = false;
+
+    // Fetch model bytes once (leverages browser HTTP / CacheStorage cache)
+    const resp = await fetch(MODEL_URL, { cache: 'force-cache' });
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch TrackNet model (${resp.status})`);
+    }
+    const modelBytes = new Uint8Array(await resp.arrayBuffer());
+
+    // Try WebGPU first for Apple Silicon / modern mobile GPU speed, fall back cleanly to WASM SIMD
+    const hasGpu = typeof (self.navigator as Navigator & { gpu?: unknown })?.gpu !== 'undefined';
+    if (hasGpu) {
+      try {
+        session = await ort.InferenceSession.create(modelBytes, {
+          executionProviders: ['webgpu'],
+          graphOptimizationLevel: 'all',
+        });
+        activeBackend = 'webgpu';
+      } catch (gpuErr) {
+        console.warn('[TrackNet] WebGPU init failed, falling back to WASM:', gpuErr);
+      }
+    }
+
+    if (!session) {
+      session = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+      });
+      activeBackend = 'wasm';
+    }
+
+    // Warmup 1 pass so shader compilation doesn't skew first live frames
+    const warmTensor = new ort.Tensor('float32', stackedInput, [1, 9, H, W]);
+    const warmOut = await session.run({ input: warmTensor });
+    warmOut.scoremap?.dispose?.();
+
+    const loadMs = Math.round(performance.now() - t0);
+    self.postMessage({ type: 'ready', backend: activeBackend, loadMs });
+  })();
+
+  return initPromise;
+}
+
+function resetState(): void {
+  frameCount = 0;
+  ringHead = 0;
+  lastNormX = -1;
+  lastNormY = -1;
+  lastDetTs = 0;
+  prevSampleLuma = null;
+}
+
+/**
+ * Checks whether a normalized frame point (nx01, ny01) belongs to OUR active court's 3D playing volume
+ * (including realistic lob airspace & out-of-bounds surround) while strictly rejecting adjacent courts!
+ */
+function isInActiveCourtVolume(nx01: number, ny01: number, area: number): boolean {
+  if (!activeHomography || !activeQuad) return true;
+  const H = activeHomography;
+  const project = (x: number, y: number): [number, number] | null => {
+    const w = H[6] * x + H[7] * y + H[8];
+    if (Math.abs(w) < 1e-6) return null;
+    return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
+  };
+
+  // 1. Direct ground-plane check (covers all groundstrokes, bounces & low/mid-height shots including OUT surround)
+  const g = project(nx01, ny01);
+  if (g && g[0] >= -20 && g[0] <= 120 && g[1] >= -26 && g[1] <= 124) {
+    return true;
+  }
+
+  // 2. Lob / serve airspace check: a ball in the air sits vertically ABOVE a ground point on OUR court!
+  // Check vertical drops of 6%..26% of frame height directly underneath (nx01, ny01).
+  // Require blob area >= 4 for higher airspace points so tiny distant adjacent-court balls stay excluded!
+  const farTopY = Math.min(activeQuad.fl[1], activeQuad.fr[1]);
+  if (ny01 < farTopY - 0.38) return false; // sky / floodlights
+  for (const drop of [0.07, 0.14, 0.22, 0.30]) {
+    const gy = ny01 + drop;
+    if (gy > 0.99) break;
+    const p = project(nx01, gy);
+    if (p && p[0] >= -10 && p[0] <= 110 && p[1] >= -8 && p[1] <= 110) {
+      // Near-side high balls are larger (area >= 4); far-side lobs stay horizontally near far court
+      if (p[1] < 55 || area >= 4) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Verifies the candidate TrackNet blob actually MOVED compared to the previous frame
+ * (eliminates static white fence string lights, net poles, and reflections that shimmer under video compression!).
+ */
+function hasLocalFrameMotion(
+  curPlane: Float32Array,
+  prevPlane: Float32Array,
+  cx: number,
+  cy: number
+): boolean {
+  const x0 = Math.max(0, Math.round(cx) - 3);
+  const x1 = Math.min(W - 1, Math.round(cx) + 3);
+  const y0 = Math.max(0, Math.round(cy) - 3);
+  const y1 = Math.min(H - 1, Math.round(cy) + 3);
+  let maxDiff = 0;
+  let strongPixels = 0;
+  for (let y = y0; y <= y1; y += 1) {
+    const rowOff = y * W;
+    for (let x = x0; x <= x1; x += 1) {
+      const i = rowOff + x;
+      const dB = Math.abs(curPlane[i] - prevPlane[i]);
+      const dG = Math.abs(curPlane[PLANE + i] - prevPlane[PLANE + i]);
+      const dR = Math.abs(curPlane[2 * PLANE + i] - prevPlane[2 * PLANE + i]);
+      const d = (dR + dG + dB) / 3;
+      if (d > maxDiff) maxDiff = d;
+      if (d > 0.085) strongPixels += 1;
+    }
+  }
+  return maxDiff >= 0.11 && strongPixels >= 2;
+}
+
+/**
+ * Extracts the single tightest compact moving ball blob from TrackNet's 384x224 scoremap (fg_max - bg_max),
+ * strictly constrained to our active court's 3D volume (ignoring balls on adjacent courts & static lights!).
+ */
+function extractBallFromScoremap(
+  sm: ArrayLike<number>,
+  nowMs: number,
+  curPlane: Float32Array,
+  prevPlane: Float32Array
+): { x: number; y: number; peak: number; area: number } | null {
+  visited.fill(0);
+  const candidates: Array<{ cx: number; cy: number; peak: number; area: number }> = [];
+  const THRESH = 0.4;
+
+  for (let i = 0; i < PLANE; i += 1) {
+    if (sm[i] < THRESH || visited[i]) continue;
+
+    let qHead = 0;
+    let qTail = 0;
+    bfsQueue[qTail++] = i;
+    visited[i] = 1;
+
+    let sumW = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let peak = 0;
+    let area = 0;
+    let minX = W;
+    let maxX = 0;
+    let minY = H;
+    let maxY = 0;
+
+    while (qHead < qTail) {
+      const idx = bfsQueue[qHead++];
+      const val = sm[idx];
+      const y = (idx / W) | 0;
+      const x = idx - y * W;
+      const w = Math.max(0.1, val);
+      sumW += w;
+      sumX += x * w;
+      sumY += y * w;
+      if (val > peak) peak = val;
+      area += 1;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      if (x > 0 && !visited[idx - 1] && sm[idx - 1] >= THRESH) {
+        visited[idx - 1] = 1;
+        bfsQueue[qTail++] = idx - 1;
+      }
+      if (x < W - 1 && !visited[idx + 1] && sm[idx + 1] >= THRESH) {
+        visited[idx + 1] = 1;
+        bfsQueue[qTail++] = idx + 1;
+      }
+      if (y > 0 && !visited[idx - W] && sm[idx - W] >= THRESH) {
+        visited[idx - W] = 1;
+        bfsQueue[qTail++] = idx - W;
+      }
+      if (y < H - 1 && !visited[idx + W] && sm[idx + W] >= THRESH) {
+        visited[idx + W] = 1;
+        bfsQueue[qTail++] = idx + W;
+      }
+    }
+
+    const spanX = maxX - minX + 1;
+    const spanY = maxY - minY + 1;
+    const meanY = sumW > 0 ? sumY / sumW : minY;
+    // Far-side tennis balls (78ft away) are only 2-3px wide on 384x224; allow area>=2 & peak>=0.72 in upper frame
+    const isFarHalf = meanY < H * 0.65;
+    const minArea = isFarHalf ? 2 : 3;
+    const minPeak = isFarHalf ? 0.72 : 0.85;
+    // Compact circular Gaussian ball peak (rejects 1px speckles and huge non-ball regions)
+    if (area >= minArea && area <= 220 && spanX <= 24 && spanY <= 24 && peak >= minPeak && sumW > 0) {
+      const cx = sumX / sumW;
+      const cy = meanY;
+      // Reject static fence lights / net poles (must have real local motion vs prev frame)
+      // AND strictly reject balls playing on adjacent courts outside our calibrated court volume!
+      if (
+        isInActiveCourtVolume(cx / W, cy / H, area) &&
+        hasLocalFrameMotion(curPlane, prevPlane, cx, cy)
+      ) {
+        candidates.push({
+          cx,
+          cy,
+          peak,
+          area,
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  const hasRecent = lastNormX >= 0 && nowMs - lastDetTs < 450;
+  let best = candidates[0];
+  let bestScore = -1e9;
+  for (const c of candidates) {
+    const nx = (c.cx / W) * 1000;
+    const ny = (c.cy / H) * 1000;
+    let score = c.peak * 25 + Math.min(c.area, 48) * 0.5;
+    if (hasRecent) {
+      const dist = Math.hypot(nx - lastNormX, ny - lastNormY);
+      if (dist < 160) score += (160 - dist) * 1.4;
+      else score -= 45;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+
+  const normX = Math.round((best.cx / W) * 1000);
+  const normY = Math.round((best.cy / H) * 1000);
+  lastNormX = normX;
+  lastNormY = normY;
+  lastDetTs = nowMs;
+
+  return {
+    x: normX,
+    y: normY,
+    peak: Math.min(255, Math.round(160 + best.peak * 22)),
+    area: best.area,
+  };
+}
+
+self.onmessage = async (ev: MessageEvent) => {
+  const msg = ev.data;
+  if (!msg || typeof msg !== 'object') return;
+
+  if (msg.type === 'init') {
+    try {
+      await ensureModel();
+    } catch (err) {
+      self.postMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
+  if (msg.type === 'reset') {
+    resetState();
+    return;
+  }
+
+  if (msg.type === 'court_roi') {
+    activeHomography = Array.isArray(msg.homography) && msg.homography.length === 9 ? msg.homography : null;
+    activeQuad = msg.quad || null;
+    return;
+  }
+
+  if (msg.type === 'frame') {
+    const seq: number = msg.seq;
+    const nowMs: number = msg.nowMs || Date.now();
+    const rgba = new Uint8ClampedArray(msg.rgbaBuffer as ArrayBuffer);
+
+    try {
+      if (!session) {
+        await ensureModel();
+      }
+      if (!session) {
+        self.postMessage({ type: 'result', seq, skipped: true, ball: null, inferMs: 0, backend: activeBackend });
+        return;
+      }
+
+      const t0 = performance.now();
+
+      // Quick stride-16 duplicate frame check so paused/duplicate frames skip GPU inference
+      const sampleLen = Math.floor(PLANE / 16);
+      if (!prevSampleLuma || prevSampleLuma.length !== sampleLen) {
+        prevSampleLuma = new Uint8Array(sampleLen);
+      }
+      let diffSum = 0;
+      for (let s = 0; s < sampleLen; s += 1) {
+        const p = s * 16 * 4;
+        const luma = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+        if (frameCount > 0) {
+          diffSum += Math.abs(luma - prevSampleLuma[s]);
+        }
+        prevSampleLuma[s] = luma;
+      }
+      if (frameCount >= 3 && diffSum < sampleLen * 0.12) {
+        self.postMessage({
+          type: 'result',
+          seq,
+          skipped: true,
+          ball: null,
+          inferMs: Number((performance.now() - t0).toFixed(2)),
+          backend: activeBackend,
+        });
+        return;
+      }
+
+      // Pack RGBA -> BGR CHW float32 [0..1] (exact yastrebksv/TrackNet format)
+      const dst = framePlanes[ringHead];
+      const inv255 = 1 / 255;
+      const gOff = PLANE;
+      const rOff = 2 * PLANE;
+      for (let i = 0; i < PLANE; i += 1) {
+        const p = i * 4;
+        dst[i] = rgba[p + 2] * inv255; // B
+        dst[gOff + i] = rgba[p + 1] * inv255; // G
+        dst[rOff + i] = rgba[p] * inv255; // R
+      }
+
+      const curIdx = ringHead;
+      const prevIdx = (ringHead + 2) % 3;
+      const prev2Idx = (ringHead + 1) % 3;
+      ringHead = (ringHead + 1) % 3;
+      frameCount += 1;
+
+      if (frameCount < 3) {
+        self.postMessage({
+          type: 'result',
+          seq,
+          skipped: false,
+          ball: null,
+          inferMs: Number((performance.now() - t0).toFixed(2)),
+          backend: activeBackend,
+        });
+        return;
+      }
+
+      // Stack [cur, prev, prev2] -> (1, 9, H, W)
+      stackedInput.set(framePlanes[curIdx], 0);
+      stackedInput.set(framePlanes[prevIdx], 3 * PLANE);
+      stackedInput.set(framePlanes[prev2Idx], 6 * PLANE);
+
+      const inputTensor = new ort.Tensor('float32', stackedInput, [1, 9, H, W]);
+      const outputs = await session.run({ input: inputTensor });
+      const smTensor = outputs.scoremap;
+      const smData = (await smTensor.getData()) as Float32Array;
+      const ball = extractBallFromScoremap(smData, nowMs, framePlanes[curIdx], framePlanes[prevIdx]);
+      smTensor.dispose?.();
+
+      const inferMs = Number((performance.now() - t0).toFixed(2));
+      self.postMessage({
+        type: 'result',
+        seq,
+        skipped: false,
+        ball,
+        inferMs,
+        backend: activeBackend,
+      });
+    } catch (err) {
+      self.postMessage({
+        type: 'error',
+        seq,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+};

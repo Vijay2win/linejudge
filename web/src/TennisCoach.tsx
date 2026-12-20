@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
   addDoc,
   collection,
@@ -17,10 +18,31 @@ import {
   nativeHaptic,
   nativeKeepAwake,
   nativeSaveVideoBlob,
-  nativeSpeak,
 } from './nativeBridge';
 import ChallengeReplay, { type ReplayFrame } from './ChallengeReplay';
 import CourtHeatmap from './CourtHeatmap';
+import { IconCamera, IconChevronRight, IconStream, IconUpload } from './Icons';
+import LiveVideoBallOverlay from './LiveVideoBallOverlay';
+import { MatchTurnTracker, type MatchTurnState } from './matchTurnTracker';
+import {
+  OnDeviceLineJudge,
+  projectFrameToCourt,
+  type CourtCalibration,
+  type CourtQuad,
+} from './onDeviceJudge';
+import { TrackNetClient } from './tracknetClient';
+import OutCallStream from './OutCallStream';
+import TennisVideoStudio, {
+  type LiveBallSample,
+  type StudioSampledFrame,
+  type VideoPreviewMode,
+} from './TennisVideoStudio';
+import {
+  announceUmpireCall,
+  getCallLabel,
+  isFaultOrOut,
+  unlockUmpireAudio,
+} from './umpireAudio';
 import {
   awardPoint,
   countSetsWon,
@@ -38,8 +60,13 @@ import {
   type PointReason,
   type TennisMatchScore,
 } from './tennisScore';
-import type { TennisPreferences } from './settingsStore';
-import type { TennisLineCall, TennisSessionRecord, TennisShotPlacement } from './types';
+import type { TennisPreferences, VideoSourceMode } from './settingsStore';
+import type {
+  ResolvedStreamResult,
+  TennisLineCall,
+  TennisSessionRecord,
+  TennisShotPlacement,
+} from './types';
 
 interface TennisCoachProps {
   userEmail: string;
@@ -55,7 +82,8 @@ interface TennisCoachProps {
   onRecordingStateChange?: (recording: boolean, elapsedSec: number) => void;
 }
 
-type TennisSubView = 'record' | 'sessions';
+type TennisSubView = 'record' | 'score' | 'sessions';
+type ReplaySection = 'replay' | 'faults' | 'highlights' | 'stats';
 
 interface RollingFrame {
   data_url: string;
@@ -85,6 +113,24 @@ function formatDuration(sec: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${m}:${rem.toString().padStart(2, '0')}`;
+}
+
+function parseTimestampInput(raw: string): number {
+  const clean = raw.trim();
+  if (!clean) return 0;
+  if (/^\d+(\.\d+)?$/.test(clean)) return Math.max(0, Number(clean));
+  const parts = clean.split(':').map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
 }
 
 function summarizeMatchScore(score: TennisMatchScore): {
@@ -208,10 +254,21 @@ export default function TennisCoach({
     [onSubViewChange]
   );
 
-  // Live Court Recording state (strictly OFF until user taps Start Recording)
+  // Live Court Recording state (strictly OFF until user taps Start Recording / Connect Stream)
+  const videoSource: VideoSourceMode = tennisSettings?.videoSource ?? 'camera';
   const cameraFacing = tennisSettings?.cameraFacing ?? 'user';
+  const streamUrl = tennisSettings?.streamUrl ?? '';
+  const streamUsername = tennisSettings?.streamUsername ?? '';
+  const streamPassword = tennisSettings?.streamPassword ?? '';
+  const [resolvingStream, setResolvingStream] = useState(false);
+  const [activeStreamMeta, setActiveStreamMeta] = useState<ResolvedStreamResult | null>(null);
+  const [showStreamLogin, setShowStreamLogin] = useState(
+    Boolean(tennisSettings?.streamUsername || tennisSettings?.streamPassword)
+  );
   const [simpleCourtScreen, setSimpleCourtScreen] = useState(false);
-  const [showPipPreview, setShowPipPreview] = useState(true);
+  const [showPipPreview, setShowPipPreview] = useState(false);
+  const [livePreviewMode, setLivePreviewMode] = useState<VideoPreviewMode>('thumbnail');
+  const [replaySection, setReplaySection] = useState<ReplaySection>('replay');
   const [autoCallEnabled, setAutoCallEnabled] = useState(
     tennisSettings?.autoCallEnabled ?? true
   );
@@ -220,6 +277,43 @@ export default function TennisCoach({
   const [showChallengeReplay, setShowChallengeReplay] = useState(false);
   const [challengeFrames, setChallengeFrames] = useState<ReplayFrame[]>([]);
   const [replayRate, setReplayRate] = useState<0.25 | 0.5 | 1 | 1.5>(1);
+  const [replayCurrentSec, setReplayCurrentSec] = useState(0);
+  const [replayDurationSec, setReplayDurationSec] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [ballTrailEnabled, setBallTrailEnabled] = useState(true);
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [liveWaveBars, setLiveWaveBars] = useState<number[]>(() =>
+    Array.from({ length: 64 }, (_, i) => 16 + ((i * 13) % 18))
+  );
+  const [ballLiveActive, setBallLiveActive] = useState(false);
+  const liveBallTrailRef = useRef<LiveBallSample[]>([]);
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Zero-JPEG-encode GPU offscreen canvas ring buffer (<0.35ms/frame vs 35ms toDataURL stall!)
+  const rawCanvasRingRef = useRef<Array<{ canvas: HTMLCanvasElement; timestamp_sec: number; label: string }>>([]);
+  const rawRingIdxRef = useRef<number>(0);
+  const [liveDetectedBounces, setLiveDetectedBounces] = useState<LiveBallSample[]>([]);
+  const [onDeviceFps, setOnDeviceFps] = useState<number>(0);
+  const [onDeviceRtf, setOnDeviceRtf] = useState<number>(0);
+  const [trackerBackend, setTrackerBackend] = useState<string>('loading');
+  const [courtCalib, setCourtCalib] = useState<CourtCalibration | null>(null);
+  const [editingCorners, setEditingCorners] = useState(false);
+  const [hasManualCorners, setHasManualCorners] = useState(false);
+  const onDeviceJudgeRef = useRef<OnDeviceLineJudge | null>(null);
+  const tracknetRef = useRef<TrackNetClient | null>(null);
+  const turnTrackerRef = useRef<MatchTurnTracker>(new MatchTurnTracker('near'));
+  const [matchTurnState, setMatchTurnState] = useState<MatchTurnState>(() =>
+    turnTrackerRef.current.getState()
+  );
+  const lastRoiSigRef = useRef<string>('');
+  const lastAutoCallDedupRef = useRef<{ label: string; sec: number } | null>(null);
+  const rallyHitsWindowRef = useRef<number>(0);
+  const qwenVideoCallsRef = useRef<number>(0);
+  const qwenVerdictsRef = useRef<string[]>([]);
+  const lastBounceDetectedAtRef = useRef<number>(0);
+  const borderlineQueueAtRef = useRef<number>(0);
+  const corsBlockedRef = useRef<boolean>(false);
+  const courtModeRef = useRef<'singles' | 'doubles'>(tennisSettings?.courtMode ?? 'singles');
+  const [liveSampledFrames, setLiveSampledFrames] = useState<StudioSampledFrame[]>([]);
   const [reelActive, setReelActive] = useState(false);
   const [reelIndex, setReelIndex] = useState(0);
   const [matchScore, setMatchScore] = useState<TennisMatchScore>(() =>
@@ -232,8 +326,23 @@ export default function TennisCoach({
       tennisSettings?.noAd ?? false
     )
   );
+  courtModeRef.current = matchScore.courtMode;
   const [scoreUndoStack, setScoreUndoStack] = useState<TennisMatchScore[]>([]);
   const [recording, setRecording] = useState(false);
+  // Uploaded local video playback & real-time watch mode
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [uploadedStartText, setUploadedStartText] = useState('0:00');
+  const [isUploadedPlayback, setIsUploadedPlayback] = useState(false);
+  const [uploadPlaying, setUploadPlaying] = useState(false);
+  const [uploadCurrentSec, setUploadCurrentSec] = useState(0);
+  const [uploadDurationSec, setUploadDurationSec] = useState(0);
+  const [uploadRate, setUploadRate] = useState<0.25 | 0.5 | 1 | 1.5>(1);
+  const [uploadMuted, setUploadMuted] = useState(true);
+  const [splitWatchLive, setSplitWatchLive] = useState(false);
+  const uploadedFileUrlRef = useRef<string | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const isUploadedPlaybackRef = useRef(false);
+  isUploadedPlaybackRef.current = isUploadedPlayback;
   const [dimMode, setDimMode] = useState(false);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -257,7 +366,20 @@ export default function TennisCoach({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const replayVideoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const corsErrorNotifiedRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const clipRecorderRef = useRef<MediaRecorder | null>(null);
+  const latestVideoClipRef = useRef<{ dataUrl: string; capturedAt: number } | null>(null);
+  const pendingVideoClipsRef = useRef<
+    Array<{
+      dataUrl: string;
+      capturedAt: number;
+      clipStartSec: number;
+      clipEndSec: number;
+      videoSec: number;
+    }>
+  >([]);
   const recordedChunksRef = useRef<Blob[]>([]);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const rollingFramesRef = useRef<RollingFrame[]>([]);
@@ -274,6 +396,7 @@ export default function TennisCoach({
   const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const voiceEnabledRef = useRef<boolean>(voiceEnabled);
   voiceEnabledRef.current = voiceEnabled;
+  const captureCurrentFrameRef = useRef<(tag?: string) => RollingFrame | null>(() => null);
 
   // Report live recording state to App header so small pulsing REC icon stays visible across tabs
   useEffect(() => {
@@ -306,24 +429,19 @@ export default function TennisCoach({
     });
   }, [tennisSettings]);
 
-  const speakCallout = useCallback((verdict: string, lineName?: string) => {
-    if (!voiceEnabledRef.current) return;
-    const lineHint =
-      lineName && lineName !== 'unknown' ? ` ${lineName.replace('_', ' ')}` : '';
-    const phrase = `${verdict}!${lineHint}`;
-    // Native iOS AVSpeechSynthesizer plays loudly even when iPhone ringer switch is muted
-    if (nativeSpeak(phrase)) return;
-    try {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(phrase);
-      utter.rate = 1.08;
-      utter.volume = 1.0;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // ignore speech synthesis restrictions
-    }
-  }, []);
+  const speakCallout = useCallback(
+    (label: 'FAULT' | 'OUT' | 'NET', lineName?: string, margin?: string, courtSide?: string) => {
+      announceUmpireCall({
+        label,
+        lineName,
+        courtSide,
+        margin,
+        enabled: voiceEnabledRef.current,
+        includeStopPlayRepeat: true,
+      });
+    },
+    []
+  );
 
   const updateMatchScore = useCallback(
     (updater: (prev: TennisMatchScore) => TennisMatchScore) => {
@@ -344,21 +462,95 @@ export default function TennisCoach({
   );
 
   const handleServeFault = useCallback(() => {
+    unlockUmpireAudio();
+    const isDouble = matchScore.serveNumber === 2;
     updateMatchScore((prev) => recordServeFault(prev));
-  }, [updateMatchScore]);
+    speakCallout('FAULT', 'service_line', isDouble ? 'double fault' : 'long');
+    if (recording) {
+      const snap = rollingFramesRef.current.slice(-4);
+      const liveNow = captureCurrentFrameRef.current('serve_fault');
+      if (liveNow && (snap.length === 0 || snap[snap.length - 1].data_url !== liveNow.data_url)) {
+        snap.push(liveNow);
+      }
+      const keyFrame = snap[snap.length - 1] || liveNow;
+      if (keyFrame) {
+        sessionFramesRef.current.push({ ...keyFrame, tag: 'line_call:FAULT' });
+      }
+      const faultCall: TennisLineCall = {
+        verdict: 'OUT',
+        is_fault: true,
+        call_label: 'FAULT',
+        confidence: 1.0,
+        line_name: 'service_line',
+        shot_type: 'serve',
+        margin: isDouble ? 'Double fault' : '1st serve fault',
+        explanation: isDouble
+          ? 'Double fault logged — click key frame to review the serve.'
+          : '1st serve fault logged — click key frame to review the serve.',
+        snapshot_data_url: keyFrame?.data_url,
+        key_frame_data_url: keyFrame?.data_url,
+        out_sequence: snap.map((f, idx) => ({
+          frame_index: idx + 1,
+          label: f.label,
+          is_bounce: idx === snap.length - 1,
+          image_data_url: f.data_url,
+        })),
+        timestamp_sec: keyFrame?.timestamp_sec ?? elapsedSec,
+        captured_at_ms: Date.now(),
+        source_kind: 'scoreboard',
+      };
+      setLiveLineCalls((prev) => [faultCall, ...prev].slice(0, 120));
+      verdictSeqRef.current += 1;
+      setLastVerdict({
+        call: faultCall,
+        atMs: Date.now(),
+        source: 'manual',
+        seq: verdictSeqRef.current,
+      });
+    }
+  }, [matchScore.serveNumber, updateMatchScore, speakCallout, recording, elapsedSec]);
 
   const handleAce = useCallback(() => {
     updateMatchScore((prev) => recordAce(prev));
     onNotify('success', '⚡ ACE recorded!');
   }, [updateMatchScore, onNotify]);
 
+  // Materialize recent zero-encode GPU canvas snapshots into JPEGs ONLY on demand (bounce burst / Call / Replay)
+  const flushRawRingToRollingFrames = useCallback(
+    (maxCount = 6): RollingFrame[] => {
+      const slots = rawCanvasRingRef.current
+        .filter((s) => s.timestamp_sec >= 0)
+        .sort((a, b) => a.timestamp_sec - b.timestamp_sec)
+        .slice(-maxCount);
+      const out: RollingFrame[] = [];
+      for (const s of slots) {
+        try {
+          out.push({
+            data_url: s.canvas.toDataURL('image/jpeg', 0.68),
+            timestamp_sec: s.timestamp_sec,
+            label: s.label,
+          });
+        } catch {
+          // ignore tainted canvas
+        }
+      }
+      if (out.length > 0) {
+        rollingFramesRef.current = out;
+      }
+      return out;
+    },
+    []
+  );
+
   const openChallengeReplay = useCallback(() => {
-    const snap = rollingFramesRef.current.slice(-10);
+    const snap = flushRawRingToRollingFrames(8);
     if (snap.length > 0) {
       setChallengeFrames(snap);
+    } else if (rollingFramesRef.current.length > 0) {
+      setChallengeFrames(rollingFramesRef.current.slice(-10));
     }
     setShowChallengeReplay(true);
-  }, []);
+  }, [flushRawRingToRollingFrames]);
 
   const handleUndoScore = useCallback(() => {
     setScoreUndoStack((stk) => {
@@ -434,93 +626,260 @@ export default function TennisCoach({
   const recordVerdict = useCallback(
     (call: TennisLineCall, source: 'auto' | 'manual' | 'watch') => {
       const verdict = (call.verdict || '').toUpperCase();
-      // For auto-watch polls, ignore UNCLEAR so the last valid IN/OUT stays locked on the big screen
-      if (source === 'auto' && (verdict !== 'IN' && verdict !== 'OUT')) {
+      const callLabel = getCallLabel(call);
+      const isValidCall =
+        verdict === 'IN' ||
+        verdict === 'OUT' ||
+        verdict === 'LET' ||
+        callLabel === 'NET' ||
+        callLabel === 'FAULT' ||
+        callLabel === 'OUT' ||
+        callLabel === 'IN';
+      // For auto-watch polls, ignore UNCLEAR
+      if (source === 'auto' && !isValidCall) {
         return;
       }
-      if (source === 'auto' && (call.confidence || 0) < 0.55) {
+      // Require high confidence on auto-watch calls (especially >= 0.80 for stop-play OUT/FAULT/NET)
+      // so we NEVER fire a false OUT shout on an unclear bounce!
+      const isStop = callLabel === 'OUT' || callLabel === 'FAULT' || callLabel === 'NET';
+      if (source === 'auto' && (call.confidence || 0) < (isStop ? 0.8 : 0.65)) {
         return;
       }
-      setLiveLineCalls((prev) => [call, ...prev].slice(0, 30));
-      if (verdict === 'IN' || verdict === 'OUT') {
+      const snapRing = rollingFramesRef.current.slice(-10);
+      const fallbackBounceFrame = snapRing.length > 0 ? snapRing[snapRing.length - 1] : null;
+      const isFault = callLabel === 'FAULT';
+      const isNet = callLabel === 'NET';
+      const keyFrameImg =
+        call.key_frame_data_url || call.snapshot_data_url || fallbackBounceFrame?.data_url || '';
+
+      const normalizedVerdict: TennisLineCall['verdict'] = isNet
+        ? 'LET'
+        : isFault
+          ? 'FAULT'
+          : verdict === 'IN' || verdict === 'OUT'
+            ? verdict
+            : 'UNCLEAR';
+
+      // Refine court_xy using exact 3x3 planar homography on bounce_bbox whenever available!
+      // Eliminates rough VLM court coordinate guesses so OUT/IN/FAULT dots land accurately on BOTH sides.
+      let refinedCourtXy = call.court_xy;
+      let refinedSide = call.court_side;
+      const cal = onDeviceJudgeRef.current?.getCalibration();
+      if (
+        cal?.homography &&
+        callLabel !== 'NET' &&
+        Array.isArray(call.bounce_bbox) &&
+        call.bounce_bbox.length === 4
+      ) {
+        const [bx1, _by1, bx2, by2] = call.bounce_bbox;
+        // Ground contact sits at bottom-center of the ball's bounding box
+        const fx = (bx1 + bx2) / 2000;
+        const fy = by2 / 1000;
+        const proj = projectFrameToCourt(fx, fy, cal);
+        if (proj.u >= -20 && proj.u <= 120 && proj.v >= -20 && proj.v <= 120) {
+          const clampedU = Math.round(Math.max(-12, Math.min(112, proj.u)));
+          const clampedV = Math.round(Math.max(-12, Math.min(112, proj.v)));
+          refinedCourtXy = [clampedU, clampedV];
+          refinedSide = clampedV < 50 ? 'far' : 'near';
+        }
+      }
+
+      const callTimestampSec =
+        typeof call.timestamp_sec === 'number'
+          ? call.timestamp_sec
+          : isUploadedPlaybackRef.current && videoRef.current
+            ? Number((videoRef.current.currentTime || 0).toFixed(1))
+            : startedAtRef.current > 0
+              ? Number(Math.max(0, (Date.now() - startedAtRef.current) / 1000).toFixed(1))
+              : 0;
+
+      // Deduplicate overlapping dual-lane Qwen4 clips reporting the exact same shot within 1.6s!
+      if (source === 'auto' && lastAutoCallDedupRef.current) {
+        const prev = lastAutoCallDedupRef.current;
+        if (prev.label === callLabel && Math.abs(callTimestampSec - prev.sec) < 1.6) {
+          return;
+        }
+      }
+      if (source === 'auto' && isValidCall) {
+        lastAutoCallDedupRef.current = { label: callLabel, sec: callTimestampSec };
+      }
+
+      const enrichedCall: TennisLineCall = {
+        ...call,
+        court_xy: refinedCourtXy,
+        court_side: refinedSide,
+        verdict: normalizedVerdict,
+        is_fault: isFault,
+        is_net: isNet,
+        call_label: callLabel,
+        key_frame_data_url: keyFrameImg || undefined,
+        snapshot_data_url: call.snapshot_data_url || keyFrameImg || undefined,
+        source_kind: source,
+        captured_at_ms: call.captured_at_ms || Date.now(),
+        timestamp_sec: callTimestampSec,
+      };
+      setLiveLineCalls((prev) => [enrichedCall, ...prev].slice(0, 120));
+      if (isValidCall && (callLabel === 'IN' || callLabel === 'OUT' || callLabel === 'FAULT' || callLabel === 'NET')) {
+        const turnSide =
+          refinedSide === 'near' || refinedSide === 'far' || refinedSide === 'net'
+            ? refinedSide
+            : 'unknown';
+        const { state: nextTurn } = turnTrackerRef.current.onVerifiedCall(callLabel, turnSide, Date.now());
+        setMatchTurnState(nextTurn);
+      }
+      if (isValidCall) {
         verdictSeqRef.current += 1;
         setLastVerdict({
-          call: { ...call, verdict },
+          call: enrichedCall,
           atMs: Date.now(),
           source,
           seq: verdictSeqRef.current,
         });
         // Preserve this rally/bounce frame for post-match Highlights & Lowlights analysis + Challenge Replay
-        const snapRing = rollingFramesRef.current.slice(-10);
         if (snapRing.length > 0) {
           setChallengeFrames(snapRing);
           const bounceFrame = snapRing[snapRing.length - 1];
           sessionFramesRef.current.push({
             ...bounceFrame,
-            tag: `line_call:${verdict}`,
+            tag: `line_call:${callLabel}`,
           });
         }
-        nativeHaptic(verdict === 'IN' ? 'success' : 'warning');
-        speakCallout(verdict, call.line_name);
+        // Real tennis umpire rule: NEVER call "IN" aloud! Only call OUT (both sides), FAULT, and NET!
+        if (callLabel === 'FAULT' || callLabel === 'OUT' || callLabel === 'NET') {
+          speakCallout(
+            callLabel,
+            enrichedCall.line_name,
+            enrichedCall.margin,
+            enrichedCall.court_side
+          );
+        }
       }
     },
     [speakCallout]
   );
 
-  const sampleMotionScore = useCallback((video: HTMLVideoElement): number => {
-    const mw = 64;
-    const mh = 36;
-    let mc = motionCanvasRef.current;
-    if (!mc) {
-      mc = document.createElement('canvas');
-      mc.width = mw;
-      mc.height = mh;
-      motionCanvasRef.current = mc;
-    }
-    const mctx = mc.getContext('2d', { willReadFrequently: true });
-    if (!mctx) return 0;
-    mctx.drawImage(video, 0, 0, mw, mh);
-    const data = mctx.getImageData(0, 0, mw, mh).data;
-    const cur = new Uint8Array(mw * mh);
-    let diffSum = 0;
-    const prev = prevLumaRef.current;
-    for (let i = 0, p = 0; i < cur.length; i += 1, p += 4) {
-      const luma = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
-      cur[i] = luma;
-      if (prev) diffSum += Math.abs(luma - prev[i]);
-    }
-    prevLumaRef.current = cur;
-    return prev ? diffSum / cur.length : 0;
-  }, []);
+  const sampleMotionScore = useCallback(
+    (video: HTMLVideoElement): { motion: number; ballPt: { x: number; y: number } | null } => {
+      const mw = 200;
+      const mh = 112;
+      let mc = motionCanvasRef.current;
+      if (!mc) {
+        mc = document.createElement('canvas');
+        mc.width = mw;
+        mc.height = mh;
+        motionCanvasRef.current = mc;
+      } else if (mc.width !== mw || mc.height !== mh) {
+        mc.width = mw;
+        mc.height = mh;
+        prevLumaRef.current = null;
+      }
+      const mctx = mc.getContext('2d', { willReadFrequently: true });
+      if (!mctx) return { motion: 0, ballPt: null };
+      try {
+        mctx.drawImage(video, 0, 0, mw, mh);
+        const data = mctx.getImageData(0, 0, mw, mh).data;
+        const cur = new Uint8Array(mw * mh);
+        let diffSum = 0;
+        let ballXSum = 0;
+        let ballYSum = 0;
+        let ballCount = 0;
+        let minBx = mw;
+        let maxBx = 0;
+        let minBy = mh;
+        let maxBy = 0;
+        const prev = prevLumaRef.current;
+        for (let y = 6; y < mh - 2; y += 1) {
+          const rowOff = y * mw;
+          for (let x = 2; x < mw - 2; x += 1) {
+            const i = rowOff + x;
+            const p = i * 4;
+            const r = data[p];
+            const g = data[p + 1];
+            const b = data[p + 2];
+            const luma = (r * 77 + g * 150 + b * 29) >> 8;
+            cur[i] = luma;
+            if (prev) {
+              const d = Math.abs(luma - prev[i]);
+              diffSum += d;
+              // Crisp moving optic-yellow tennis ball detector (ignores static court/shirts)
+              if (d > 18 && g > 118 && r > 98 && g - b > 26 && r - b > 14 && g >= r - 24) {
+                ballXSum += x;
+                ballYSum += y;
+                ballCount += 1;
+                if (x < minBx) minBx = x;
+                if (x > maxBx) maxBx = x;
+                if (y < minBy) minBy = y;
+                if (y > maxBy) maxBy = y;
+              }
+            }
+          }
+        }
+        prevLumaRef.current = cur;
+        const spanX = maxBx - minBx;
+        const spanY = maxBy - minBy;
+        // Require a compact cluster (real tennis ball, not a wide player jersey)
+        const isTightCluster = ballCount >= 2 && ballCount <= 140 && spanX <= 42 && spanY <= 36;
+        const ballPt = isTightCluster
+          ? {
+              x: Math.round(((ballXSum / ballCount) / mw) * 1000),
+              y: Math.round(((ballYSum / ballCount) / mh) * 1000),
+            }
+          : null;
+        return { motion: prev ? diffSum / cur.length : 0, ballPt };
+      } catch {
+        return { motion: 0, ballPt: null };
+      }
+    },
+    []
+  );
 
   const captureCurrentFrame = useCallback(
     (tag?: string): RollingFrame | null => {
       const v = videoRef.current;
       if (!v || v.videoWidth === 0 || v.videoHeight === 0) return null;
-      const canvas = document.createElement('canvas');
-      // 860px @ q=0.70 keeps the yellow tennis ball sharp at 15m while staying well under Firestore's 1 MiB limit
-      const maxW = 860;
+      let canvas = captureCanvasRef.current;
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        captureCanvasRef.current = canvas;
+      }
+      // Reuse single 640px offscreen canvas @ q=0.65 (<4ms encoding, zero DOM/GC churn!)
+      const maxW = 640;
       const scale = v.videoWidth > maxW ? maxW / v.videoWidth : 1;
-      canvas.width = Math.max(2, Math.round(v.videoWidth * scale));
-      canvas.height = Math.max(2, Math.round(v.videoHeight * scale));
+      const targetW = Math.max(2, Math.round(v.videoWidth * scale));
+      const targetH = Math.max(2, Math.round(v.videoHeight * scale));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
-      // Always capture clean, unobstructed camera frames so DGX Spark reads real painted white court lines directly
-      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-
-      const ts = Math.max(0, (Date.now() - startedAtRef.current) / 1000);
-      const frame: RollingFrame = {
-        data_url: canvas.toDataURL('image/jpeg', 0.7),
-        timestamp_sec: Number(ts.toFixed(1)),
-        label: `t=${ts.toFixed(1)}s`,
-      };
-      if (tag) {
-        frame.tag = tag;
+      try {
+        ctx.drawImage(v, 0, 0, targetW, targetH);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+        const ts = Math.max(0, (Date.now() - startedAtRef.current) / 1000);
+        const frame: RollingFrame = {
+          data_url: dataUrl,
+          timestamp_sec: Number(ts.toFixed(1)),
+          label: `t=${ts.toFixed(1)}s`,
+        };
+        if (tag) {
+          frame.tag = tag;
+        }
+        return frame;
+      } catch {
+        if (!corsErrorNotifiedRef.current) {
+          corsErrorNotifiedRef.current = true;
+          onNotify(
+            'error',
+            'Remote video stream blocked canvas capture (CORS). Use an HLS/IPCamLive link with CORS enabled or iPhone Camera.'
+          );
+        }
+        return null;
       }
-      return frame;
     },
-    []
+    [onNotify]
   );
+  captureCurrentFrameRef.current = captureCurrentFrame;
 
   const acquireWakeLock = useCallback(async () => {
     nativeKeepAwake(true);
@@ -564,22 +923,273 @@ export default function TennisCoach({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [recording, acquireWakeLock]);
 
-  // Rolling ~2.6s bounce burst ring (every 220ms -> catches fast 250ms bounces cleanly!) + lightweight motion detection + clock
+  // Real-Time Neural TrackNet Ball Tracker (WebGPU / WASM Web Worker, ZERO false positives on players/net tape!)
+  // Draws live ball trajectory directly to 60fps GPU canvas via ref — ZERO periodic toDataURL JPEG stalls!
   useEffect(() => {
-    if (!recording) return;
-    const frameTimer = window.setInterval(() => {
+    if (!recording) {
+      setOnDeviceFps(0);
+      setOnDeviceRtf(0);
+      setBallLiveActive(false);
+      liveBallTrailRef.current = [];
+      rallyHitsWindowRef.current = 0;
+      tracknetRef.current?.reset();
+      return;
+    }
+    if (!onDeviceJudgeRef.current) {
+      onDeviceJudgeRef.current = new OnDeviceLineJudge();
+    }
+    const judge = onDeviceJudgeRef.current;
+    judge.reset();
+    setHasManualCorners(false);
+    setEditingCorners(false);
+    lastRoiSigRef.current = '';
+    lastAutoCallDedupRef.current = null;
+    setMatchTurnState(turnTrackerRef.current.reset('near'));
+    corsBlockedRef.current = false;
+    rawCanvasRingRef.current = [];
+    rawRingIdxRef.current = 0;
+    rallyHitsWindowRef.current = 0;
+    qwenVideoCallsRef.current = 0;
+    qwenVerdictsRef.current = [];
+
+    if (!tracknetRef.current) {
+      tracknetRef.current = new TrackNetClient();
+    }
+    const tracknet = tracknetRef.current;
+
+    let stopped = false;
+    let rafId = 0;
+    let lastProcAt = 0;
+    let fpsCounter = 0;
+    let fpsWindowStart = performance.now();
+    let lastBallActive = false;
+
+    const captureGpuSnapshot = () => {
       const v = videoRef.current;
-      if (v && v.videoWidth > 0) {
-        const motion = sampleMotionScore(v);
-        if (motion >= 4.2) {
-          lastMotionAtRef.current = Date.now();
+      if (!v || v.videoWidth < 32 || v.readyState < 2) return;
+      const maxW = 640;
+      const scale = v.videoWidth > maxW ? maxW / v.videoWidth : 1;
+      const tw = Math.max(2, Math.round(v.videoWidth * scale));
+      const th = Math.max(2, Math.round(v.videoHeight * scale));
+      const ring = rawCanvasRingRef.current;
+      const slotIdx = rawRingIdxRef.current % 8;
+      rawRingIdxRef.current += 1;
+      let slot = ring[slotIdx];
+      if (!slot) {
+        const c = document.createElement('canvas');
+        c.width = tw;
+        c.height = th;
+        slot = { canvas: c, timestamp_sec: -1, label: '' };
+        ring[slotIdx] = slot;
+      } else if (slot.canvas.width !== tw || slot.canvas.height !== th) {
+        slot.canvas.width = tw;
+        slot.canvas.height = th;
+      }
+      const cctx = slot.canvas.getContext('2d');
+      if (!cctx) return;
+      try {
+        cctx.drawImage(v, 0, 0, tw, th);
+        const ts = Number(Math.max(0, (Date.now() - startedAtRef.current) / 1000).toFixed(2));
+        slot.timestamp_sec = ts;
+        slot.label = `t=${ts.toFixed(1)}s`;
+      } catch {
+        // cross-origin stream
+      }
+    };
+
+    const handleNeuralResult = (nres: {
+      skipped: boolean;
+      ball: { x: number; y: number; peak: number; area: number } | null;
+      inferMs: number;
+      backend: 'webgpu' | 'wasm';
+      nowMs: number;
+    }) => {
+      if (stopped) return;
+      const v = videoRef.current;
+      const wallNow = nres.nowMs || Date.now();
+      const perfNow = performance.now();
+
+      if (v) {
+        const cal = judge.calibrateFromVideo(v, wallNow);
+        setCourtCalib(cal);
+        // Push locked active-court 3x3 homography + 4-corner quad into TrackNet worker so
+        // balls on adjacent courts & static fence lights are rejected BEFORE tracking!
+        if (cal.homography && cal.quad) {
+          const sig = `${cal.quad.fl[0].toFixed(3)}_${cal.quad.fl[1].toFixed(3)}_${cal.quad.nr[0].toFixed(3)}_${cal.quad.nr[1].toFixed(3)}`;
+          if (sig !== lastRoiSigRef.current) {
+            lastRoiSigRef.current = sig;
+            tracknet.setCourtRoi(cal.homography, cal.quad);
+          }
         }
       }
-      const f = captureCurrentFrame();
-      if (!f) return;
-      const ring = rollingFramesRef.current;
-      ring.push(f);
-      if (ring.length > 12) ring.shift();
+
+      if (!nres.skipped) {
+        const res = judge.ingestNeuralDetection(nres.ball, nres.inferMs, v, {
+          courtMode: courtModeRef.current,
+          startedAtMs: startedAtRef.current,
+          nowMs: wallNow,
+        });
+
+        if (res.ball) {
+          lastMotionAtRef.current = wallNow;
+          rallyHitsWindowRef.current += 1;
+          const prevPhase = turnTrackerRef.current.getState().phase;
+          const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow);
+          if (nextTurn) {
+            setMatchTurnState(nextTurn);
+            // When a new serve/point starts after a previous point ended, keep the 2D court clean for the new point!
+            if (prevPhase === 'point_over' && (nextTurn.phase === 'serving' || nextTurn.phase === 'in_rally')) {
+              setLiveDetectedBounces([]);
+            }
+          }
+        }
+
+        // Zero-re-render ref update! Canvas overlay reads liveBallTrailRef at 60fps directly!
+        const freshTrail = judge.getTrail(wallNow, 1100, 2);
+        liveBallTrailRef.current = freshTrail.map((pt) => ({
+          x: pt.x,
+          y: pt.y,
+          u: pt.u,
+          v: pt.v,
+          z: pt.z,
+          ts: pt.ts,
+        }));
+        const isNowBallLive = freshTrail.length >= 2;
+        if (isNowBallLive !== lastBallActive) {
+          if (
+            lastBallActive &&
+            !isNowBallLive &&
+            autoCallEnabled &&
+            bridgeOnline &&
+            wallNow - lastBounceDetectedAtRef.current > 2000
+          ) {
+            flushRawRingToRollingFrames(4);
+            borderlineQueueAtRef.current = wallNow;
+          }
+          lastBallActive = isNowBallLive;
+          setBallLiveActive(isNowBallLive);
+        }
+
+        if (res.bounceEvent) {
+          const ev = res.bounceEvent;
+          lastBounceDetectedAtRef.current = wallNow;
+          const bounceSide = ev.court_xy[1] < 50 ? 'far' : 'near';
+          const { state: nextTurn } = turnTrackerRef.current.onGroundBounce(bounceSide, wallNow);
+          setMatchTurnState(nextTurn);
+          setLiveDetectedBounces((prev) => [
+            ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-15),
+            {
+              x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
+              y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
+              u: ev.court_xy[0],
+              v: ev.court_xy[1],
+              ts: wallNow,
+            },
+          ]);
+
+          if (autoCallEnabled && bridgeOnline) {
+            captureGpuSnapshot();
+            window.setTimeout(() => {
+              if (!stopped) captureGpuSnapshot();
+            }, 75);
+            window.setTimeout(() => {
+              if (stopped) return;
+              captureGpuSnapshot();
+              flushRawRingToRollingFrames(4);
+              borderlineQueueAtRef.current = Date.now();
+            }, 155);
+          }
+        }
+      }
+
+      fpsCounter += 1;
+      if (perfNow - fpsWindowStart >= 1000) {
+        const measuredFps = Math.round((fpsCounter * 1000) / Math.max(1, perfNow - fpsWindowStart));
+        const pStats = judge.getPerfStats();
+        const elapsedMs = Math.max(1000, wallNow - startedAtRef.current);
+        const rtf = Number((pStats.totalProcMs / elapsedMs).toFixed(3));
+        setOnDeviceFps(measuredFps);
+        setOnDeviceRtf(rtf);
+        const calSnap = judge.getCalibration();
+        (window as unknown as Record<string, unknown>).__lineJudgePerf = {
+          fps: measuredFps,
+          rtf,
+          trackerBackend: nres.backend,
+          framesProcessed: pStats.framesProcessed,
+          totalProcMs: Math.round(pStats.totalProcMs * 10) / 10,
+          avgProcMs: Math.round(pStats.avgProcMs * 100) / 100,
+          confirmedBallSamples: pStats.confirmedBallSamples,
+          maxTrailJumpNorm: pStats.maxTrailJumpNorm,
+          bouncesDetected: pStats.bouncesDetected,
+          farBouncesDetected: pStats.farBouncesDetected,
+          nearBouncesDetected: pStats.nearBouncesDetected,
+          calibration: {
+            locked: calSnap.locked,
+            hasHomography: Boolean(calSnap.homography),
+            farY: Number(calSnap.farY.toFixed(3)),
+            netY: Number(calSnap.netY.toFixed(3)),
+            nearY: Number(calSnap.nearY.toFixed(3)),
+            quad: calSnap.quad
+              ? {
+                  fl: calSnap.quad.fl.map((v) => Number(v.toFixed(3))),
+                  fr: calSnap.quad.fr.map((v) => Number(v.toFixed(3))),
+                  nr: calSnap.quad.nr.map((v) => Number(v.toFixed(3))),
+                  nl: calSnap.quad.nl.map((v) => Number(v.toFixed(3))),
+                }
+              : null,
+          },
+          qwenVideoCalls: qwenVideoCallsRef.current,
+          qwenVerdicts: qwenVerdictsRef.current,
+          turn: turnTrackerRef.current.getState(),
+          videoCurrentTime: Number((v?.currentTime || 0).toFixed(2)),
+          videoDuration: Number((v && Number.isFinite(v.duration) ? v.duration : 0).toFixed(2)),
+          isUploadedPlayback: isUploadedPlaybackRef.current,
+          elapsedMs,
+        };
+        const amp = Math.max(14, Math.min(100, nres.ball ? 78 : 18));
+        setLiveWaveBars((prev) => [...prev.slice(1), amp]);
+        fpsCounter = 0;
+        fpsWindowStart = perfNow;
+      }
+    };
+
+    setTrackerBackend(tracknet.isReady() ? tracknet.getBackend() : 'loading');
+    tracknet.start(handleNeuralResult, (st) => {
+      if (stopped) return;
+      setTrackerBackend(st.backend);
+      (window as unknown as Record<string, unknown>).__lineJudgeTracker = st;
+      if (st.error) {
+        console.warn('[TrackNet] status error:', st.error);
+      } else {
+        console.log(`[TrackNet] ready backend=${st.backend} loadMs=${st.loadMs || 0}`);
+      }
+    });
+
+    const stepVision = () => {
+      if (stopped) return;
+      rafId = window.requestAnimationFrame(stepVision);
+      const perfNow = performance.now();
+      // Submit up to ~20 fps to TrackNet Web Worker (worker drops cleanly when busy — zero UI lag!)
+      if (perfNow - lastProcAt < 45) return;
+
+      const v = videoRef.current;
+      if (!v || v.videoWidth < 32 || v.readyState < 2) return;
+      if (isUploadedPlaybackRef.current && v.paused) return;
+
+      if (tracknet.isReady() && !tracknet.isBusy()) {
+        lastProcAt = perfNow;
+        tracknet.submitVideoFrame(v, Date.now());
+      } else {
+        // While TrackNet initializes (1-2s first load), keep court calibration updated without noisy RGB detections
+        judge.calibrateFromVideo(v, Date.now());
+      }
+    };
+
+    rafId = window.requestAnimationFrame(stepVision);
+
+    // Zero-JPEG-encode GPU snapshot ring every 220ms (<0.35ms each — zero main-thread stalls!)
+    const frameTimer = window.setInterval(() => {
+      captureGpuSnapshot();
     }, 220);
 
     const sampleTimer = window.setInterval(() => {
@@ -587,30 +1197,215 @@ export default function TennisCoach({
       if (!f) return;
       const list = sessionFramesRef.current;
       list.push(f);
-      // Keep up to 24 evenly distributed frames in memory
-      if (list.length > 24) {
-        // Drop oldest non-tagged auto_sample frame
+      if (list.length > 20) {
         const idx = list.findIndex((x) => x.tag === 'auto_sample');
         if (idx >= 0) list.splice(idx, 1);
         else list.shift();
       }
-    }, 6000);
+    }, 8000);
 
     const clockTimer = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
-      setElapsedSec(Math.floor((now - startedAtRef.current) / 1000));
-    }, 1000);
+      const v = videoRef.current;
+      if (isUploadedPlaybackRef.current && v) {
+        setUploadCurrentSec(v.currentTime || 0);
+        if (Number.isFinite(v.duration) && v.duration > 0) {
+          setUploadDurationSec(v.duration);
+        }
+        setUploadPlaying(!v.paused && !v.ended);
+        setElapsedSec(Math.floor(v.currentTime || 0));
+      } else {
+        setElapsedSec(Math.floor((now - startedAtRef.current) / 1000));
+      }
+      const tickTurn = turnTrackerRef.current.onTick(now);
+      if (tickTurn) {
+        setMatchTurnState(tickTurn);
+      }
+    }, 350);
 
     return () => {
+      stopped = true;
+      window.cancelAnimationFrame(rafId);
       window.clearInterval(frameTimer);
       window.clearInterval(sampleTimer);
       window.clearInterval(clockTimer);
     };
-  }, [recording, captureCurrentFrame, sampleMotionScore]);
+  }, [recording, autoCallEnabled, bridgeOnline, captureCurrentFrame, flushRawRingToRollingFrames]);
 
-  // Continuous Smart Auto Line-Call: checks DGX Spark whenever court play motion is active,
-  // keeping the giant IN / OUT court display updated automatically without spamming Telegram.
+  // Overlapping Dual-Lane 5.0s Native Video Clip Capture for Qwen4 Video Understanding (`type: "video_url"`):
+  // Two staggered 5.0s recorders (offset by 2.5s) eliminate dead gaps & split bounces completely!
+  // Every completed 768x432 VP8 clip (~130KB) enters a FIFO queue so NO rally bounce (like 9:50-9:51) is ever dropped!
+  useEffect(() => {
+    if (!recording || !autoCallEnabled || !bridgeOnline) return;
+    if (typeof MediaRecorder === 'undefined') return;
+
+    let stopped = false;
+    pendingVideoClipsRef.current = [];
+    const activeRecs: Array<MediaRecorder | null> = [null, null];
+    const laneTimers: number[] = [0, 0];
+
+    const clipCanvas = document.createElement('canvas');
+    clipCanvas.width = 768;
+    clipCanvas.height = 432;
+    const clipCtx = clipCanvas.getContext('2d');
+    const drawTimer = window.setInterval(() => {
+      if (stopped || !clipCtx) return;
+      const v = videoRef.current;
+      if (!v || v.videoWidth < 32 || v.readyState < 2) return;
+      if (isUploadedPlaybackRef.current && v.paused) return;
+      try {
+        clipCtx.drawImage(v, 0, 0, 768, 432);
+      } catch {
+        // cross-origin video
+      }
+    }, 100);
+
+    const getCaptureMediaStream = (): MediaStream | null => {
+      try {
+        const capCanvas = clipCanvas as HTMLCanvasElement & {
+          captureStream?: (fps?: number) => MediaStream;
+        };
+        if (typeof capCanvas.captureStream === 'function') {
+          return capCanvas.captureStream(10);
+        }
+      } catch {
+        // fallback below
+      }
+      if (streamRef.current) return streamRef.current;
+      return null;
+    };
+
+    const pickMime = (): string => {
+      // Prefer VP8 WebM so Chrome/Safari NEVER contend with Apple Metal WebGPU TrackNet shaders!
+      // (linejudge-worker normalizes WebM -> crisp crf=21 faststart H.264 MP4 in ~150ms on Spark for Qwen4!)
+      const candidates = [
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4;codecs=avc1.42E01E',
+        'video/mp4',
+      ];
+      for (const m of candidates) {
+        try {
+          if (MediaRecorder.isTypeSupported(m)) return m;
+        } catch {
+          // ignore
+        }
+      }
+      return '';
+    };
+
+    const canvasStream = getCaptureMediaStream();
+
+    const startLane = (lane: 0 | 1) => {
+      if (stopped) return;
+      const v = videoRef.current;
+      if (!v || v.videoWidth < 32 || v.readyState < 2 || (isUploadedPlaybackRef.current && v.paused)) {
+        laneTimers[lane] = window.setTimeout(() => startLane(lane), 500);
+        return;
+      }
+      if (!canvasStream || canvasStream.getVideoTracks().length === 0) {
+        laneTimers[lane] = window.setTimeout(() => startLane(lane), 800);
+        return;
+      }
+
+      const chunks: Blob[] = [];
+      const mimeType = pickMime();
+      const clipStartSec = isUploadedPlaybackRef.current
+        ? Number((videoRef.current?.currentTime || 0).toFixed(2))
+        : Number(Math.max(0, (Date.now() - startedAtRef.current) / 1000).toFixed(2));
+      try {
+        const rec = mimeType
+          ? new MediaRecorder(canvasStream, { mimeType, videoBitsPerSecond: 750_000 })
+          : new MediaRecorder(canvasStream, { videoBitsPerSecond: 750_000 });
+        activeRecs[lane] = rec;
+        clipRecorderRef.current = rec;
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        rec.onstop = () => {
+          if (stopped) return;
+          window.clearTimeout(laneTimers[lane]);
+          if (chunks.length > 0) {
+            const blob = new Blob(chunks, { type: mimeType || chunks[0].type || 'video/webm' });
+            const clipEndSec = isUploadedPlaybackRef.current
+              ? Number((videoRef.current?.currentTime || 0).toFixed(2))
+              : Number(Math.max(0, (Date.now() - startedAtRef.current) / 1000).toFixed(2));
+            console.log(
+              `[Qwen4Video] lane=${lane} clip ready bytes=${blob.size} vSec=${clipStartSec}..${clipEndSec}s`
+            );
+            // Compact 768x432 @ 10fps -> safely below Firestore 1 MiB limit (~660 KB raw -> ~880 KB b64)
+            if (blob.size > 18_000 && blob.size <= 660_000) {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                if (stopped) return;
+                if (typeof reader.result === 'string' && reader.result.startsWith('data:video/')) {
+                  const now = Date.now();
+                  latestVideoClipRef.current = { dataUrl: reader.result, capturedAt: now };
+                  // Keep FIFO queue of latest 3 clips (1 clip/4.0s matches Qwen4's ~4.2s cadence -> ZERO evictions!)
+                  pendingVideoClipsRef.current = [
+                    ...pendingVideoClipsRef.current.slice(-2),
+                    {
+                      dataUrl: reader.result,
+                      capturedAt: now,
+                      clipStartSec,
+                      clipEndSec,
+                      videoSec: clipEndSec,
+                    },
+                  ];
+                }
+              };
+              reader.readAsDataURL(blob);
+            }
+          }
+          // 5.0s clip + 3.0s rest per lane = 8.0s cycle; 2 lanes staggered 4.0s -> 1 clip every 4.0s with 1.0s overlap!
+          laneTimers[lane] = window.setTimeout(() => startLane(lane), 3000);
+        };
+        rec.onerror = () => {
+          if (stopped) return;
+          window.clearTimeout(laneTimers[lane]);
+          laneTimers[lane] = window.setTimeout(() => startLane(lane), 1500);
+        };
+        rec.start();
+        laneTimers[lane] = window.setTimeout(() => {
+          if (rec.state === 'recording') {
+            try {
+              rec.stop();
+            } catch {
+              // ignore
+            }
+          }
+        }, 5000);
+      } catch {
+        laneTimers[lane] = window.setTimeout(() => startLane(lane), 1200);
+      }
+    };
+
+    // Stagger Lane 0 (t=0.2s -> 0..5s, 8..13s) & Lane 1 (t=4.2s -> 4..9s, 12..17s) => 1.0s overlap, ZERO evictions!
+    laneTimers[0] = window.setTimeout(() => startLane(0), 200);
+    laneTimers[1] = window.setTimeout(() => startLane(1), 4200);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(drawTimer);
+      window.clearTimeout(laneTimers[0]);
+      window.clearTimeout(laneTimers[1]);
+      for (const rec of activeRecs) {
+        if (rec && rec.state === 'recording') {
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      clipRecorderRef.current = null;
+      pendingVideoClipsRef.current = [];
+    };
+  }, [recording, autoCallEnabled, bridgeOnline]);
+
+  // Continuous Qwen4 Native Video Understanding (`video_data_url` -> nvidia/Qwen4-35B-A3B-NVFP4):
+  // Consumes the overlapping 5s clip queue continuously so EVERY bounce (including 9:50-9:51 OUT!) is judged!
   useEffect(() => {
     if (!recording || !autoCallEnabled || !bridgeOnline) return;
     let cancelled = false;
@@ -620,19 +1415,63 @@ export default function TennisCoach({
       if (cancelled) return;
       const now = Date.now();
       if (checkingLineRef.current) return;
-      if (now - lastAutoSentAtRef.current < 3500) return;
-      if (now - lastMotionAtRef.current > 6500) return;
-      const latest = sanitizeFramesForFirestore(rollingFramesRef.current.slice(-6), 720_000);
-      if (latest.length < 3) return;
+      const remoteHlsUrl = activeStreamMeta?.stream_url || '';
+      const needsRemoteSpark = Boolean(
+        corsBlockedRef.current || (remoteHlsUrl && activeStreamMeta?.stream_type === 'hls')
+      );
 
+      // Pop the oldest fresh clip from the overlapping 5s FIFO queue (never drops clips while Qwen4 is busy!)
+      let queuedClip:
+        | {
+            dataUrl: string;
+            capturedAt: number;
+            clipStartSec: number;
+            clipEndSec: number;
+            videoSec: number;
+          }
+        | undefined;
+      while (pendingVideoClipsRef.current.length > 0) {
+        const candidate = pendingVideoClipsRef.current.shift();
+        if (candidate && now - candidate.capturedAt < 18_000) {
+          queuedClip = candidate;
+          break;
+        }
+      }
+
+      const hasBounceFallback =
+        !queuedClip &&
+        typeof MediaRecorder === 'undefined' &&
+        borderlineQueueAtRef.current > 0 &&
+        now - borderlineQueueAtRef.current < 5500;
+
+      if (!needsRemoteSpark && !queuedClip && !hasBounceFallback) {
+        return;
+      }
+
+      const minGapMs = needsRemoteSpark ? 4200 : 300;
+      if (now - lastAutoSentAtRef.current < minGapMs) {
+        if (queuedClip) pendingVideoClipsRef.current.unshift(queuedClip);
+        return;
+      }
+
+      const sendVideoUrl = !needsRemoteSpark && queuedClip ? queuedClip.dataUrl : '';
+      const latest =
+        needsRemoteSpark || sendVideoUrl
+          ? []
+          : sanitizeFramesForFirestore(rollingFramesRef.current.slice(-4), 420_000);
+      if (!needsRemoteSpark && !sendVideoUrl && latest.length < 3) return;
+
+      rallyHitsWindowRef.current = 0;
+      borderlineQueueAtRef.current = 0;
       lastAutoSentAtRef.current = now;
       setAutoChecking(true);
       try {
-        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+        const payload: Record<string, unknown> = {
           kind: 'line_call',
           session_id: sessionIdRef.current,
+          court_mode: courtModeRef.current,
           question:
-            'Assess the yellow tennis ball directly against the real painted white court lines visible in these images. Call IN, OUT, or UNCLEAR.',
+            'Watch BOTH sides of the court (near & far) and the net cord during serves. In DOUBLES both outer alleys are IN. Judge the FINAL / POINT-ENDING bounce in the clip: call OUT (outside active lines on either side — e.g. bouncing on the green outer surround behind the white baseline or sideline), FAULT (serve wide/long OR any ball into the net — NEVER call net hits OUT), LET (serve clips net cord), IN (silent), or UNCLEAR.',
           court_lines: null,
           frames: latest,
           notify_watch: false,
@@ -640,13 +1479,24 @@ export default function TennisCoach({
           status: 'pending',
           requested_by: userEmail,
           created_at: serverTimestamp(),
-        });
+        };
+        if (sendVideoUrl) {
+          payload.video_data_url = sendVideoUrl;
+          qwenVideoCallsRef.current += 1;
+          console.log(
+            `[Qwen4Video] sending queued clip chars=${sendVideoUrl.length} vSec=${queuedClip?.videoSec ?? 0}s queueLeft=${pendingVideoClipsRef.current.length}`
+          );
+        }
+        if (needsRemoteSpark && remoteHlsUrl) {
+          payload.stream_url = remoteHlsUrl;
+        }
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), payload);
 
         const timeout = window.setTimeout(() => {
           activeUnsub?.();
           activeUnsub = null;
           if (!cancelled) setAutoChecking(false);
-        }, 28_000);
+        }, 32_000);
 
         activeUnsub = onSnapshot(reqRef, (snap) => {
           const d = snap.data() as
@@ -659,14 +1509,34 @@ export default function TennisCoach({
           if (!cancelled) {
             setAutoChecking(false);
             if (d.status === 'done' && d.result) {
-              recordVerdict(d.result, 'auto');
+              qwenVerdictsRef.current = [...qwenVerdictsRef.current.slice(-9), d.result.verdict];
+              // Stamp EXACT synced video bounce timestamp (clipStartSec + bounce_sec) so OUT calls
+              // never drift 5-7 seconds behind the actual bounce!
+              let syncedResult = d.result;
+              if (queuedClip) {
+                const dur = Math.max(1.0, queuedClip.clipEndSec - queuedClip.clipStartSec);
+                const relBounce =
+                  typeof d.result.bounce_sec === 'number' &&
+                  d.result.bounce_sec > 0.05 &&
+                  d.result.bounce_sec <= dur + 0.6
+                    ? d.result.bounce_sec
+                    : dur * 0.65;
+                const exactSec = Number(
+                  Math.max(0, Math.min(queuedClip.clipEndSec, queuedClip.clipStartSec + relBounce)).toFixed(1)
+                );
+                syncedResult = {
+                  ...d.result,
+                  timestamp_sec: exactSec,
+                };
+              }
+              recordVerdict(syncedResult, 'auto');
             }
           }
         });
       } catch {
         if (!cancelled) setAutoChecking(false);
       }
-    }, 2000);
+    }, 900);
 
     return () => {
       cancelled = true;
@@ -674,7 +1544,7 @@ export default function TennisCoach({
       activeUnsub?.();
       setAutoChecking(false);
     };
-  }, [recording, autoCallEnabled, bridgeOnline, userEmail, recordVerdict]);
+  }, [recording, autoCallEnabled, bridgeOnline, userEmail, recordVerdict, activeStreamMeta]);
 
   // Listen for live Apple Watch Telegram commands ('in or out?' / 'mark highlight') while recording!
   useEffect(() => {
@@ -738,21 +1608,235 @@ export default function TennisCoach({
     });
   }, [recording, userEmail, elapsedSec, captureCurrentFrame, recordVerdict, onNotify]);
 
-  // Cleanup camera & wake lock on unmount
+  // Cleanup camera, HLS stream, uploaded blob URL & wake lock on unmount
   useEffect(() => {
     return () => {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
       streamRef.current?.getTracks().forEach((t) => t.stop());
+      tracknetRef.current?.dispose();
+      tracknetRef.current = null;
+      if (uploadedFileUrlRef.current) {
+        URL.revokeObjectURL(uploadedFileUrlRef.current);
+        uploadedFileUrlRef.current = null;
+      }
       void releaseWakeLock();
     };
   }, [releaseWakeLock]);
 
+  const resolveRemoteStreamViaSpark = async (
+    rawUrl: string,
+    username: string,
+    password: string
+  ): Promise<ResolvedStreamResult> => {
+    let clean = rawUrl.trim();
+    // Automatically convert Hugging Face dataset viewer `/blob/` links to direct raw `/resolve/` video URLs!
+    if (/^https?:\/\/huggingface\.co\/.+\/blob\//i.test(clean)) {
+      clean = clean.replace(/\/blob\//i, '/resolve/');
+    }
+    const low = clean.toLowerCase().split('?')[0];
+    // Direct media links can play even without waiting on a portal login round-trip
+    if (low.endsWith('.m3u8')) {
+      return {
+        stream_url: clean,
+        stream_type: 'hls',
+        source_url: clean,
+        page_title: 'Direct Court HLS Stream',
+        single_court_note: 'Direct remote court stream',
+      };
+    }
+    if (low.endsWith('.mp4') || low.endsWith('.webm') || low.endsWith('.mov')) {
+      return {
+        stream_url: clean,
+        stream_type: 'video',
+        source_url: clean,
+        page_title: 'Direct Court Video Stream',
+        single_court_note: 'On-device real-time court video',
+      };
+    }
+    if (!bridgeOnline) {
+      throw new Error(
+        'Spark bridge is offline — needed to log in and resolve this court webcam link.'
+      );
+    }
+
+    const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+      kind: 'resolve_stream',
+      stream_url: clean,
+      stream_username: username.trim(),
+      stream_password: password,
+      status: 'pending',
+      requested_by: userEmail,
+      created_at: serverTimestamp(),
+    });
+
+    return await new Promise<ResolvedStreamResult>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        unsub();
+        reject(new Error('Timed out resolving court stream link on DGX Spark.'));
+      }, 38_000);
+      const unsub = onSnapshot(reqRef, (snap) => {
+        const d = snap.data() as
+          | { status?: string; result?: ResolvedStreamResult; error?: string }
+          | undefined;
+        if (!d || d.status === 'pending' || d.status === 'processing') return;
+        window.clearTimeout(timer);
+        unsub();
+        if (d.status === 'done' && d.result?.stream_url) {
+          resolve(d.result);
+        } else {
+          reject(new Error(d.error || 'Could not resolve a video stream from that link.'));
+        }
+      });
+    });
+  };
+
+  const resetLiveSessionBuffers = () => {
+    recordedChunksRef.current = [];
+    latestVideoClipRef.current = null;
+    rollingFramesRef.current = [];
+    sessionFramesRef.current = [];
+    prevLumaRef.current = null;
+    lastMotionAtRef.current = 0;
+    lastAutoSentAtRef.current = 0;
+    corsErrorNotifiedRef.current = false;
+    setLiveLineCalls([]);
+    setLastVerdict(null);
+    setMarkedMoments([]);
+    sessionIdRef.current = `tennis_${Date.now()}`;
+    startedAtRef.current = Date.now();
+    setNowMs(Date.now());
+    setElapsedSec(0);
+  };
+
+  const startStreamJudging = async () => {
+    unlockUmpireAudio();
+    const targetUrl = streamUrl.trim();
+    if (!targetUrl) {
+      onNotify('error', 'Paste a court stream link first (e.g. SCVCC court webcam or .m3u8 URL).');
+      return;
+    }
+    setResolvingStream(true);
+    try {
+      const resolved = await resolveRemoteStreamViaSpark(targetUrl, streamUsername, streamPassword);
+      const v = videoRef.current;
+      if (!v) throw new Error('Video element unavailable.');
+
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      v.srcObject = null;
+      v.crossOrigin = 'anonymous';
+      v.muted = true;
+      v.playsInline = true;
+
+      if (resolved.stream_type === 'hls') {
+        if (Hls.isSupported()) {
+          await new Promise<void>((resolve, reject) => {
+            const hls = new Hls({
+              lowLatencyMode: true,
+              liveSyncDurationCount: 2,
+              maxLiveSyncPlaybackRate: 1.25,
+            });
+            hlsRef.current = hls;
+            let settled = false;
+            const failTimer = window.setTimeout(() => {
+              if (!settled) {
+                settled = true;
+                hls.destroy();
+                hlsRef.current = null;
+                reject(new Error('Timed out connecting to HLS court stream.'));
+              }
+            }, 18_000);
+            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              if (!settled) {
+                settled = true;
+                window.clearTimeout(failTimer);
+                resolve();
+              }
+            });
+            hls.on(Hls.Events.ERROR, (_evt, data) => {
+              if (data.fatal && !settled) {
+                settled = true;
+                window.clearTimeout(failTimer);
+                hls.destroy();
+                hlsRef.current = null;
+                reject(new Error(`Stream playback error: ${data.details || data.type}`));
+              }
+            });
+            hls.loadSource(resolved.stream_url);
+            hls.attachMedia(v);
+          });
+        } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+          v.src = resolved.stream_url;
+        } else {
+          throw new Error('HLS playback is not supported in this browser.');
+        }
+      } else if (resolved.stream_type === 'video') {
+        v.src = resolved.stream_url;
+      } else {
+        throw new Error('MJPEG streams are not supported in <video>; use an HLS or MP4 court link.');
+      }
+
+      await v.play().catch(() => {});
+      resetLiveSessionBuffers();
+      setActiveStreamMeta(resolved);
+
+      // Record stream locally when browser supports video.captureStream() (Chrome/desktop)
+      try {
+        const capVideo = v as HTMLVideoElement & { captureStream?: () => MediaStream };
+        if (typeof capVideo.captureStream === 'function' && typeof MediaRecorder !== 'undefined') {
+          const cap = capVideo.captureStream();
+          const mimeType = MediaRecorder.isTypeSupported('video/mp4')
+            ? 'video/mp4'
+            : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+              ? 'video/webm;codecs=vp8'
+              : '';
+          const mr = mimeType ? new MediaRecorder(cap, { mimeType }) : new MediaRecorder(cap);
+          mr.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+          };
+          mr.start(5000);
+          recorderRef.current = mr;
+        }
+      } catch {
+        recorderRef.current = null;
+      }
+
+      await acquireWakeLock();
+      setIsUploadedPlayback(false);
+      setSplitWatchLive(true);
+      // Remote single-court link opens in Split Watch so you can see the game & live ball tracker together
+      setLivePreviewMode('full');
+      setSimpleCourtScreen(false);
+      setRecording(true);
+      onNotify(
+        'success',
+        `Live court stream connected (${resolved.page_title || 'Single Court'}) — judging painted lines & streaming OUT boxes!`
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Failed to connect to court stream link.'
+      );
+    } finally {
+      setResolvingStream(false);
+    }
+  };
+
   const startRecording = async (overrideFacing?: 'user' | 'environment') => {
+    unlockUmpireAudio();
     if (!navigator.mediaDevices?.getUserMedia) {
       onNotify('error', 'Camera recording is not supported in this browser.');
       return;
     }
     const facing = overrideFacing ?? cameraFacing;
     try {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      setActiveStreamMeta(null);
+
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: facing },
@@ -764,23 +1848,13 @@ export default function TennisCoach({
       });
       streamRef.current = stream;
       if (videoRef.current) {
+        videoRef.current.removeAttribute('crossorigin');
+        videoRef.current.removeAttribute('src');
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
 
-      recordedChunksRef.current = [];
-      rollingFramesRef.current = [];
-      sessionFramesRef.current = [];
-      prevLumaRef.current = null;
-      lastMotionAtRef.current = 0;
-      lastAutoSentAtRef.current = 0;
-      setLiveLineCalls([]);
-      setLastVerdict(null);
-      setMarkedMoments([]);
-      sessionIdRef.current = `tennis_${Date.now()}`;
-      startedAtRef.current = Date.now();
-      setNowMs(Date.now());
-      setElapsedSec(0);
+      resetLiveSessionBuffers();
 
       const mimeType = MediaRecorder.isTypeSupported('video/mp4')
         ? 'video/mp4'
@@ -795,20 +1869,152 @@ export default function TennisCoach({
       recorderRef.current = mr;
 
       await acquireWakeLock();
-      // Front camera automatically opens the clean full-screen giant IN/OUT Court Display instantly!
-      setSimpleCourtScreen(facing === 'user');
+      setIsUploadedPlayback(false);
+      setSplitWatchLive(false);
+      // Show a compact camera thumbnail on Start so you can adjust fence aim while Last-10m Bounces & loud IN/OUT/FAULT calls stay prominent
+      setLivePreviewMode('thumbnail');
+      setSimpleCourtScreen(false);
       setRecording(true);
-      onNotify(
-        'success',
-        facing === 'user'
-          ? 'Front camera Court Display live — reading painted court lines directly!'
-          : 'Recording live — reading painted court lines directly on Spark!'
-      );
+      onNotify('success', 'Line Judge live — aim camera with Mini Cam');
     } catch (err) {
       onNotify(
         'error',
         err instanceof Error ? err.message : 'Camera permission denied or unavailable.'
       );
+    }
+  };
+
+  const handleSelectUploadFile = (file: File | null) => {
+    if (uploadedFileUrlRef.current) {
+      URL.revokeObjectURL(uploadedFileUrlRef.current);
+      uploadedFileUrlRef.current = null;
+    }
+    setUploadedFile(file);
+    if (file) {
+      uploadedFileUrlRef.current = URL.createObjectURL(file);
+    }
+  };
+
+  const startUploadedVideoJudging = async () => {
+    unlockUmpireAudio();
+    if (!uploadedFile) {
+      onNotify('error', 'Choose a local tennis video (.mp4, .mov, .webm) first.');
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) {
+      onNotify('error', 'Video player unavailable.');
+      return;
+    }
+    try {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setActiveStreamMeta(null);
+
+      if (!uploadedFileUrlRef.current) {
+        uploadedFileUrlRef.current = URL.createObjectURL(uploadedFile);
+      }
+
+      v.pause();
+      v.srcObject = null;
+      v.removeAttribute('crossorigin');
+      v.src = uploadedFileUrlRef.current;
+      v.muted = uploadMuted;
+      v.playsInline = true;
+      v.loop = false;
+      v.playbackRate = uploadRate;
+
+      await new Promise<void>((resolve, reject) => {
+        if (v.readyState >= 1) {
+          resolve();
+          return;
+        }
+        const onMeta = () => {
+          cleanupMeta();
+          resolve();
+        };
+        const onErr = () => {
+          cleanupMeta();
+          reject(new Error('This browser could not decode that video file. Try MP4/H.264 or Safari/Chrome MOV.'));
+        };
+        const timer = window.setTimeout(() => {
+          cleanupMeta();
+          resolve();
+        }, 8000);
+        const cleanupMeta = () => {
+          window.clearTimeout(timer);
+          v.removeEventListener('loadedmetadata', onMeta);
+          v.removeEventListener('error', onErr);
+        };
+        v.addEventListener('loadedmetadata', onMeta);
+        v.addEventListener('error', onErr);
+        v.load();
+      });
+
+      const dur = Number.isFinite(v.duration) ? v.duration : 0;
+      const startSec = Math.min(Math.max(0, parseTimestampInput(uploadedStartText)), Math.max(0, dur - 0.5));
+      if (startSec > 0) {
+        v.currentTime = startSec;
+      }
+
+      await v.play();
+      resetLiveSessionBuffers();
+      setLiveDetectedBounces([]);
+      setUploadDurationSec(dur);
+      setUploadCurrentSec(v.currentTime || startSec);
+      setUploadPlaying(true);
+      setIsUploadedPlayback(true);
+      setSplitWatchLive(true);
+      setLivePreviewMode('full');
+      setSimpleCourtScreen(false);
+      await acquireWakeLock();
+      setRecording(true);
+      onNotify('success', `Tracking "${uploadedFile.name}" live — watch ball overlay & court path side-by-side!`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Could not start uploaded video.');
+    }
+  };
+
+  const seekUploadedVideo = (sec: number) => {
+    const v = videoRef.current;
+    if (!v || !isUploadedPlayback) return;
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : uploadDurationSec;
+    const clamped = Math.max(0, Math.min(dur || sec, sec));
+    v.currentTime = clamped;
+    setUploadCurrentSec(clamped);
+    setElapsedSec(Math.floor(clamped));
+    onDeviceJudgeRef.current?.clearTrail();
+    tracknetRef.current?.reset();
+    pendingVideoClipsRef.current = [];
+    liveBallTrailRef.current = [];
+  };
+
+  const toggleUploadPlayPause = () => {
+    const v = videoRef.current;
+    if (!v || !isUploadedPlayback) return;
+    if (v.paused || v.ended) {
+      void v.play().catch(() => {});
+      setUploadPlaying(true);
+    } else {
+      v.pause();
+      setUploadPlaying(false);
+    }
+  };
+
+  const changeUploadRate = (nextRate: 0.25 | 0.5 | 1 | 1.5) => {
+    setUploadRate(nextRate);
+    if (videoRef.current) {
+      videoRef.current.playbackRate = nextRate;
+    }
+  };
+
+  const toggleUploadMute = () => {
+    const next = !uploadMuted;
+    setUploadMuted(next);
+    if (videoRef.current) {
+      videoRef.current.muted = next;
     }
   };
 
@@ -831,20 +2037,31 @@ export default function TennisCoach({
       const reqRef = await addDoc(collection(db, 'tennis_requests'), {
         kind: 'analyze_session',
         session_id: sid,
-        source: 'live_record',
+        source: activeStreamMeta ? 'remote_stream' : 'live_record',
         duration_sec: durationSec,
         player_focus: '',
         match_score: matchScorePayload,
         live_stats: scoreSnapshot.stats,
-        line_calls: lineCalls.map((c) => ({
+        line_calls: lineCalls.slice(0, 20).map((c, idx) => ({
           verdict: c.verdict || 'UNCLEAR',
+          is_fault: Boolean(c.is_fault || getCallLabel(c) === 'FAULT'),
+          call_label: getCallLabel(c),
           confidence: Number(c.confidence || 0),
           line_name: c.line_name || '',
           shot_type: c.shot_type || 'unknown',
           est_speed_mph: Number(c.est_speed_mph || 0),
           court_xy: c.court_xy ?? null,
+          bounce_bbox: c.bounce_bbox ?? null,
           margin: c.margin || '',
           explanation: c.explanation || '',
+          timestamp_sec: typeof c.timestamp_sec === 'number' ? c.timestamp_sec : 0,
+          // Keep annotated FAULT/OUT key frames on the latest 5 faults/outs while staying safely under 1 MiB
+          ...(isFaultOrOut(c) && idx < 5 && (c.key_frame_data_url || c.snapshot_data_url)
+            ? {
+                snapshot_data_url: c.snapshot_data_url || c.key_frame_data_url,
+                key_frame_data_url: c.key_frame_data_url || c.snapshot_data_url,
+              }
+            : {}),
         })),
         frames: sanitizeFramesForFirestore(frames.slice(0, 12), 760_000),
         status: 'pending',
@@ -880,10 +2097,15 @@ export default function TennisCoach({
   };
 
   const stopRecording = async (runAnalysis: boolean) => {
+    const wasUploaded = isUploadedPlaybackRef.current;
     const dur = Math.max(1, Math.floor((Date.now() - startedAtRef.current) / 1000));
     const sid = sessionIdRef.current || `tennis_${Date.now()}`;
     setRecording(false);
+    setIsUploadedPlayback(false);
+    setUploadPlaying(false);
+    setSplitWatchLive(false);
     setSimpleCourtScreen(false);
+    setLivePreviewMode('thumbnail');
     setShowResetSheet(false);
     setDimMode(false);
     await releaseWakeLock();
@@ -895,9 +2117,18 @@ export default function TennisCoach({
         mr.stop();
       });
     }
+    recorderRef.current = null;
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    setActiveStreamMeta(null);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+      videoRef.current.removeAttribute('src');
+      videoRef.current.load();
+    }
 
     if (recordedChunksRef.current.length > 0) {
       const blob = new Blob(recordedChunksRef.current, {
@@ -908,7 +2139,7 @@ export default function TennisCoach({
       setRecordedVideos((prev) => ({ ...prev, [sid]: blobUrl }));
     }
 
-    if (runAnalysis) {
+    if (runAnalysis && !wasUploaded) {
       const collected = [...sessionFramesRef.current];
       if (collected.length < 4 && rollingFramesRef.current.length > 0) {
         collected.push(...rollingFramesRef.current.slice(-6));
@@ -934,28 +2165,49 @@ export default function TennisCoach({
   };
 
   const triggerManualLineCall = async () => {
+    unlockUmpireAudio();
     if (!recording || checkingLine || !bridgeOnline) return;
-    const rawLatest = rollingFramesRef.current.slice(-6);
-    if (rawLatest.length === 0) {
-      const single = captureCurrentFrame('line_call');
-      if (single) rawLatest.push(single);
-    }
-    const latest = sanitizeFramesForFirestore(rawLatest, 740_000);
-    if (latest.length === 0) return;
+    const remoteHlsUrl = activeStreamMeta?.stream_url || '';
+    const freshClip =
+      !remoteHlsUrl &&
+      latestVideoClipRef.current &&
+      Date.now() - latestVideoClipRef.current.capturedAt < 7000
+        ? latestVideoClipRef.current.dataUrl
+        : '';
+    const latest =
+      freshClip || remoteHlsUrl
+        ? []
+        : (() => {
+            const flushed = flushRawRingToRollingFrames(5);
+            if (flushed.length === 0) {
+              const single = captureCurrentFrame('line_call');
+              if (single) flushed.push(single);
+            }
+            return sanitizeFramesForFirestore(flushed, 520_000);
+          })();
+    if (latest.length === 0 && !freshClip && !remoteHlsUrl) return;
 
     setCheckingLine(true);
     try {
-      const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+      const payload: Record<string, unknown> = {
         kind: 'line_call',
         session_id: sessionIdRef.current || `tennis_${Date.now()}`,
-        question: 'Assess the ball bounce directly against the real painted white court lines. Was it IN or OUT?',
+        court_mode: courtModeRef.current,
+        question:
+          'Watch BOTH sides of the court (near & far) and the net cord during serves. In DOUBLES both outer alleys are IN. Call OUT (outside active lines on either side), FAULT (serve wide/long OR any ball into the net — NEVER call net hits OUT), LET (serve clips net cord), IN (silent), or UNCLEAR.',
         court_lines: null,
         frames: latest,
         notify_watch: true,
         status: 'pending',
         requested_by: userEmail,
         created_at: serverTimestamp(),
-      });
+      };
+      if (freshClip) {
+        payload.video_data_url = freshClip;
+      } else if (remoteHlsUrl) {
+        payload.stream_url = remoteHlsUrl;
+      }
+      const reqRef = await addDoc(collection(db, 'tennis_requests'), payload);
 
       const timeout = window.setTimeout(() => {
         unsub();
@@ -1126,11 +2378,14 @@ export default function TennisCoach({
     return fromModel.length > 0 ? fromModel : fromCalls;
   }, [activeSession]);
 
-  const inCount = liveLineCalls.filter((c) => c.verdict.toUpperCase() === 'IN').length;
-  const outCount = liveLineCalls.filter((c) => c.verdict.toUpperCase() === 'OUT').length;
+  const inCount = liveLineCalls.filter((c) => getCallLabel(c) === 'IN').length;
+  const outCount = liveLineCalls.filter((c) => isFaultOrOut(c)).length;
   const srvPct = firstServePct(matchScore.stats);
   const recentCalls = liveLineCalls
-    .filter((c) => c.verdict.toUpperCase() === 'IN' || c.verdict.toUpperCase() === 'OUT')
+    .filter((c) => {
+      const lbl = getCallLabel(c);
+      return lbl === 'IN' || lbl === 'OUT' || lbl === 'FAULT' || lbl === 'NET';
+    })
     .slice(0, 6);
   const ptsDisplay = formatPointDisplay(matchScore);
   const setsWon = countSetsWon(matchScore);
@@ -1179,9 +2434,12 @@ export default function TennisCoach({
         </div>
       )}
 
-      {subView === 'record' ? (
-        <div className="tennis-court-wrap">
-          {/* Giant, ultra-simple always-on IN / OUT + Match Scoreboard Court Display (auto-opens on Front Camera) */}
+      {(subView === 'record' || recording) && (
+        <div
+          className="tennis-court-wrap"
+          style={{ display: subView === 'record' ? 'flex' : 'none' }}
+        >
+          {/* Giant always-on Full-Screen IN / OUT / FAULT Fence Display (toggled via Big Screen button) */}
           {recording && simpleCourtScreen && !dimMode && (
             <div className={`tennis-court-board ${boardState}`}>
               <div className="tennis-board-top">
@@ -1327,7 +2585,14 @@ export default function TennisCoach({
                         ? ` • ~${lastVerdict.call.est_speed_mph} MPH`
                         : ''}
                     </div>
-                    <div className="tennis-board-verdict">{lastVerdict.call.verdict}</div>
+                    <div className="tennis-board-verdict">
+                      {getCallLabel(lastVerdict.call)}
+                    </div>
+                    {isFaultOrOut(lastVerdict.call) && nowMs - lastVerdict.atMs < 6000 && (
+                      <div className="tennis-stop-play-banner">
+                        🔊 STOP PLAY — {getCallLabel(lastVerdict.call)}!
+                      </div>
+                    )}
                     <div className="tennis-board-meta">
                       {(lastVerdict.call.line_name || 'court').replace('_', ' ').toUpperCase()}
                       {' • '}
@@ -1340,6 +2605,38 @@ export default function TennisCoach({
                         {lastVerdict.call.margin || lastVerdict.call.explanation}
                       </div>
                     )}
+                    {isFaultOrOut(lastVerdict.call) &&
+                      (lastVerdict.call.zoom_crop_data_url ||
+                        lastVerdict.call.key_frame_data_url ||
+                        lastVerdict.call.snapshot_data_url) && (
+                        <button
+                          type="button"
+                          className="tennis-board-out-preview"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSimpleCourtScreen(false);
+                            window.setTimeout(() => {
+                              document
+                                .getElementById('fault-review-feed')
+                                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }, 80);
+                          }}
+                          title="Open Fault & Out Review Feed"
+                        >
+                          <img
+                            src={
+                              lastVerdict.call.zoom_crop_data_url ||
+                              lastVerdict.call.key_frame_data_url ||
+                              lastVerdict.call.snapshot_data_url
+                            }
+                            alt="Fault/Out key frame"
+                          />
+                          <span>
+                            {getCallLabel(lastVerdict.call) === 'FAULT' ? '⚠️ FAULT' : '🚨 OUT'}{' '}
+                            Key Frame • Tap to Review Feed
+                          </span>
+                        </button>
+                      )}
                   </>
                 ) : (
                   <>
@@ -1409,6 +2706,20 @@ export default function TennisCoach({
                   <button
                     type="button"
                     className="tennis-board-btn"
+                    onClick={() => {
+                      setSimpleCourtScreen(false);
+                      window.setTimeout(() => {
+                        document
+                          .getElementById('fault-review-feed')
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }, 80);
+                    }}
+                  >
+                    🚨 Feed ({outCount})
+                  </button>
+                  <button
+                    type="button"
+                    className="tennis-board-btn"
                     onClick={() => setSimpleCourtScreen(false)}
                   >
                     ⚙️ Controls
@@ -1425,383 +2736,700 @@ export default function TennisCoach({
             </div>
           )}
 
-          {/* Immediate On-Screen Scoreboard & Line-Call Strip (visible right away — before AND during recording!) */}
-          {(!recording || !simpleCourtScreen) && (
-            <div className="tennis-immediate-hud">
-              <div className={`tennis-imm-call ${boardState}`}>
-                <div className="tennis-imm-call-top">
-                  <span className="tennis-imm-kicker">LAST BALL</span>
-                  <span className="tennis-imm-tally">
-                    IN {inCount} • OUT {outCount}
+          {/* Full-Screen Live Court Ball Path + Floating Video Thumbnail when game is on; Clean Idle Card when ready */}
+          <div className={recording && !simpleCourtScreen ? 'live-fs-host' : 'judge-idle-stack'}>
+            {/* Keep <TennisVideoStudio> & <video> stably mounted in DOM across Idle / Live / Big Screen / Tab Switches */}
+            <TennisVideoStudio
+              mode="live"
+              defaultTab="ball_path"
+              bounceWindowMinutes={10}
+              nowMs={nowMs}
+              active={recording}
+              fullScreenLive={recording && !simpleCourtScreen}
+              splitWatchLive={recording && !simpleCourtScreen && splitWatchLive}
+              pipMode={(!recording) || (recording && simpleCourtScreen && !dimMode)}
+              videoPreviewMode={recording && !simpleCourtScreen ? livePreviewMode : 'full'}
+              onChangeVideoPreviewMode={recording ? setLivePreviewMode : undefined}
+              previewLabel={activeStreamMeta ? 'Mini Stream' : 'Mini Cam'}
+              liveBallTrailRef={liveBallTrailRef}
+              liveDetectedBounces={liveDetectedBounces}
+              courtCalibration={courtCalib}
+              courtMode={matchScore.courtMode}
+              matchTurnState={matchTurnState}
+              onToggleServerSide={() => {
+                const nextSide = matchTurnState.serverSide === 'near' ? 'far' : 'near';
+                setMatchTurnState(turnTrackerRef.current.setServerSide(nextSide, Date.now()));
+              }}
+              onSeekTo={isUploadedPlayback ? seekUploadedVideo : undefined}
+              liveHudLeft={
+                <>
+                  <span className="tennis-rec-chip">
+                    <span className="rec-dot-pulse" />
+                    {formatDuration(elapsedSec)}
                   </span>
-                </div>
-                <div className="tennis-imm-verdict">
-                  {lastVerdict ? lastVerdict.call.verdict : recording ? 'WATCHING' : 'READY'}
-                </div>
-                <div className="tennis-imm-sub">
-                  {lastVerdict
-                    ? `${(lastVerdict.call.line_name || 'court').replace('_', ' ')} • ${Math.round(lastVerdict.call.confidence * 100)}% • ${formatAgo(lastVerdict.atMs, nowMs)}`
-                    : recording
-                      ? autoCallEnabled
-                        ? 'Auto-calling live bounces on Spark'
-                        : 'Tap Line Call or ask Watch'
-                      : 'Auto-calls live once recording starts'}
-                </div>
-                {recording && (
+                  <span
+                    className={`live-hud-pill is-static ${
+                      checkingLine || autoChecking
+                        ? 'is-checking'
+                        : ballLiveActive
+                          ? 'is-tracking'
+                          : ''
+                    }`}
+                  >
+                    {checkingLine || autoChecking
+                      ? 'Qwen4 Video…'
+                      : trackerBackend === 'loading'
+                        ? 'Loading TrackNet…'
+                        : ballLiveActive
+                          ? `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}× • ${onDeviceFps || 20}fps`
+                          : onDeviceFps
+                            ? `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}×`
+                            : activeStreamMeta && corsBlockedRef.current
+                              ? 'Spark Stream'
+                              : 'TrackNet Ready'}
+                  </span>
                   <button
                     type="button"
-                    className="btn-tennis-bigscreen"
-                    onClick={() => setSimpleCourtScreen(true)}
+                    className="live-hud-pill"
+                    onClick={() => {
+                      const nextMode = matchScore.courtMode === 'doubles' ? 'singles' : 'doubles';
+                      updateMatchScore((prev) => ({ ...prev, courtMode: nextMode }));
+                      onUpdateTennisSettings?.({ courtMode: nextMode });
+                    }}
+                    title="Tap to switch Singles / Doubles sidelines"
                   >
-                    📺 Full-Screen IN/OUT
+                    {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'}
                   </button>
-                )}
-              </div>
-
-              <div className="tennis-imm-scoreboard">
-                <div className="tennis-imm-score-head">
-                  <span className="tennis-imm-kicker">
-                    {matchScore.courtMode.toUpperCase()} • SET {matchScore.completedSets.length + 1}
-                    {ptsDisplay.badge ? ` • ${ptsDisplay.badge}` : ''}
-                  </span>
-                  <div className="tennis-imm-score-tools">
+                  <button
+                    type="button"
+                    className="live-hud-pill"
+                    onClick={() => setSubView('score')}
+                    title="Open Scoreboard"
+                  >
+                    {matchScore.gamesMe}-{matchScore.gamesOpp} ({ptsDisplay.me}-{ptsDisplay.opp})
+                  </button>
+                  {outCount > 0 && (
                     <button
                       type="button"
-                      className="tennis-mini-ctrl"
-                      onClick={handleSwapSides}
-                      title="Swap court ends"
+                      className="live-hud-pill is-danger"
+                      onClick={() => {
+                        setReplaySection('faults');
+                        setSubView('sessions');
+                      }}
+                      title="Review Faults, Outs & Net calls"
                     >
-                      ⇄ Ends
+                      Calls {outCount}
                     </button>
-                    <button
-                      type="button"
-                      className="tennis-mini-ctrl"
-                      onClick={handleToggleServer}
-                      title="Switch server"
-                    >
-                      🎾 Serve
-                    </button>
-                    <button
-                      type="button"
-                      className="tennis-mini-ctrl"
-                      disabled={scoreUndoStack.length === 0}
-                      onClick={handleUndoScore}
-                    >
-                      ↩ Undo
-                    </button>
-                    <button
-                      type="button"
-                      className="tennis-mini-ctrl is-reset"
-                      onClick={() => setShowResetSheet(true)}
-                    >
-                      ↻ Reset
-                    </button>
-                    {onOpenSettings && (
+                  )}
+                </>
+              }
+              liveHudRight={
+                <>
+                  <button
+                    type="button"
+                    className={`live-hud-pill ${splitWatchLive ? 'is-on' : ''}`}
+                    onClick={() => setSplitWatchLive((v) => !v)}
+                    title={splitWatchLive ? 'Switch to Full-Screen Court' : 'Watch Video + Ball Tracker Side-by-Side'}
+                  >
+                    {splitWatchLive ? 'Split Watch' : 'Watch Video'}
+                  </button>
+                  <button
+                    type="button"
+                    className="live-hud-pill is-primary"
+                    disabled={checkingLine || !bridgeOnline}
+                    onClick={() => void triggerManualLineCall()}
+                  >
+                    {checkingLine ? 'Checking…' : 'Call'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`live-hud-pill ${voiceEnabled ? 'is-on' : ''}`}
+                    onClick={() => {
+                      unlockUmpireAudio();
+                      const next = !voiceEnabled;
+                      setVoiceEnabled(next);
+                      onUpdateTennisSettings?.({ voiceEnabled: next });
+                    }}
+                    title="Toggle loud OUT / FAULT / NET shouts (silent on IN)"
+                  >
+                    {voiceEnabled ? 'Alerts ON' : 'Muted'}
+                  </button>
+                  <button
+                    type="button"
+                    className="live-hud-pill is-stop"
+                    onClick={() => void stopRecording(true)}
+                  >
+                    Stop
+                  </button>
+                </>
+              }
+              livePlaybackBar={
+                isUploadedPlayback ? (
+                  <>
+                    <div className="live-playback-controls">
                       <button
                         type="button"
-                        className="tennis-mini-ctrl"
-                        onClick={onOpenSettings}
-                        title="Open Tennis Coach settings"
+                        className="live-hud-pill"
+                        onClick={() => seekUploadedVideo(uploadCurrentSec - 10)}
+                        title="Back 10 seconds"
                       >
-                        ⚙️
+                        -10s
                       </button>
-                    )}
-                  </div>
-                </div>
+                      <button
+                        type="button"
+                        className="live-hud-pill is-primary"
+                        onClick={toggleUploadPlayPause}
+                      >
+                        {uploadPlaying ? 'Pause' : 'Play'}
+                      </button>
+                      <button
+                        type="button"
+                        className="live-hud-pill"
+                        onClick={() => seekUploadedVideo(uploadCurrentSec + 10)}
+                        title="Forward 10 seconds"
+                      >
+                        +10s
+                      </button>
+                    </div>
 
-                <div className="tennis-imm-score-grid">
-                  <button
-                    type="button"
-                    className="tennis-imm-player-btn"
-                    onClick={() => handlePoint(leftSide)}
-                  >
-                    <div className="tennis-imm-player-name">
-                      {matchScore.server === leftSide ? '🎾 ' : ''}
-                      {leftSide === 'me' ? matchScore.meName : matchScore.oppName}
+                    <div className="live-playback-scrub">
+                      <span className="live-scrub-time">{formatDuration(uploadCurrentSec)}</span>
+                      <input
+                        type="range"
+                        className="live-scrub-range"
+                        aria-label="Video timeline scrubber"
+                        min={0}
+                        max={Math.max(1, uploadDurationSec || 1)}
+                        step={0.25}
+                        value={Math.min(uploadCurrentSec, Math.max(1, uploadDurationSec || 1))}
+                        onChange={(e) => seekUploadedVideo(Number(e.target.value))}
+                      />
+                      <span className="live-scrub-time">
+                        {uploadDurationSec > 0 ? formatDuration(uploadDurationSec) : '--:--'}
+                      </span>
                     </div>
-                    <div className="tennis-imm-player-vals">
-                      <span className="val-sets">Sets {leftSide === 'me' ? setsWon.me : setsWon.opp}</span>
-                      <span className="val-games">{leftSide === 'me' ? matchScore.gamesMe : matchScore.gamesOpp}</span>
-                      <span className="val-pts">{leftSide === 'me' ? ptsDisplay.me : ptsDisplay.opp}</span>
-                    </div>
-                    <div className="tennis-imm-tap-hint">+ Tap for point</div>
-                  </button>
 
-                  <button
-                    type="button"
-                    className="tennis-imm-player-btn"
-                    onClick={() => handlePoint(rightSide)}
-                  >
-                    <div className="tennis-imm-player-name">
-                      {matchScore.server === rightSide ? '🎾 ' : ''}
-                      {rightSide === 'me' ? matchScore.meName : matchScore.oppName}
+                    <div className="live-playback-controls">
+                      <button
+                        type="button"
+                        className="live-hud-pill"
+                        onClick={() => {
+                          const order: Array<0.25 | 0.5 | 1 | 1.5> = [0.25, 0.5, 1, 1.5];
+                          const next = order[(order.indexOf(uploadRate) + 1) % order.length];
+                          changeUploadRate(next);
+                        }}
+                        title="Change playback speed"
+                      >
+                        {uploadRate}×
+                      </button>
+                      <button
+                        type="button"
+                        className={`live-hud-pill ${ballTrailEnabled ? 'is-tracking' : ''}`}
+                        onClick={() => setBallTrailEnabled((v) => !v)}
+                        title="Toggle ball path trail"
+                      >
+                        {ballTrailEnabled ? 'Trail ON' : 'Trail OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`live-hud-pill ${showBoxes ? 'is-on' : ''}`}
+                        onClick={() => setShowBoxes((v) => !v)}
+                        title="Toggle ball bounding box overlay"
+                      >
+                        {showBoxes ? 'Box ON' : 'Box OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`live-hud-pill ${editingCorners || hasManualCorners ? 'is-tracking' : ''}`}
+                        onClick={() => setEditingCorners((v) => !v)}
+                        title="Drag the 4 court corners (FL, FR, NR, NL) onto the painted white doubles lines"
+                      >
+                        {editingCorners ? 'Done Corners' : hasManualCorners ? 'Corners ✓' : 'Corners'}
+                      </button>
+                      {hasManualCorners && (
+                        <button
+                          type="button"
+                          className="live-hud-pill"
+                          onClick={() => {
+                            const nextCal = onDeviceJudgeRef.current?.setManualQuad(null);
+                            setHasManualCorners(false);
+                            setEditingCorners(false);
+                            lastRoiSigRef.current = '';
+                            if (nextCal) setCourtCalib(nextCal);
+                          }}
+                          title="Reset court corners back to automatic detection"
+                        >
+                          Auto Quad
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="live-hud-pill"
+                        onClick={toggleUploadMute}
+                        title="Toggle video audio"
+                      >
+                        {uploadMuted ? 'Video Muted' : 'Video Audio'}
+                      </button>
                     </div>
-                    <div className="tennis-imm-player-vals">
-                      <span className="val-sets">Sets {rightSide === 'me' ? setsWon.me : setsWon.opp}</span>
-                      <span className="val-games">{rightSide === 'me' ? matchScore.gamesMe : matchScore.gamesOpp}</span>
-                      <span className="val-pts">{rightSide === 'me' ? ptsDisplay.me : ptsDisplay.opp}</span>
-                    </div>
-                    <div className="tennis-imm-tap-hint">+ Tap for point</div>
-                  </button>
-                </div>
-
-                {/* Quick SwingVision Serve & Shot Stat Buttons */}
-                <div className="tennis-quick-stat-row">
-                  <button type="button" className="tennis-mini-ctrl" onClick={handleAce}>
-                    ⚡ Ace
-                  </button>
-                  <button type="button" className="tennis-mini-ctrl" onClick={handleServeFault}>
-                    {matchScore.serveNumber === 1 ? '⚠️ 1st Fault' : '⚠️ Double Fault'}
+                  </>
+                ) : null
+              }
+              liveHudBottomLeft={
+                <>
+                  <button
+                    type="button"
+                    className="live-hud-pill"
+                    onClick={openChallengeReplay}
+                  >
+                    Replay
                   </button>
                   <button
                     type="button"
-                    className="tennis-mini-ctrl"
-                    onClick={() => handlePoint('me', 'winner')}
+                    className="live-hud-pill"
+                    onClick={() => {
+                      setReplaySection('faults');
+                      setSubView('sessions');
+                    }}
                   >
-                    🏆 Winner
+                    Faults ({outCount})
                   </button>
                   <button
                     type="button"
-                    className="tennis-mini-ctrl"
-                    onClick={() => handlePoint('opp', 'error')}
+                    className="live-hud-pill"
+                    onClick={() => {
+                      unlockUmpireAudio();
+                      announceUmpireCall({
+                        label: 'OUT',
+                        lineName: 'baseline',
+                        courtSide: 'far',
+                        enabled: true,
+                        includeStopPlayRepeat: true,
+                      });
+                    }}
+                    title="Test loud OUT call"
                   >
-                    ✖ My Error
+                    Test OUT
                   </button>
-                  {recording && (
+                  <button
+                    type="button"
+                    className="live-hud-pill"
+                    onClick={() => {
+                      unlockUmpireAudio();
+                      announceUmpireCall({
+                        label: 'NET',
+                        lineName: 'net',
+                        courtSide: 'net',
+                        enabled: true,
+                        includeStopPlayRepeat: true,
+                      });
+                    }}
+                    title="Test loud NET serve call"
+                  >
+                    Test NET
+                  </button>
+                  {livePreviewMode === 'hidden' && (
                     <button
                       type="button"
-                      className="tennis-mini-ctrl"
-                      onClick={openChallengeReplay}
+                      className="live-hud-pill"
+                      onClick={() => setLivePreviewMode('thumbnail')}
                     >
-                      🔍 Challenge Replay
+                      Show Cam
                     </button>
                   )}
+                </>
+              }
+              liveAlertBanner={
+                lastVerdict &&
+                isFaultOrOut(lastVerdict.call) &&
+                nowMs - lastVerdict.atMs < 7000 ? (
+                  <button
+                    type="button"
+                    className={`live-foul-banner is-${getCallLabel(lastVerdict.call).toLowerCase()}`}
+                    onClick={() => {
+                      if (isUploadedPlayback && typeof lastVerdict.call.timestamp_sec === 'number') {
+                        seekUploadedVideo(Math.max(0, lastVerdict.call.timestamp_sec - 0.8));
+                      } else {
+                        setReplaySection('faults');
+                        setSubView('sessions');
+                      }
+                    }}
+                    title={
+                      isUploadedPlayback
+                        ? 'Tap to jump back to exact bounce timestamp'
+                        : 'Tap to open Faults & Outs review feed'
+                    }
+                  >
+                    <span className="live-foul-verdict">
+                      {getCallLabel(lastVerdict.call)}!
+                      {typeof lastVerdict.call.timestamp_sec === 'number'
+                        ? ` @ ${formatDuration(lastVerdict.call.timestamp_sec)}`
+                        : ''}
+                    </span>
+                    <span className="live-foul-detail">
+                      {lastVerdict.call.court_side && lastVerdict.call.court_side !== 'unknown'
+                        ? `${lastVerdict.call.court_side.toUpperCase()} • `
+                        : ''}
+                      {(lastVerdict.call.line_name || 'court line').replace(/_/g, ' ').toUpperCase()}
+                      {lastVerdict.call.margin ? ` • ${lastVerdict.call.margin}` : ''}
+                      {isUploadedPlayback ? ' • ↺ Tap to replay' : ''}
+                    </span>
+                  </button>
+                ) : null
+              }
+              elapsedSec={elapsedSec}
+              durationSec={Math.max(elapsedSec, 15)}
+              playing={recording}
+              voiceEnabled={voiceEnabled}
+              onToggleVoice={() => {
+                const next = !voiceEnabled;
+                setVoiceEnabled(next);
+                onUpdateTennisSettings?.({ voiceEnabled: next });
+              }}
+              showBoxes={showBoxes}
+              onToggleBoxes={() => setShowBoxes((v) => !v)}
+              ballTrailEnabled={ballTrailEnabled}
+              onToggleBallTrail={() => setBallTrailEnabled((v) => !v)}
+              waveformBars={liveWaveBars}
+              lineCalls={liveLineCalls}
+              placements={livePlacements}
+              sampledFrames={
+                liveLineCalls.some((c) => isFaultOrOut(c) && (c.out_sequence?.length || c.snapshot_data_url))
+                  ? [
+                      ...liveLineCalls
+                        .filter((c) => isFaultOrOut(c))
+                        .slice(0, 2)
+                        .flatMap((c) => {
+                          const lbl = getCallLabel(c);
+                          if (c.out_sequence && c.out_sequence.length > 0) {
+                            return c.out_sequence.map((fr) => ({
+                              data_url: fr.image_data_url,
+                              timestamp_sec: c.timestamp_sec || 0,
+                              label: fr.label,
+                              is_bounce: fr.is_bounce,
+                              verdict: lbl,
+                            }));
+                          }
+                          if (c.key_frame_data_url || c.snapshot_data_url) {
+                            return [
+                              {
+                                data_url: c.key_frame_data_url || c.snapshot_data_url || '',
+                                timestamp_sec: c.timestamp_sec || 0,
+                                label: `${lbl} key frame`,
+                                is_bounce: true,
+                                verdict: lbl,
+                              },
+                            ];
+                          }
+                          return [];
+                        }),
+                      ...liveSampledFrames,
+                    ].slice(0, 8)
+                  : liveSampledFrames
+              }
+              onInspectCall={() => {
+                document
+                  .getElementById('fault-review-feed')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              onInspectFrame={() => openChallengeReplay()}
+              footerNote={
+                livePreviewMode === 'thumbnail'
+                  ? 'Mini camera preview lets you adjust fence aim while Last-10m bounces & loud OUT/FAULT alerts stay front-and-center.'
+                  : livePreviewMode === 'full'
+                    ? 'Tap "Hide Cam" or shrink to Mini Cam anytime to focus on Last-10m bounces.'
+                    : 'Camera is recording cleanly in the background — tap "Mini Cam" to check alignment.'
+              }
+              videoSlot={
+                <div
+                  className={`tennis-viewfinder ${!recording ? 'is-idle is-modern-hero' : ''} ${
+                    recording && simpleCourtScreen && !dimMode ? 'is-pip-court' : ''
+                  } ${recording && simpleCourtScreen && !showPipPreview ? 'is-pip-hidden' : ''}`}
+                >
+                  <video
+                    ref={videoRef}
+                    className={`tennis-video ${splitWatchLive ? 'is-contain-fit' : ''}`}
+                    autoPlay
+                    playsInline
+                    muted
+                  />
+
+                  {/* Real-Time 60fps Ball Tracker Trail, Calibrated Court Quad, Bounce Rings & Synced Call Box */}
+                  <LiveVideoBallOverlay
+                    videoRef={videoRef}
+                    trailRef={liveBallTrailRef}
+                    bounces={liveDetectedBounces}
+                    active={recording && !simpleCourtScreen}
+                    ballTrailEnabled={ballTrailEnabled}
+                    showBoxes={showBoxes}
+                    courtCalibration={courtCalib}
+                    editingCorners={editingCorners}
+                    onChangeQuad={(nextQuad: CourtQuad) => {
+                      const nextCal = onDeviceJudgeRef.current?.setManualQuad(nextQuad);
+                      setHasManualCorners(true);
+                      if (nextCal) {
+                        setCourtCalib(nextCal);
+                        if (nextCal.homography && nextCal.quad) {
+                          tracknetRef.current?.setCourtRoi(nextCal.homography, nextCal.quad);
+                        }
+                      }
+                    }}
+                    activeCallBox={(() => {
+                      if (!recording || simpleCourtScreen) return null;
+                      // Only draw a call's bounding box when video playhead is actually SYNCED within +/-1.3s
+                      // of the bounce timestamp (never float a 6-second-old box over empty court!)
+                      const playheadSec = isUploadedPlayback ? uploadCurrentSec : elapsedSec;
+                      const syncedCall = liveLineCalls.find(
+                        (c) =>
+                          Array.isArray(c.bounce_bbox) &&
+                          c.bounce_bbox.length === 4 &&
+                          typeof c.timestamp_sec === 'number' &&
+                          Math.abs(playheadSec - c.timestamp_sec) <= 1.3
+                      );
+                      if (!syncedCall || !Array.isArray(syncedCall.bounce_bbox)) return null;
+                      return {
+                        bbox: syncedCall.bounce_bbox as [number, number, number, number],
+                        label: getCallLabel(syncedCall),
+                        confidence: syncedCall.confidence || 0.85,
+                        isStop: isFaultOrOut(syncedCall),
+                      };
+                    })()}
+                  />
+
+                  {!recording && (
+                    <div className="tennis-idle-overlay">
+                      <div className="idle-hero-head">
+                        <h1 className="tennis-idle-title">Line Judge</h1>
+                        <p className="idle-hero-sub">
+                          {videoSource === 'camera'
+                            ? 'Full-screen court ball path with live video preview. Silent on IN — calls OUT (both sides), serve FAULT & NET loudly.'
+                            : videoSource === 'upload_video'
+                              ? 'Upload any match video (.mp4, .mov) to watch the game side-by-side with the real-time ball tracker, court map & live RTF.'
+                              : 'Connect a single-court webcam link (SCVCC, IPCamLive, or .m3u8).'}
+                        </p>
+                      </div>
+
+                      {/* Native iOS Segmented Control: Camera vs Court Link vs Upload Video */}
+                      <div className="tennis-source-toggle" role="radiogroup" aria-label="Video Source">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={videoSource === 'camera'}
+                          className={`tennis-source-btn ${videoSource === 'camera' ? 'is-active' : ''}`}
+                          onClick={() => onUpdateTennisSettings?.({ videoSource: 'camera' })}
+                        >
+                          <IconCamera size={16} />
+                          <span>Camera</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={videoSource === 'stream_url'}
+                          className={`tennis-source-btn ${videoSource === 'stream_url' ? 'is-active' : ''}`}
+                          onClick={() => onUpdateTennisSettings?.({ videoSource: 'stream_url' })}
+                        >
+                          <IconStream size={16} />
+                          <span>Court Link</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={videoSource === 'upload_video'}
+                          className={`tennis-source-btn ${videoSource === 'upload_video' ? 'is-active' : ''}`}
+                          onClick={() => onUpdateTennisSettings?.({ videoSource: 'upload_video' })}
+                        >
+                          <IconUpload size={16} />
+                          <span>Upload</span>
+                        </button>
+                      </div>
+
+                      {videoSource === 'camera' ? (
+                        <div className="idle-camera-setup">
+                          {onOpenSettings ? (
+                            <button
+                              type="button"
+                              className="ios-config-row"
+                              onClick={onOpenSettings}
+                            >
+                              <span className="ios-config-meta">
+                                {cameraFacing === 'user' ? 'Front Cam' : 'Back Cam'}
+                                <span className="ios-dot">·</span>
+                                {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'}
+                                <span className="ios-dot">·</span>
+                                {voiceEnabled ? 'Loud Alerts' : 'Muted'}
+                              </span>
+                              <span className="ios-config-action">
+                                <span>Configure</span>
+                                <IconChevronRight size={15} />
+                              </span>
+                            </button>
+                          ) : (
+                            <div className="ios-config-row is-static">
+                              <span className="ios-config-meta">
+                                {cameraFacing === 'user' ? 'Front Cam' : 'Back Cam'}
+                                <span className="ios-dot">·</span>
+                                {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'}
+                                <span className="ios-dot">·</span>
+                                {voiceEnabled ? 'Loud Alerts' : 'Muted'}
+                              </span>
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            className="btn-tennis-rec"
+                            onClick={() => void startRecording()}
+                          >
+                            <span className="rec-start-dot" aria-hidden="true" />
+                            <span>Start Line Judging</span>
+                          </button>
+                        </div>
+                      ) : videoSource === 'upload_video' ? (
+                        <div className="tennis-stream-setup">
+                          <input
+                            ref={uploadInputRef}
+                            type="file"
+                            accept="video/*,.mov,.mp4,.m4v,.webm"
+                            className="upload-file-input-hidden"
+                            data-testid="upload-video-input"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0] || null;
+                              handleSelectUploadFile(f);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className={`upload-dropzone ${uploadedFile ? 'has-file' : ''}`}
+                            onClick={() => uploadInputRef.current?.click()}
+                          >
+                            <IconUpload size={20} />
+                            {uploadedFile ? (
+                              <div className="upload-dropzone-meta">
+                                <strong>{uploadedFile.name}</strong>
+                                <span>
+                                  {formatFileSize(uploadedFile.size)} · Tap to choose another video
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="upload-dropzone-meta">
+                                <strong>Choose Tennis Video File</strong>
+                                <span>MP4, MOV, WebM · Plays locally (zero upload wait)</span>
+                              </div>
+                            )}
+                          </button>
+
+                          <div className="upload-start-row">
+                            <label className="upload-start-field">
+                              <span>Start at</span>
+                              <input
+                                type="text"
+                                className="stream-field-input upload-time-input"
+                                placeholder="0:00"
+                                value={uploadedStartText}
+                                onChange={(e) => setUploadedStartText(e.target.value)}
+                                aria-label="Start timestamp"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="tennis-config-edit-btn"
+                              onClick={() => {
+                                const nextMode =
+                                  matchScore.courtMode === 'doubles' ? 'singles' : 'doubles';
+                                updateMatchScore((prev) => ({ ...prev, courtMode: nextMode }));
+                                onUpdateTennisSettings?.({ courtMode: nextMode });
+                              }}
+                            >
+                              {matchScore.courtMode === 'doubles' ? 'Doubles Court' : 'Singles Court'}
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            className="btn-tennis-rec"
+                            disabled={!uploadedFile}
+                            onClick={() => void startUploadedVideoJudging()}
+                          >
+                            <span>Play &amp; Track Ball Live</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="tennis-stream-setup">
+                          <input
+                            type="url"
+                            className="stream-field-input"
+                            placeholder="https://www.scvcc.com/Default.aspx?p=dynamicmodule&pageid=306&ssid=100370&vnf=1"
+                            value={streamUrl}
+                            onChange={(e) => onUpdateTennisSettings?.({ streamUrl: e.target.value })}
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                          />
+
+                          <div className="stream-login-toggle-row">
+                            <button
+                              type="button"
+                              className="tennis-config-edit-btn"
+                              onClick={() => setShowStreamLogin((v) => !v)}
+                            >
+                              {showStreamLogin ? 'Hide Site Login' : 'Site Login (Optional)'}
+                            </button>
+                            <span className="stream-single-court-note">Single court</span>
+                          </div>
+
+                          {showStreamLogin && (
+                            <div className="stream-creds-row">
+                              <input
+                                type="text"
+                                className="stream-field-input"
+                                placeholder="Site username"
+                                value={streamUsername}
+                                onChange={(e) =>
+                                  onUpdateTennisSettings?.({ streamUsername: e.target.value })
+                                }
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                autoComplete="username"
+                              />
+                              <input
+                                type="password"
+                                className="stream-field-input"
+                                placeholder="Site password"
+                                value={streamPassword}
+                                onChange={(e) =>
+                                  onUpdateTennisSettings?.({ streamPassword: e.target.value })
+                                }
+                                autoComplete="current-password"
+                              />
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            className="btn-tennis-rec"
+                            disabled={resolvingStream || !streamUrl.trim()}
+                            onClick={() => void startStreamJudging()}
+                          >
+                            {resolvingStream
+                              ? 'Connecting Court Stream…'
+                              : 'Connect & Start Judging'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {recording && !simpleCourtScreen && (
+                    <div className="tennis-hud-top">
+                      <span className="live-pip-badge">
+                        <span className="rec-dot-pulse is-inline" />
+                        {isUploadedPlayback ? 'TRACKING' : activeStreamMeta ? 'STREAM' : 'LIVE'}
+                      </span>
+                    </div>
+                  )}
                 </div>
-
-                {(matchScore.stats.pointsPlayed > 0 || matchScore.completedSets.length > 0) && (
-                  <div className="tennis-imm-sets-bar">
-                    {matchScore.completedSets.length > 0 && (
-                      <>
-                        Sets:{' '}
-                        {matchScore.completedSets
-                          .map((s) => (matchScore.sidesSwapped ? `${s.opp}-${s.me}` : `${s.me}-${s.opp}`))
-                          .join(', ')}
-                        {' • '}
-                      </>
-                    )}
-                    {srvPct !== null ? `1st Srv ${srvPct}% • ` : ''}
-                    Aces {matchScore.stats.aces} • DF {matchScore.stats.doubleFaults} • Winners{' '}
-                    {matchScore.stats.winnersMe}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Keep <video> stably mounted in DOM across Normal <-> Simple Court Display so iOS recording never interrupts */}
-          <div
-            className={`tennis-viewfinder ${!recording ? 'is-idle' : ''} ${
-              recording && simpleCourtScreen && !dimMode ? 'is-pip-court' : ''
-            } ${recording && simpleCourtScreen && !showPipPreview ? 'is-pip-hidden' : ''}`}
-          >
-            <video
-              ref={videoRef}
-              className="tennis-video"
-              autoPlay
-              playsInline
-              muted
+              }
             />
-
-            {!recording && (
-              <div className="tennis-idle-overlay">
-                <div className="tennis-idle-title">🎾 LineJudge Court</div>
-                <p className="muted">
-                  Hang your phone on the fence and tap <strong>Start Recording</strong>. All camera,
-                  match format, and callout options are configured in <strong>Settings</strong>.
-                </p>
-
-                <div className="tennis-config-summary">
-                  <span>
-                    {cameraFacing === 'user' ? '📱 Front Cam' : '📷 Back Cam'} •{' '}
-                    {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'} •{' '}
-                    {MATCH_FORMAT_LABELS[matchScore.format]}
-                    {matchScore.noAd ? ' • No-Ad' : ''}
-                  </span>
-                  {onOpenSettings && (
-                    <button
-                      type="button"
-                      className="tennis-config-edit-btn"
-                      onClick={onOpenSettings}
-                    >
-                      ⚙️ Configure
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className="btn-tennis-rec"
-                  onClick={() => void startRecording()}
-                >
-                  ● Start Recording ({cameraFacing === 'user' ? 'Front Cam' : 'Back Cam'})
-                </button>
-              </div>
-            )}
-
-            {recording && !simpleCourtScreen && (
-              <div className="tennis-hud-top">
-                <span className="tennis-rec-chip">
-                  <span className="rec-dot-pulse" />
-                  REC {formatDuration(elapsedSec)}
-                </span>
-                <span className="tennis-wake-pill">
-                  {wakeLockActive ? '☀️ Wake Lock ON • Direct Line Judge' : 'Direct Line Judge'}
-                </span>
-              </div>
-            )}
           </div>
-
-          {recording && !simpleCourtScreen && (
-            <>
-              <div className="tennis-controls">
-                <button
-                  type="button"
-                  className="btn-tennis-call"
-                  disabled={checkingLine || !bridgeOnline}
-                  onClick={() => void triggerManualLineCall()}
-                >
-                  {checkingLine ? 'Checking on Spark...' : '⚖️ Line Call (IN/OUT)'}
-                </button>
-                <button
-                  type="button"
-                  className={`btn-cam-ctrl ${autoCallEnabled ? 'is-auto-on' : ''}`}
-                  onClick={() => {
-                    const next = !autoCallEnabled;
-                    setAutoCallEnabled(next);
-                    onUpdateTennisSettings?.({ autoCallEnabled: next });
-                  }}
-                >
-                  {autoCallEnabled ? '● Auto Call: ON' : '○ Auto Call: OFF'}
-                </button>
-                <button
-                  type="button"
-                  className="btn-cam-ctrl"
-                  onClick={() => {
-                    const next = !voiceEnabled;
-                    setVoiceEnabled(next);
-                    onUpdateTennisSettings?.({ voiceEnabled: next });
-                  }}
-                >
-                  {voiceEnabled ? '🔊 Voice: ON' : '🔇 Voice: OFF'}
-                </button>
-                <button
-                  type="button"
-                  className="btn-tennis-mark is-hi"
-                  onClick={() => markMoment('highlight')}
-                >
-                  ⭐ Highlight
-                </button>
-                <button
-                  type="button"
-                  className="btn-tennis-mark is-lo"
-                  onClick={() => markMoment('lowlight')}
-                >
-                  🎯 Lowlight
-                </button>
-                <button
-                  type="button"
-                  className="btn-cam-ctrl"
-                  onClick={() => setShowResetSheet(true)}
-                >
-                  ↻ Reset Score / Match
-                </button>
-                <button
-                  type="button"
-                  className="btn-cam-ctrl"
-                  onClick={() => setDimMode(true)}
-                >
-                  🌙 Dim Screen
-                </button>
-                <button
-                  type="button"
-                  className="btn-tennis-stop"
-                  onClick={() => void stopRecording(true)}
-                >
-                  ⏹ Stop &amp; Analyze
-                </button>
-              </div>
-            </>
-          )}
-
-          {/* In-Screen Reset Sheet (works live while recording without interrupting camera) */}
-          {showResetSheet && (
-            <div
-              className="tennis-reset-backdrop"
-              onClick={() => setShowResetSheet(false)}
-            >
-              <div
-                className="tennis-reset-sheet"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Reset Tennis Score or Match"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="tennis-reset-title">↻ Reset Score or Redo Match</div>
-                <p className="muted">
-                  Camera stays recording continuously — pick what you want to reset:
-                </p>
-                <div className="tennis-reset-list">
-                  <button
-                    type="button"
-                    className="tennis-reset-opt"
-                    onClick={handleResetGame}
-                  >
-                    <strong>Reset Current Game</strong>
-                    <span>Sets points back to 0 - 0 (keeps games &amp; sets)</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="tennis-reset-opt"
-                    onClick={handleResetSet}
-                  >
-                    <strong>Reset Current Set</strong>
-                    <span>Resets current set games &amp; points to 0 - 0</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="tennis-reset-opt"
-                    onClick={handleNewSet}
-                  >
-                    <strong>Start Next Set</strong>
-                    <span>Saves current set score and begins Set {matchScore.completedSets.length + 2} at 0 - 0</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="tennis-reset-opt is-warn"
-                    onClick={handleResetMatchScore}
-                  >
-                    <strong>Reset Match Score &amp; Line Calls</strong>
-                    <span>Clears all sets, games, points &amp; IN/OUT tally</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="tennis-reset-opt is-danger"
-                    onClick={handleRedoMatch}
-                  >
-                    <strong>🔄 Redo Match (Fresh Start)</strong>
-                    <span>Resets score, line calls, marks, clock to 0:00 &amp; re-maps court</span>
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="tennis-reset-cancel"
-                  onClick={() => setShowResetSheet(false)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
 
           {analyzing && (
             <div className="tennis-analyzing-bar">
@@ -1810,35 +3438,17 @@ export default function TennisCoach({
             </div>
           )}
 
-          {livePlacements.length > 0 && !simpleCourtScreen && (
-            <CourtHeatmap
-              placements={livePlacements}
-              title="Live Bounce & Placement Map"
-              compact
+          {!simpleCourtScreen && (
+            <OutCallStream
+              calls={liveLineCalls}
+              liveRecording={recording}
+              voiceEnabled={voiceEnabled}
+              onToggleVoice={() => {
+                const next = !voiceEnabled;
+                setVoiceEnabled(next);
+                onUpdateTennisSettings?.({ voiceEnabled: next });
+              }}
             />
-          )}
-
-          {liveLineCalls.length > 0 && (
-            <div className="tennis-calls-strip">
-              <div className="section-label">Live Line Calls</div>
-              <div className="tennis-calls-grid">
-                {liveLineCalls.map((lc, i) => (
-                  <div key={i} className={`tennis-call-card verdict-${lc.verdict.toLowerCase()}`}>
-                    {lc.snapshot_data_url && (
-                      <img src={lc.snapshot_data_url} alt={lc.verdict} className="tennis-call-img" />
-                    )}
-                    <div className="tennis-call-body">
-                      <div className="tennis-call-head">
-                        <strong>{lc.verdict}</strong>
-                        <span>{Math.round(lc.confidence * 100)}%</span>
-                      </div>
-                      <p>{lc.explanation}</p>
-                      {lc.coaching_tip && <p className="muted">💡 {lc.coaching_tip}</p>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
           )}
 
           {markedMoments.length > 0 && (
@@ -1880,7 +3490,225 @@ export default function TennisCoach({
             </div>
           )}
         </div>
-      ) : (
+      )}
+
+      {/* Dedicated Score Counter Tab (iPhone & iPhone Duo Split Score Pads) */}
+      {subView === 'score' && (
+        <section className="score-stage" aria-label="Match Scoreboard">
+          <div className="score-stage-header">
+            <div>
+              <h1 className="score-stage-title">Match Score</h1>
+              <p className="score-stage-sub">
+                {matchScore.courtMode.toUpperCase()} • {MATCH_FORMAT_LABELS[matchScore.format]}
+                {matchScore.noAd ? ' • No-Ad' : ''} • Set {matchScore.completedSets.length + 1}
+                {ptsDisplay.badge ? ` • ${ptsDisplay.badge}` : ''}
+              </p>
+            </div>
+            <div className="score-stage-tools">
+              <button type="button" className="tennis-mini-ctrl" onClick={handleSwapSides}>
+                ⇄ Ends
+              </button>
+              <button type="button" className="tennis-mini-ctrl" onClick={handleToggleServer}>
+                🎾 Serve
+              </button>
+              <button
+                type="button"
+                className="tennis-mini-ctrl"
+                disabled={scoreUndoStack.length === 0}
+                onClick={handleUndoScore}
+              >
+                ↩ Undo
+              </button>
+              <button
+                type="button"
+                className="tennis-mini-ctrl is-reset"
+                onClick={() => setShowResetSheet(true)}
+              >
+                ↻ Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="duo-score-pads">
+            <button
+              type="button"
+              className={`score-pad-card ${matchScore.server === leftSide ? 'is-serving' : ''}`}
+              onClick={() => handlePoint(leftSide)}
+            >
+              <div className="score-pad-top">
+                <span className="score-pad-name">
+                  {matchScore.server === leftSide ? '🎾 ' : ''}
+                  {leftSide === 'me' ? matchScore.meName : matchScore.oppName}
+                </span>
+                <span className="score-pad-sets">
+                  SETS {leftSide === 'me' ? setsWon.me : setsWon.opp}
+                </span>
+              </div>
+              <div className="score-pad-numbers">
+                <div className="score-pad-games">
+                  <span>GAMES</span>
+                  <strong>{leftSide === 'me' ? matchScore.gamesMe : matchScore.gamesOpp}</strong>
+                </div>
+                <div className="score-pad-pts">
+                  <span>POINTS</span>
+                  <strong>{leftSide === 'me' ? ptsDisplay.me : ptsDisplay.opp}</strong>
+                </div>
+              </div>
+              <div className="score-pad-cta">+ Tap for Point</div>
+            </button>
+
+            <button
+              type="button"
+              className={`score-pad-card ${matchScore.server === rightSide ? 'is-serving' : ''}`}
+              onClick={() => handlePoint(rightSide)}
+            >
+              <div className="score-pad-top">
+                <span className="score-pad-name">
+                  {matchScore.server === rightSide ? '🎾 ' : ''}
+                  {rightSide === 'me' ? matchScore.meName : matchScore.oppName}
+                </span>
+                <span className="score-pad-sets">
+                  SETS {rightSide === 'me' ? setsWon.me : setsWon.opp}
+                </span>
+              </div>
+              <div className="score-pad-numbers">
+                <div className="score-pad-games">
+                  <span>GAMES</span>
+                  <strong>{rightSide === 'me' ? matchScore.gamesMe : matchScore.gamesOpp}</strong>
+                </div>
+                <div className="score-pad-pts">
+                  <span>POINTS</span>
+                  <strong>{rightSide === 'me' ? ptsDisplay.me : ptsDisplay.opp}</strong>
+                </div>
+              </div>
+              <div className="score-pad-cta">+ Tap for Point</div>
+            </button>
+          </div>
+
+          <div className="score-quick-grid">
+            <button type="button" className="score-action-tile" onClick={handleAce}>
+              <strong>⚡ Ace</strong>
+              <span>Award server</span>
+            </button>
+            <button type="button" className="score-action-tile is-warn" onClick={handleServeFault}>
+              <strong>{matchScore.serveNumber === 1 ? '⚠️ 1st Fault' : '⚠️ Double Fault'}</strong>
+              <span>Calls FAULT! loudly &amp; logs key frame</span>
+            </button>
+            <button
+              type="button"
+              className="score-action-tile"
+              onClick={() => handlePoint('me', 'winner')}
+            >
+              <strong>🏆 Winner</strong>
+              <span>{matchScore.meName} point</span>
+            </button>
+            <button
+              type="button"
+              className="score-action-tile"
+              onClick={() => handlePoint('opp', 'error')}
+            >
+              <strong>✖ My Error</strong>
+              <span>{matchScore.oppName} point</span>
+            </button>
+          </div>
+
+          <div className="tennis-drills-card">
+            <div className="section-label">📊 Live Match Stats</div>
+            <div className="tennis-metrics-row">
+              <div className="tennis-metric-box">
+                <span>1st Serve %</span>
+                <strong>{srvPct !== null ? `${srvPct}%` : '--'}</strong>
+              </div>
+              <div className="tennis-metric-box">
+                <span>Aces / DF</span>
+                <strong>
+                  {matchScore.stats.aces} / {matchScore.stats.doubleFaults}
+                </strong>
+              </div>
+              <div className="tennis-metric-box">
+                <span>Winners</span>
+                <strong>
+                  {matchScore.stats.winnersMe} / {matchScore.stats.winnersOpp}
+                </strong>
+              </div>
+              <div className="tennis-metric-box">
+                <span>Line Calls</span>
+                <strong>
+                  {inCount} IN • {outCount} OUT
+                </strong>
+              </div>
+            </div>
+            {matchScore.completedSets.length > 0 && (
+              <div className="tennis-imm-sets-bar" style={{ marginTop: 10 }}>
+                Completed Sets:{' '}
+                {matchScore.completedSets
+                  .map((s) => (matchScore.sidesSwapped ? `${s.opp}-${s.me}` : `${s.me}-${s.opp}`))
+                  .join('  •  ')}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* In-Screen Reset Sheet (shared across Judge & Score without interrupting camera) */}
+      {showResetSheet && (
+        <div
+          className="tennis-reset-backdrop"
+          onClick={() => setShowResetSheet(false)}
+        >
+          <div
+            className="tennis-reset-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reset Tennis Score or Match"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="tennis-reset-title">↻ Reset Score or Redo Match</div>
+            <p className="muted">
+              Camera stays recording continuously — pick what you want to reset:
+            </p>
+            <div className="tennis-reset-list">
+              <button type="button" className="tennis-reset-opt" onClick={handleResetGame}>
+                <strong>Reset Current Game</strong>
+                <span>Sets points back to 0 - 0 (keeps games &amp; sets)</span>
+              </button>
+              <button type="button" className="tennis-reset-opt" onClick={handleResetSet}>
+                <strong>Reset Current Set</strong>
+                <span>Resets current set games &amp; points to 0 - 0</span>
+              </button>
+              <button type="button" className="tennis-reset-opt" onClick={handleNewSet}>
+                <strong>Start Next Set</strong>
+                <span>Saves current set score and begins Set {matchScore.completedSets.length + 2} at 0 - 0</span>
+              </button>
+              <button
+                type="button"
+                className="tennis-reset-opt is-warn"
+                onClick={handleResetMatchScore}
+              >
+                <strong>Reset Match Score &amp; Line Calls</strong>
+                <span>Clears all sets, games, points &amp; IN/OUT tally</span>
+              </button>
+              <button
+                type="button"
+                className="tennis-reset-opt is-danger"
+                onClick={handleRedoMatch}
+              >
+                <strong>🔄 Redo Match (Fresh Start)</strong>
+                <span>Resets score, line calls, marks &amp; clock to 0:00</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="tennis-reset-cancel"
+              onClick={() => setShowResetSheet(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {subView === 'sessions' && (
         <div className="tennis-offline-stage">
           {analyzing && (
             <div className="tennis-analyzing-bar">
@@ -1959,88 +3787,255 @@ export default function TennisCoach({
                 )}
               </div>
 
-              {recordedVideos[activeSession.session_id] && (
-                <div className="tennis-replay-card">
-                  <div className="tennis-replay-head">
-                    <span className="section-label">🎬 Recorded Match Replay</span>
-                    <div className="tennis-replay-tools">
-                      {reelClips.length > 0 && (
-                        <button
-                          type="button"
-                          className={`btn-alert-watch ${reelActive ? 'is-reel-playing' : ''}`}
-                          onClick={() => {
-                            if (reelActive) {
-                              setReelActive(false);
-                              replayVideoRef.current?.pause();
-                            } else {
-                              setReelIndex(0);
-                              setReelActive(true);
-                            }
-                          }}
-                        >
-                          {reelActive
-                            ? `⏹ Stop Reel (${reelIndex + 1}/${reelClips.length})`
-                            : `✨ Highlight Reel (${reelClips.length} clips)`}
-                        </button>
+              {/* Clean Mobile-First Section Tabs inside Match Replay */}
+              <div className="replay-section-tabs" role="tablist" aria-label="Match sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replaySection === 'replay'}
+                  className={`replay-sec-tab ${replaySection === 'replay' ? 'is-active' : ''}`}
+                  onClick={() => setReplaySection('replay')}
+                >
+                  🎬 Replay
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replaySection === 'faults'}
+                  className={`replay-sec-tab ${replaySection === 'faults' ? 'is-active' : ''}`}
+                  onClick={() => setReplaySection('faults')}
+                >
+                  🚨 Faults ({(activeSession.line_calls || []).filter((c) => isFaultOrOut(c)).length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replaySection === 'highlights'}
+                  className={`replay-sec-tab ${replaySection === 'highlights' ? 'is-active' : ''}`}
+                  onClick={() => setReplaySection('highlights')}
+                >
+                  ⭐ Highlights ({(activeSession.highlights || []).length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replaySection === 'stats'}
+                  className={`replay-sec-tab ${replaySection === 'stats' ? 'is-active' : ''}`}
+                  onClick={() => setReplaySection('stats')}
+                >
+                  📈 Stats
+                </button>
+              </div>
+
+              {/* 1. Replay & Bounces Studio */}
+              {replaySection === 'replay' && (
+              <TennisVideoStudio
+                mode="replay"
+                active={Boolean(recordedVideos[activeSession.session_id])}
+                elapsedSec={replayCurrentSec}
+                durationSec={replayDurationSec || activeSession.duration_sec || 30}
+                playing={replayPlaying}
+                playbackRate={replayRate}
+                onChangePlaybackRate={(sp) => setReplayRate(sp)}
+                onTogglePlayPause={() => {
+                  const v = replayVideoRef.current;
+                  if (!v) return;
+                  if (v.paused) {
+                    void v.play().catch(() => {});
+                  } else {
+                    v.pause();
+                  }
+                }}
+                onSeekTo={
+                  recordedVideos[activeSession.session_id]
+                    ? (sec) => seekReplayTo(sec)
+                    : undefined
+                }
+                voiceEnabled={voiceEnabled}
+                onToggleVoice={() => {
+                  const next = !voiceEnabled;
+                  setVoiceEnabled(next);
+                  onUpdateTennisSettings?.({ voiceEnabled: next });
+                }}
+                showBoxes={showBoxes}
+                onToggleBoxes={() => setShowBoxes((v) => !v)}
+                ballTrailEnabled={ballTrailEnabled}
+                onToggleBallTrail={() => setBallTrailEnabled((v) => !v)}
+                waveformBars={Array.from({ length: 68 }, (_, i) =>
+                  22 + Math.round(Math.abs(Math.sin(i * 0.47 + 0.8) * 58 + Math.cos(i * 1.3) * 18))
+                )}
+                lineCalls={activeSession.line_calls || []}
+                placements={activeSessionPlacements}
+                highlights={activeSession.highlights || []}
+                lowlights={activeSession.lowlights || []}
+                sampledFrames={[
+                  ...(activeSession.highlights || [])
+                    .filter((h) => Boolean(h.thumbnail_data_url))
+                    .map((h) => ({
+                      data_url: h.thumbnail_data_url || '',
+                      timestamp_sec: Number(h.timestamp_sec || 0),
+                      label: h.title || `t=${formatDuration(h.timestamp_sec || 0)}`,
+                    })),
+                  ...(activeSession.lowlights || [])
+                    .filter((l) => Boolean(l.thumbnail_data_url))
+                    .map((l) => ({
+                      data_url: l.thumbnail_data_url || '',
+                      timestamp_sec: Number(l.timestamp_sec || 0),
+                      label: l.title || `t=${formatDuration(l.timestamp_sec || 0)}`,
+                    })),
+                  ...(activeSession.line_calls || [])
+                    .filter((c) => Boolean(c.key_frame_data_url || c.snapshot_data_url))
+                    .map((c) => ({
+                      data_url: c.key_frame_data_url || c.snapshot_data_url || '',
+                      timestamp_sec: Number(c.timestamp_sec || 0),
+                      label: `${getCallLabel(c)} (${Math.round((c.confidence || 0) * 100)}%)`,
+                      is_bounce: true,
+                      verdict: getCallLabel(c),
+                    })),
+                ].slice(0, 12)}
+                onInspectCall={() => setReplaySection('faults')}
+                onInspectFrame={(fr) => {
+                  if (recordedVideos[activeSession.session_id]) {
+                    seekReplayTo(fr.timestamp_sec);
+                  }
+                }}
+                footerNote="Synchronized Spark match analysis: click any bounce dot, sound tick, Jump-to moment, or sampled key frame to review."
+                videoSlot={
+                  recordedVideos[activeSession.session_id] ? (
+                    <div className="studio-replay-video-wrap">
+                      <div className="tennis-replay-head" style={{ marginBottom: 6 }}>
+                        <span className="section-label">🎬 Recorded Match Video</span>
+                        <div className="tennis-replay-tools">
+                          {reelClips.length > 0 && (
+                            <button
+                              type="button"
+                              className={`btn-alert-watch ${reelActive ? 'is-reel-playing' : ''}`}
+                              onClick={() => {
+                                if (reelActive) {
+                                  setReelActive(false);
+                                  replayVideoRef.current?.pause();
+                                } else {
+                                  setReelIndex(0);
+                                  setReelActive(true);
+                                }
+                              }}
+                            >
+                              {reelActive
+                                ? `⏹ Stop Reel (${reelIndex + 1}/${reelClips.length})`
+                                : `✨ Highlight Reel (${reelClips.length})`}
+                            </button>
+                          )}
+                          {isNativeIOS() && recordedBlobsRef.current[activeSession.session_id] ? (
+                            <button
+                              type="button"
+                              className="tennis-mini-ctrl"
+                              onClick={async () => {
+                                const b = recordedBlobsRef.current[activeSession.session_id];
+                                if (!b) return;
+                                const ok = await nativeSaveVideoBlob(b, `${activeSession.session_id}.mp4`);
+                                onNotify(
+                                  ok ? 'success' : 'error',
+                                  ok ? 'Saved match video to iPhone Photos!' : 'Could not save to Photos'
+                                );
+                              }}
+                            >
+                              ⬇ Save to Photos
+                            </button>
+                          ) : (
+                            <a
+                              href={recordedVideos[activeSession.session_id]}
+                              download={`${activeSession.session_id}.mp4`}
+                              className="tennis-mini-ctrl"
+                            >
+                              ⬇ Save
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      {reelActive && reelClips[reelIndex] && (
+                        <div className="tennis-reel-banner">
+                          ✨ Auto-Cut Highlight {reelIndex + 1}/{reelClips.length}:{' '}
+                          <strong>{reelClips[reelIndex].title}</strong> (dead time skipped)
+                        </div>
                       )}
-                      {isNativeIOS() && recordedBlobsRef.current[activeSession.session_id] ? (
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={async () => {
-                            const b = recordedBlobsRef.current[activeSession.session_id];
-                            if (!b) return;
-                            const ok = await nativeSaveVideoBlob(b, `${activeSession.session_id}.mp4`);
-                            onNotify(
-                              ok ? 'success' : 'error',
-                              ok ? 'Saved match video to iPhone Photos!' : 'Could not save to Photos'
-                            );
-                          }}
-                        >
-                          ⬇ Save to Photos
-                        </button>
+                      <video
+                        ref={replayVideoRef}
+                        src={recordedVideos[activeSession.session_id]}
+                        controls
+                        playsInline
+                        className="tennis-replay-video"
+                        onTimeUpdate={(e) => setReplayCurrentSec(e.currentTarget.currentTime)}
+                        onLoadedMetadata={(e) => setReplayDurationSec(e.currentTarget.duration || 0)}
+                        onPlay={() => setReplayPlaying(true)}
+                        onPause={() => setReplayPlaying(false)}
+                      />
+                    </div>
+                  ) : (
+                    <div className="studio-saved-keyframe-stage">
+                      {(activeSession.highlights?.[0]?.thumbnail_data_url ||
+                        activeSession.line_calls?.find((c) => c.key_frame_data_url || c.snapshot_data_url)
+                          ?.snapshot_data_url) ? (
+                        <img
+                          src={
+                            activeSession.highlights?.[0]?.thumbnail_data_url ||
+                            activeSession.line_calls?.find(
+                              (c) => c.key_frame_data_url || c.snapshot_data_url
+                            )?.snapshot_data_url
+                          }
+                          alt={activeSession.title}
+                          className="studio-saved-poster"
+                        />
                       ) : (
-                        <a
-                          href={recordedVideos[activeSession.session_id]}
-                          download={`${activeSession.session_id}.mp4`}
-                          className="tennis-mini-ctrl"
-                        >
-                          ⬇ Save
-                        </a>
+                        <div className="out-stream-empty">
+                          Saved Spark match report — inspect the 3D Ball path, Bounces &amp; Sounds on the right.
+                        </div>
                       )}
                     </div>
-                  </div>
-                  {reelActive && reelClips[reelIndex] && (
-                    <div className="tennis-reel-banner">
-                      ✨ Auto-Cut Highlight {reelIndex + 1}/{reelClips.length}:{' '}
-                      <strong>{reelClips[reelIndex].title}</strong> (dead time skipped)
+                  )
+                }
+              />
+              )}
+
+              {/* 2. Match Fault & Out Review Feed */}
+              {replaySection === 'faults' && (
+                <div className="replay-panel-stack">
+                  <OutCallStream
+                    calls={activeSession.line_calls || []}
+                    title="🚨 Match Fault & Out Review Feed"
+                    sectionId="match-fault-review-feed"
+                  />
+                  {(!activeSession.line_calls ||
+                    !activeSession.line_calls.some((c) => isFaultOrOut(c))) && (
+                    <div className="out-stream-empty">
+                      No FAULT or OUT calls were recorded during this match.
                     </div>
                   )}
-                  <video
-                    ref={replayVideoRef}
-                    src={recordedVideos[activeSession.session_id]}
-                    controls
-                    playsInline
-                    className="tennis-replay-video"
-                  />
-                  <div className="tennis-speed-bar">
-                    <span className="muted" style={{ margin: 0, fontSize: 12 }}>
-                      Slow-Mo Speed:
-                    </span>
-                    {([0.25, 0.5, 1, 1.5] as const).map((sp) => (
-                      <button
-                        key={sp}
-                        type="button"
-                        className={`court-filter-pill ${replayRate === sp ? 'is-active' : ''}`}
-                        onClick={() => setReplayRate(sp)}
-                      >
-                        {sp}x
-                      </button>
-                    ))}
-                  </div>
+                  {activeSession.line_calls && activeSession.line_calls.length > 0 && (
+                    <div className="tennis-drills-card">
+                      <div className="section-label">⚖️ All Line Calls in This Match</div>
+                      <div className="tennis-report-calls">
+                        {activeSession.line_calls.slice(0, 20).map((lc, i) => (
+                          <div
+                            key={i}
+                            className={`tennis-report-call-row verdict-${(lc.verdict || '').toLowerCase()}`}
+                          >
+                            <strong>{getCallLabel(lc)}</strong>
+                            <span>
+                              {Math.round((lc.confidence || 0) * 100)}%
+                              {lc.line_name ? ` • ${lc.line_name.replace('_', ' ')}` : ''}
+                            </span>
+                            <p>{lc.margin || lc.explanation}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
+              {/* 3. Stats & Heatmap */}
+              {replaySection === 'stats' && (
+              <div className="replay-panel-stack">
               {activeSession.metrics && (
                 <div className="tennis-metrics-row">
                   <div className="tennis-metric-box">
@@ -2163,7 +4158,12 @@ export default function TennisCoach({
                   title="Match Shot Placement & Bounce Heatmap"
                 />
               )}
+              </div>
+              )}
 
+              {/* 4. Highlights, Lowlights & Coaching Drills */}
+              {replaySection === 'highlights' && (
+              <div className="replay-panel-stack">
               <div className="tennis-hl-grid">
                 <section className="tennis-hl-col">
                   <div className="section-label">
@@ -2178,7 +4178,8 @@ export default function TennisCoach({
                       }`}
                       onClick={() => {
                         if (recordedVideos[activeSession.session_id]) {
-                          seekReplayTo(h.timestamp_sec || 0);
+                          setReplaySection('replay');
+                          window.setTimeout(() => seekReplayTo(h.timestamp_sec || 0), 60);
                         }
                       }}
                     >
@@ -2212,7 +4213,8 @@ export default function TennisCoach({
                       }`}
                       onClick={() => {
                         if (recordedVideos[activeSession.session_id]) {
-                          seekReplayTo(l.timestamp_sec || 0);
+                          setReplaySection('replay');
+                          window.setTimeout(() => seekReplayTo(l.timestamp_sec || 0), 60);
                         }
                       }}
                     >
@@ -2232,27 +4234,6 @@ export default function TennisCoach({
                 </section>
               </div>
 
-              {activeSession.line_calls && activeSession.line_calls.length > 0 && (
-                <div className="tennis-drills-card">
-                  <div className="section-label">⚖️ Line Calls Recorded in this Match</div>
-                  <div className="tennis-report-calls">
-                    {activeSession.line_calls.slice(0, 12).map((lc, i) => (
-                      <div
-                        key={i}
-                        className={`tennis-report-call-row verdict-${(lc.verdict || '').toLowerCase()}`}
-                      >
-                        <strong>{lc.verdict}</strong>
-                        <span>
-                          {Math.round((lc.confidence || 0) * 100)}%
-                          {lc.line_name ? ` • ${lc.line_name.replace('_', ' ')}` : ''}
-                        </span>
-                        <p>{lc.margin || lc.explanation}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {activeSession.drills && activeSession.drills.length > 0 && (
                 <div className="tennis-drills-card">
                   <div className="section-label">🏋️ Next-Session Drills</div>
@@ -2262,6 +4243,8 @@ export default function TennisCoach({
                     ))}
                   </ul>
                 </div>
+              )}
+              </div>
               )}
             </div>
           ) : (

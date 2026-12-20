@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 from pathlib import Path
@@ -194,6 +195,30 @@ class LineJudgeFirestoreBridge:
             self._inflight_chat.add(msg_id)
             self._chat_queue.put_nowait((msg_id, data))
 
+    def _trim_result_for_firestore(self, res: dict[str, Any], max_bytes: int = 720_000) -> dict[str, Any]:
+        """Guarantee Firestore tennis_requests update never exceeds the 1 MiB document limit."""
+        trimmed = dict(res)
+        # Drop duplicate full-frame field when key_frame_data_url already holds the same image
+        if trimmed.get("key_frame_data_url") and trimmed.get("snapshot_data_url") == trimmed.get("key_frame_data_url"):
+            trimmed.pop("snapshot_data_url", None)
+        try:
+            raw_size = len(json.dumps(trimmed, ensure_ascii=False).encode("utf-8"))
+        except Exception:
+            return trimmed
+        if raw_size <= max_bytes:
+            return trimmed
+        # Progressively shrink optional media arrays if oversized
+        seq = trimmed.get("out_sequence")
+        if isinstance(seq, list) and len(seq) > 2:
+            trimmed["out_sequence"] = [f for f in seq if isinstance(f, dict) and f.get("is_bounce")] or seq[:2]
+            raw_size = len(json.dumps(trimmed, ensure_ascii=False).encode("utf-8"))
+        if raw_size > max_bytes:
+            trimmed.pop("out_sequence", None)
+            raw_size = len(json.dumps(trimmed, ensure_ascii=False).encode("utf-8"))
+        if raw_size > max_bytes:
+            trimmed.pop("zoom_crop_data_url", None)
+        return trimmed
+
     async def _tennis_worker(self) -> None:
         while not self._stop_event.is_set():
             req_id, _data = await self._tennis_queue.get()
@@ -203,6 +228,7 @@ class LineJudgeFirestoreBridge:
                     continue
                 kind = str(claimed.get("kind", "")).strip()
                 t0 = time.monotonic()
+                delete_field = self._firestore_mod.DELETE_FIELD
                 if kind == "line_call":
                     res = await self._worker_post(
                         "/tennis/line-call",
@@ -211,16 +237,27 @@ class LineJudgeFirestoreBridge:
                             "session_id": claimed.get("session_id", ""),
                             "question": claimed.get("question", "Was the last ball bounce IN or OUT?"),
                             "court_lines": claimed.get("court_lines"),
+                            "court_mode": claimed.get("court_mode", "singles"),
                             "frames": claimed.get("frames") or [],
+                            "video_data_url": claimed.get("video_data_url", ""),
+                            "stream_url": claimed.get("stream_url", ""),
                             "notify_watch": bool(claimed.get("notify_watch", True)),
                             "auto_watch": bool(claimed.get("auto_watch", False)),
                         },
                         timeout_s=70.0,
                     )
                     ms = int((time.monotonic() - t0) * 1000)
+                    safe_res = self._trim_result_for_firestore(res)
                     await asyncio.to_thread(
                         self.db.collection("tennis_requests").document(req_id).update,
-                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                        {
+                            "status": "done",
+                            "result": safe_res,
+                            "frames": delete_field,
+                            "video_data_url": delete_field,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
                     )
                 elif kind == "analyze_session":
                     sid = str(claimed.get("session_id") or f"ts_{int(time.time())}")
@@ -235,6 +272,7 @@ class LineJudgeFirestoreBridge:
                             "match_score": claimed.get("match_score"),
                             "live_stats": claimed.get("live_stats"),
                             "frames": claimed.get("frames") or [],
+                            "video_data_url": claimed.get("video_data_url", ""),
                             "notify_telegram": True,
                         },
                         timeout_s=115.0,
@@ -248,19 +286,60 @@ class LineJudgeFirestoreBridge:
                     )
                     await asyncio.to_thread(
                         self.db.collection("tennis_requests").document(req_id).update,
-                        {"status": "done", "session_id": sid, "report": report, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                        {
+                            "status": "done",
+                            "session_id": sid,
+                            "report": report,
+                            "frames": delete_field,
+                            "video_data_url": delete_field,
+                            "line_calls": delete_field,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
                     )
                     grade = str(report.get("overall_grade") or "Ready")
                     summary = str(report.get("summary") or "Your match highlights & coaching report are ready.")
                     await self._send_ios_push(f"🎾 LineJudge Report ({grade})", summary, tab="matches", extra={"session_id": sid})
+                elif kind == "resolve_stream":
+                    # Scrub site password from Firestore immediately once claimed in memory
+                    stream_url = str(claimed.get("stream_url") or claimed.get("url") or "").strip()
+                    stream_user = str(claimed.get("stream_username") or "").strip()
+                    stream_pass = str(claimed.get("stream_password") or "")
+                    if stream_pass:
+                        await asyncio.to_thread(
+                            self.db.collection("tennis_requests").document(req_id).update,
+                            {"stream_password": ""},
+                        )
+                    res = await self._worker_post(
+                        "/tennis/resolve-stream",
+                        {
+                            "url": stream_url,
+                            "username": stream_user,
+                            "password": stream_pass,
+                        },
+                        timeout_s=35.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
                 else:
                     raise RuntimeError(f"Unsupported kind: {kind}")
             except Exception as exc:
                 logger.error("Tennis request %s failed: %s", req_id, exc)
-                await asyncio.to_thread(
-                    self.db.collection("tennis_requests").document(req_id).update,
-                    {"status": "error", "error": str(exc)},
-                )
+                try:
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {
+                            "status": "error",
+                            "error": str(exc)[:400],
+                            "frames": self._firestore_mod.DELETE_FIELD,
+                            "video_data_url": self._firestore_mod.DELETE_FIELD,
+                        },
+                    )
+                except Exception:
+                    pass
             finally:
                 self._inflight_tennis.discard(req_id)
                 self._tennis_queue.task_done()
@@ -283,9 +362,15 @@ class LineJudgeFirestoreBridge:
                     },
                     timeout_s=60.0,
                 )
+                safe_res = self._trim_result_for_firestore(res)
                 await asyncio.to_thread(
                     self.db.collection("tennis_live_commands").document(req_id).update,
-                    {"status": "done", "result": res, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    {
+                        "status": "done",
+                        "result": safe_res,
+                        "frames": self._firestore_mod.DELETE_FIELD,
+                        "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                    },
                 )
             except Exception as exc:
                 logger.error("Live watch command %s failed: %s", req_id, exc)

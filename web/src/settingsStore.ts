@@ -1,7 +1,13 @@
 import type { CourtMode, MatchFormat } from './tennisScore';
 
+export type VideoSourceMode = 'camera' | 'stream_url' | 'upload_video';
+
 export interface TennisPreferences {
+  videoSource: VideoSourceMode;
   cameraFacing: 'user' | 'environment';
+  streamUrl: string;
+  streamUsername: string;
+  streamPassword: string;
   courtMode: CourtMode;
   matchFormat: MatchFormat;
   noAd: boolean;
@@ -14,7 +20,11 @@ export interface TennisPreferences {
 const STORAGE_KEY = 'linejudge.prefs.v1';
 
 export const DEFAULT_TENNIS_PREFS: TennisPreferences = {
+  videoSource: 'camera',
   cameraFacing: 'user',
+  streamUrl: '',
+  streamUsername: '',
+  streamPassword: '',
   courtMode: 'singles',
   matchFormat: 'best_of_3',
   noAd: false,
@@ -39,7 +49,16 @@ export function loadTennisPrefs(): TennisPreferences {
     if (!raw) return DEFAULT_TENNIS_PREFS;
     const t = JSON.parse(raw) as Partial<TennisPreferences>;
     return {
+      videoSource:
+        t.videoSource === 'stream_url'
+          ? 'stream_url'
+          : t.videoSource === 'upload_video'
+            ? 'upload_video'
+            : 'camera',
       cameraFacing: t.cameraFacing === 'environment' ? 'environment' : 'user',
+      streamUrl: typeof t.streamUrl === 'string' ? t.streamUrl.trim().slice(0, 2048) : '',
+      streamUsername: typeof t.streamUsername === 'string' ? t.streamUsername.slice(0, 128) : '',
+      streamPassword: typeof t.streamPassword === 'string' ? t.streamPassword.slice(0, 128) : '',
       courtMode: t.courtMode === 'doubles' ? 'doubles' : 'singles',
       matchFormat: VALID_FORMATS.includes(t.matchFormat as MatchFormat)
         ? (t.matchFormat as MatchFormat)

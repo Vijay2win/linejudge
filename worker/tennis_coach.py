@@ -16,12 +16,13 @@ from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
+import time
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     import aiohttp
 
-from imaging import DetectionBox, extract_json_object
+from imaging import DetectionBox, draw_bounding_boxes, extract_json_object, make_web_thumbnail_data_url
 
 logger = logging.getLogger("linejudge.tennis_coach")
 
@@ -49,25 +50,44 @@ COURT_MAP_SYSTEM_PROMPT = (
 )
 
 LINE_CALL_SYSTEM_PROMPT = (
-    "You are an expert tennis chair umpire and SwingVision-style line judge. "
-    "Assess each image directly on its own merit using the REAL painted white court lines visible in the frame "
-    "and the yellow tennis ball's exact bounce spot (plus the zoomed close-up crop if provided).\n"
-    "Determine whether the ball bounced IN (touching or inside the painted white court lines — in tennis, any part of the "
-    "ball touching the white line is IN!), OUT (clearly outside the painted white boundary lines on the outer surround), "
-    "or UNCLEAR (no yellow tennis ball bounce visible).\n"
+    "You are an ultra-strict, zero-false-positive tennis chair umpire and Hawk-Eye-style electronic line judge watching BOTH SIDES of the court "
+    "(near side AND far side baselines, sidelines, service boxes, AND the net cord during serves).\n"
+    "RULE #1 — ZERO HALLUCINATION: A false OUT call ruins a tennis match! "
+    "You MUST actually SEE a distinct round yellow tennis ball clearly visible in the image/video right at its ground bounce (or hitting the net). "
+    "NEVER mistake a player's legs, shoes, racket, shadow, or blank court for a tennis ball! "
+    "If you cannot clearly see the actual yellow tennis ball at the bounce/net moment, you MUST set ball_visible=false and verdict=\"UNCLEAR\".\n"
+    "CRITICAL COURT MODE RULES (check the specified Court Mode carefully!):\n"
+    "- If Court Mode is DOUBLES: the FULL OUTER doubles sidelines (including BOTH doubles alleys, x=0..100) are IN for ALL rally shots! "
+    "NEVER call a rally ball in the doubles alley OUT during doubles! (Only serves must land inside the inner service box.)\n"
+    "- If Court Mode is SINGLES: the INNER singles sidelines (x=13..87) are the boundary; shots landing in the doubles alleys are OUT.\n"
+    "CRITICAL MULTI-BOUNCE / VIDEO RULE: A short video clip may contain 2+ bounces in a rally. "
+    "ALWAYS judge the FINAL / POINT-ENDING bounce in the clip! If a shot bounces IN and the return lob/shot then lands OUT (e.g., on the green outer surround past the near or far baseline/sideline), you MUST call \"OUT\" on that final out-of-bounds bounce!\n"
+    "Determine the exact call:\n"
+    "- \"OUT\": ONLY when the yellow tennis ball is clearly visible bouncing on the outer surround OUTSIDE the active painted white lines on EITHER side "
+    "(near/far baseline or active sideline for the current Singles/Doubles mode). Pay close attention to the court surface color right under the bounce: "
+    "on two-tone courts (e.g. blue inner court vs green outer surround, or red inner court vs gray surround), bouncing on the outer surround past the white baseline or active sideline is OUT! "
+    "In tennis, ANY part of the ball touching the white line is IN! NEVER use \"OUT\" for net hits.\n"
+    "- \"FAULT\": (a) A serve clearly visible missing the target service box on EITHER side, OR "
+    "(b) ANY ball clearly hitting into the net without crossing over (call FAULT with line_name=\"net\", NEVER OUT!).\n"
+    "- \"LET\": A serve clearly clipping the top white net cord while serving and crossing over into the service box. "
+    "Set verdict=\"LET\", shot_type=\"serve\", line_name=\"net\", court_side=\"net\".\n"
+    "- \"IN\": Yellow ball clearly visible bouncing inside or touching the valid painted white lines on either side (silent — never called aloud).\n"
+    "- \"UNCLEAR\": No distinct yellow tennis ball is clearly visible (e.g., walking, between points, empty court, or only players/rackets visible).\n"
     "Return STRICT JSON ONLY:\n"
-    '{"verdict": "IN"|"OUT"|"UNCLEAR", "confidence": 0.0-1.0, "best_frame": 1-based int, '
-    '"bounce_bbox": [x1, y1, x2, y2] or null, "line_name": "baseline"|"sideline"|"service_line"|"unknown", '
+    '{"ball_visible": bool, "verdict": "IN"|"OUT"|"FAULT"|"LET"|"UNCLEAR", "confidence": 0.0-1.0, '
+    '"best_frame": 1-based int, "bounce_sec": number, '
+    '"bounce_bbox": [x1, y1, x2, y2] or null, "line_name": "baseline"|"sideline"|"service_line"|"net"|"unknown", '
+    '"court_side": "near"|"far"|"net"|"unknown", '
     '"shot_type": "forehand"|"backhand"|"serve"|"volley"|"overhead"|"unknown", '
     '"est_speed_mph": int (0 if unknown, else 20..145), '
-    '"court_xy": [x, y] or null (top-down 2D court coords 0..100: x=left-to-right sideline, y=0 far baseline..50 net..100 near baseline), '
-    '"margin": "short phrase e.g. ~2 inches inside baseline or ~3 inches wide", '
-    '"explanation": "one crisp sentence for an Apple Watch & court screen", '
+    '"court_xy": [x, y] or null (top-down 2D court coords 0..100: x=0..100 outer doubles sidelines with singles at 13 & 87; y=0 far baseline..50 net..100 near baseline; use <0 or >100 if outside outer doubles/baselines), '
+    '"margin": "short phrase e.g. ~3 inches past far baseline, wide of doubles sideline, or into the net", '
+    '"explanation": "one crisp sentence describing where the yellow ball actually is", '
     '"coaching_tip": "one short tip based on the shot"}\n'
     "Rules:\n"
-    "- Judge directly from the real painted white lines in the image — never rely on assumptions.\n"
-    "- bounce_bbox is normalized integer 0..1000 [x1, y1, x2, y2] tightly around the ball bounce spot.\n"
-    "- If no ball bounce is visible in the frames (e.g., between points, walking, or empty court), return verdict=\"UNCLEAR\" — never guess a bounce.\n"
+    "- If ball_visible is false, verdict MUST be \"UNCLEAR\" and bounce_bbox MUST be null.\n"
+    "- NEVER call OUT unless you can point directly to the yellow ball clearly outside the active white line on the outer surround.\n"
+    "- NEVER call a net hit OUT — hitting into the net is ALWAYS verdict=\"FAULT\", line_name=\"net\".\n"
     "- Keep reasoning ultra-brief and output valid JSON immediately."
 )
 
@@ -186,6 +206,163 @@ def _parse_court_xy(raw: Any) -> Optional[list[int]]:
         return None
 
 
+def detect_ball_bboxes_across_frames(
+    img_bytes_list: list[bytes],
+    min_ball_pixels: int = 3,
+    max_ball_pixels: int = 180,
+) -> dict[int, tuple[int, int, int, int]]:
+    """Return normalized 0..1000 bboxes for each frame where a moving yellow tennis ball is detected."""
+    if len(img_bytes_list) < 2:
+        return {}
+    try:
+        import io
+        from PIL import Image
+    except ImportError:
+        return {}
+
+    imgs: list[Image.Image] = []
+    for raw in img_bytes_list:
+        try:
+            imgs.append(Image.open(io.BytesIO(raw)).convert("RGB"))
+        except Exception:
+            return {}
+
+    out: dict[int, tuple[int, int, int, int]] = {}
+    for i in range(1, len(imgs)):
+        cur, prev = imgs[i], imgs[i - 1]
+        if cur.size != prev.size:
+            prev = prev.resize(cur.size)
+        w, h = cur.size
+        cpx, ppx = cur.load(), prev.load()
+        pts: list[tuple[int, int]] = []
+        y_start, y_end = int(h * 0.18), int(h * 0.98)
+        x_start, x_end = int(w * 0.02), int(w * 0.98)
+        for y in range(y_start, y_end, 2):
+            for x in range(x_start, x_end, 2):
+                r, g, b = cpx[x, y]
+                pr, pg, pb = ppx[x, y]
+                if (
+                    (abs(r - pr) + abs(g - pg) + abs(b - pb)) > 80
+                    and g > 125
+                    and r > 105
+                    and (g - b) > 32
+                    and (r - b) > 18
+                ):
+                    pts.append((x, y))
+        if min_ball_pixels <= len(pts) <= max_ball_pixels:
+            cx = sum(p[0] for p in pts) // len(pts)
+            cy = sum(p[1] for p in pts) // len(pts)
+            br_x = max(16, int(w * 0.028))
+            br_y = max(16, int(h * 0.04))
+            out[i] = (
+                max(0, min(1000, int(round((cx - br_x) * 1000 / max(1, w))))),
+                max(0, min(1000, int(round((cy - br_y) * 1000 / max(1, h))))),
+                max(0, min(1000, int(round((cx + br_x) * 1000 / max(1, w))))),
+                max(0, min(1000, int(round((cy + br_y) * 1000 / max(1, h))))),
+            )
+    return out
+
+
+def crop_zoom_around_bbox(
+    image_bytes: bytes,
+    bbox: Optional[tuple[int, int, int, int]],
+    label: str = "OUT",
+    confidence: float = 0.0,
+) -> Optional[str]:
+    """Generate a zoomed close-up thumbnail around bounce_bbox with a crisp bounding box drawn."""
+    if not bbox:
+        return None
+    try:
+        import io
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception:
+        return None
+
+    w, h = img.size
+    x1, y1, x2, y2 = bbox
+    cx = int(round(((x1 + x2) / 2.0) * w / 1000.0))
+    cy = int(round(((y1 + y2) / 2.0) * h / 1000.0))
+    rad_x, rad_y = max(48, int(w * 0.16)), max(48, int(h * 0.18))
+    crop_x1, crop_y1 = max(0, cx - rad_x), max(0, cy - rad_y)
+    crop_x2, crop_y2 = min(w, cx + rad_x), min(h, cy + rad_y)
+    cw, ch = max(2, crop_x2 - crop_x1), max(2, crop_y2 - crop_y1)
+    cropped = img.crop((crop_x1, crop_y1, crop_x2, crop_y2))
+    target_w = 480
+    target_h = max(2, int(round(target_w * ch / cw)))
+    cropped = cropped.resize((target_w, target_h))
+
+    # Map original normalized bbox into cropped frame's 0..1000 coordinates
+    px1 = x1 * w / 1000.0
+    py1 = y1 * h / 1000.0
+    px2 = x2 * w / 1000.0
+    py2 = y2 * h / 1000.0
+    local_bbox = (
+        max(0, min(999, int(round((px1 - crop_x1) * 1000.0 / cw)))),
+        max(0, min(999, int(round((py1 - crop_y1) * 1000.0 / ch)))),
+        max(1, min(1000, int(round((px2 - crop_x1) * 1000.0 / cw)))),
+        max(1, min(1000, int(round((py2 - crop_y1) * 1000.0 / ch)))),
+    )
+    buf = io.BytesIO()
+    cropped.save(buf, format="JPEG", quality=88)
+    annotated = draw_bounding_boxes(
+        buf.getvalue(),
+        [DetectionBox(label=label, confidence=confidence, bbox=local_bbox)],
+    )
+    return make_web_thumbnail_data_url(annotated, max_width=480, max_bytes=45_000)
+
+
+def build_out_sequence_frames(
+    decoded_frames: list[tuple[bytes, str]],
+    call: "LineCallResult",
+    max_frames: int = 4,
+) -> list[dict[str, Any]]:
+    """Build a chronological stream of annotated frames with bounding boxes when the ball goes OUT."""
+    if not decoded_frames:
+        return []
+    total = len(decoded_frames)
+    best_idx = max(0, min(total - 1, call.best_frame - 1))
+
+    # Pick a tight window around the bounce apex: [best-2, best-1, best, best+1] (clamped)
+    half_before = min(2, best_idx)
+    start_idx = max(0, best_idx - half_before)
+    end_idx = min(total, start_idx + max_frames)
+    if end_idx - start_idx < max_frames:
+        start_idx = max(0, end_idx - max_frames)
+    indices = list(range(start_idx, end_idx))
+    if best_idx not in indices:
+        indices[-1] = best_idx
+
+    cv_boxes = detect_ball_bboxes_across_frames([f[0] for f in decoded_frames])
+    call_lbl = call.call_label if call.call_label in ("FAULT", "OUT", "NET") else "OUT"
+    sequence: list[dict[str, Any]] = []
+    for idx in indices:
+        raw_bytes, lbl = decoded_frames[idx]
+        is_bounce = idx == best_idx
+        box = (call.bounce_bbox or cv_boxes.get(idx)) if is_bounce else (cv_boxes.get(idx) or call.bounce_bbox)
+        annotated = raw_bytes
+        if box:
+            tag = call_lbl if is_bounce else f"{call_lbl} TRACK"
+            conf = call.confidence if is_bounce else 0.0
+            annotated = draw_bounding_boxes(raw_bytes, [DetectionBox(label=tag, confidence=conf, bbox=box)])
+        thumb = make_web_thumbnail_data_url(annotated, max_width=460, max_bytes=36_000)
+        if not thumb:
+            continue
+        sequence.append(
+            {
+                "frame_index": idx + 1,
+                "label": lbl,
+                "is_bounce": is_bounce,
+                "bbox": list(box) if box else None,
+                "image_data_url": thumb,
+            }
+        )
+    return sequence
+
+
 def select_bounce_frame_and_crop(
     img_bytes_list: list[bytes],
     min_ball_pixels: int = 3,
@@ -238,9 +415,22 @@ def select_bounce_frame_and_crop(
                 ):
                     pts.append((x, y))
         if min_ball_pixels <= len(pts) <= max_ball_pixels:
-            cx = sum(p[0] for p in pts) // len(pts)
-            cy = sum(p[1] for p in pts) // len(pts)
-            candidates.append((i, cx, cy, len(pts)))
+            # Merge 3x3 adjacent 48px cells around the densest cluster so a ball on a cell edge
+            # never splits, while stray distant racket/shoe pixels cannot pull the centroid off-target!
+            cells: dict[tuple[int, int], list[tuple[int, int]]] = {}
+            cell_sz = max(36, int(w * 0.055))
+            for px, py in pts:
+                key = (px // cell_sz, py // cell_sz)
+                cells.setdefault(key, []).append((px, py))
+            best_key = max(cells.keys(), key=lambda k: len(cells[k]))
+            cluster: list[tuple[int, int]] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    cluster.extend(cells.get((best_key[0] + dx, best_key[1] + dy), ()))
+            if len(cluster) >= min_ball_pixels:
+                cx = sum(p[0] for p in cluster) // len(cluster)
+                cy = sum(p[1] for p in cluster) // len(cluster)
+                candidates.append((i, cx, cy, len(cluster)))
 
     if not candidates:
         return len(imgs) // 2, False, None, None
@@ -314,7 +504,7 @@ def _sanitize_shot_placements(raw: Any) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class LineCallResult:
-    verdict: str  # IN | OUT | UNCLEAR
+    verdict: str  # IN | OUT | LET | UNCLEAR
     confidence: float
     best_frame: int
     bounce_bbox: Optional[tuple[int, int, int, int]]
@@ -325,11 +515,46 @@ class LineCallResult:
     shot_type: str = "unknown"
     est_speed_mph: int = 0
     court_xy: Optional[list[int]] = None
+    is_fault: bool = False
+    is_net: bool = False
+    court_side: str = "unknown"  # near | far | net | unknown
+    bounce_sec: float = 0.0
+    analysis_mode: str = "frames"
+
+    @property
+    def call_label(self) -> str:
+        if self.verdict == "LET" or self.is_net:
+            return "NET"
+        if self.verdict == "FAULT" or self.is_fault or self.line_name.lower() == "net":
+            return "FAULT"
+        return self.verdict
+
+    @property
+    def is_stop_call(self) -> bool:
+        return self.verdict in ("OUT", "FAULT", "LET") or self.is_fault or self.is_net
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], frame_count: int = 1) -> "LineCallResult":
         raw_v = str(data.get("verdict", "UNCLEAR")).strip().upper()
-        verdict = raw_v if raw_v in ("IN", "OUT", "UNCLEAR") else "UNCLEAR"
+        # Hard anti-hallucination gate: if the model itself says ball_visible=false, NEVER return IN/OUT/FAULT!
+        if data.get("ball_visible") is False:
+            raw_v = "UNCLEAR"
+        line_name = str(data.get("line_name", "unknown")).strip() or "unknown"
+        is_net_line = line_name.lower() == "net"
+        explicit_fault = raw_v in ("FAULT", "FOUL", "NET_FAULT", "DOUBLE_FAULT") or bool(data.get("is_fault", False))
+        explicit_let = raw_v in ("LET", "NET", "NET_SERVE", "NET_LET") or bool(data.get("is_net", False))
+        if raw_v == "UNCLEAR":
+            verdict = "UNCLEAR"
+            explicit_fault = False
+            explicit_let = False
+        elif explicit_let and not explicit_fault:
+            verdict = "LET"
+        elif explicit_fault or (is_net_line and raw_v == "OUT"):
+            # Net hit is ALWAYS a FAULT/foul, NEVER "OUT"!
+            verdict = "FAULT"
+            explicit_fault = True
+        else:
+            verdict = raw_v if raw_v in ("IN", "OUT", "FAULT", "LET", "UNCLEAR") else "UNCLEAR"
         try:
             conf = max(0.0, min(1.0, float(data.get("confidence", 0.5))))
         except (TypeError, ValueError):
@@ -351,25 +576,63 @@ class LineCallResult:
             if raw_shot in ("forehand", "backhand", "serve", "volley", "overhead", "unknown")
             else "unknown"
         )
+        if verdict == "LET" and line_name == "unknown":
+            line_name = "net"
+        is_net = verdict == "LET"
+        is_fault = (verdict in ("OUT", "FAULT")) and (
+            explicit_fault
+            or verdict == "FAULT"
+            or is_net_line
+            or shot_type == "serve"
+            or "service" in line_name.lower()
+        )
+        if is_fault and verdict == "OUT":
+            verdict = "FAULT"
+        raw_side = str(data.get("court_side", "unknown")).strip().lower()
+        court_xy = _parse_court_xy(data.get("court_xy"))
+        if raw_side in ("near", "far", "net"):
+            court_side = raw_side
+        elif is_net or line_name.lower() == "net":
+            court_side = "net"
+        elif court_xy:
+            court_side = "far" if court_xy[1] < 48 else ("near" if court_xy[1] > 52 else "net")
+        else:
+            court_side = "unknown"
+        try:
+            b_sec = max(0.0, float(data.get("bounce_sec", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            b_sec = 0.0
+        default_lbl = "NET" if is_net else ("FAULT" if is_fault else verdict)
         return cls(
             verdict=verdict,
             confidence=conf,
             best_frame=best,
             bounce_bbox=box_obj.bbox if box_obj else None,
-            line_name=str(data.get("line_name", "unknown")).strip() or "unknown",
+            line_name=line_name,
             margin=str(data.get("margin", "")).strip(),
-            explanation=str(data.get("explanation", "")).strip() or f"Call: {verdict}.",
+            explanation=str(data.get("explanation", "")).strip() or f"Call: {default_lbl}.",
             coaching_tip=str(data.get("coaching_tip", "")).strip(),
             shot_type=shot_type,
             est_speed_mph=_parse_speed_mph(data.get("est_speed_mph", 0)),
-            court_xy=_parse_court_xy(data.get("court_xy")),
+            court_xy=court_xy,
+            is_fault=is_fault,
+            is_net=is_net,
+            court_side=court_side,
+            bounce_sec=round(b_sec, 2),
+            analysis_mode=str(data.get("analysis_mode", "frames")).strip() or "frames",
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "verdict": self.verdict,
+            "is_fault": self.is_fault,
+            "is_net": self.is_net,
+            "call_label": self.call_label,
+            "court_side": self.court_side,
             "confidence": round(self.confidence, 3),
             "best_frame": self.best_frame,
+            "bounce_sec": round(self.bounce_sec, 2),
+            "analysis_mode": self.analysis_mode,
             "bounce_bbox": list(self.bounce_bbox) if self.bounce_bbox else None,
             "line_name": self.line_name,
             "margin": self.margin,
@@ -383,16 +646,16 @@ class LineCallResult:
     def to_detection_boxes(self) -> list[DetectionBox]:
         if not self.bounce_bbox:
             return []
-        lbl = "package" if self.verdict == "IN" else ("person" if self.verdict == "OUT" else "pet")
-        return [DetectionBox(label=lbl, confidence=self.confidence, bbox=self.bounce_bbox)]
+        return [DetectionBox(label=self.call_label, confidence=self.confidence, bbox=self.bounce_bbox)]
 
     def format_watch_message(self) -> str:
-        icon = "✅" if self.verdict == "IN" else ("❌" if self.verdict == "OUT" else "🤔")
+        icon = "✅" if self.verdict == "IN" else ("🚨" if self.is_stop_call else "🤔")
         pct = int(round(self.confidence * 100))
+        side_str = f" [{self.court_side.upper()}]" if self.court_side in ("near", "far", "net") else ""
         margin_str = f" ({self.margin})" if self.margin else ""
         speed_str = f" • ~{self.est_speed_mph} mph" if self.est_speed_mph > 0 else ""
         lines = [
-            f"🎾 LINE CALL: {icon} {self.verdict} ({pct}%){margin_str}{speed_str}",
+            f"🎾 LINE CALL: {icon} {self.call_label}{side_str} ({pct}%){margin_str}{speed_str}",
             self.explanation,
         ]
         if self.coaching_tip:
@@ -532,17 +795,27 @@ def decode_data_url_bytes(data_url: str) -> bytes:
 class SparkTennisCoach:
     """Calls local DGX Spark VLM for real-time line calls and full tennis session analysis."""
 
+    MODEL_CACHE_TTL_SEC = 60.0
+
     def __init__(
         self,
-        spark_url: str,
-        resolve_model_fn,
+        spark_url: str = "",
+        resolve_model_fn=None,
         api_key: str = "",
         max_tokens: int = 4096,
+        *,
+        base_url: str = "",
+        model: str = "",
+        enable_thinking: Optional[bool] = None,
     ) -> None:
-        self.spark_url = spark_url.rstrip("/")
+        self.spark_url = (base_url or spark_url or "http://127.0.0.1:8000").rstrip("/")
         self._resolve_model_fn = resolve_model_fn
         self.api_key = api_key
+        self._pinned_model = model.strip()
+        self.model = self._pinned_model
+        self._model_resolved_at = 0.0
         self.max_tokens = max(4096, max_tokens)
+        self.enable_thinking = enable_thinking
 
     @property
     def _headers(self) -> dict[str, str]:
@@ -550,6 +823,47 @@ class SparkTennisCoach:
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
+
+    @staticmethod
+    def is_qwen_model(model_id: str) -> bool:
+        return "qwen" in (model_id or "").lower()
+
+    async def resolve_model(
+        self, session: aiohttp.ClientSession, *, force_refresh: bool = False
+    ) -> str:
+        if self._pinned_model and not force_refresh:
+            return self._pinned_model
+        now = time.monotonic()
+        if (
+            self.model
+            and not force_refresh
+            and (now - self._model_resolved_at) < self.MODEL_CACHE_TTL_SEC
+        ):
+            return self.model
+        if self._resolve_model_fn is not None:
+            resolved = await self._resolve_model_fn()
+            if resolved:
+                self.model = str(resolved).strip()
+                self._model_resolved_at = now
+                return self.model
+        import aiohttp
+
+        async with session.get(
+            f"{self.spark_url}/v1/models",
+            headers=self._headers,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
+        models = data.get("data") or []
+        if not models or not models[0].get("id"):
+            raise RuntimeError(f"No models reported by Spark VLM at {self.spark_url}/v1/models")
+        new_id = str(models[0]["id"]).strip()
+        if self.model and new_id != self.model:
+            logger.info("Detected Spark VLM model change: %s -> %s", self.model, new_id)
+        self.model = new_id
+        self._model_resolved_at = now
+        return self.model
 
     async def auto_map_court(
         self,
@@ -574,16 +888,21 @@ class SparkTennisCoach:
         court_lines: Optional[dict[str, Any]] = None,
         question: str = "Was the last ball bounce IN or OUT?",
         auto_watch: bool = False,
+        video_data_url: str = "",
+        court_mode: str = "doubles",
     ) -> LineCallResult:
-        if not frames:
-            raise ValueError("At least one frame is required for a line call")
+        has_video = bool(video_data_url and video_data_url.strip().startswith("data:video/"))
+        if not frames and not has_video:
+            raise ValueError("At least one frame or a video clip is required for a line call")
 
         img_list = [f[0] for f in frames]
-        best_i, ball_found, zoom_crop, cv_bbox = select_bounce_frame_and_crop(img_list)
+        best_i, ball_found, zoom_crop, cv_bbox = (
+            select_bounce_frame_and_crop(img_list) if img_list else (0, True, None, None)
+        )
 
-        # Fast-path between points during continuous auto-watch: if CV sees zero moving yellow ball
-        # across >= 3 chronological frames, skip GPU inference completely (~75ms total)!
-        if auto_watch and len(frames) >= 3 and not ball_found:
+        # Fast-path between points during continuous auto-watch when we only have static frames
+        # and CV sees zero moving yellow ball (when native video clip is provided, let Qwen4 watch it!).
+        if auto_watch and not has_video and len(frames) >= 3 and not ball_found:
             return LineCallResult(
                 verdict="UNCLEAR",
                 confidence=0.1,
@@ -595,52 +914,98 @@ class SparkTennisCoach:
                 coaching_tip="",
             )
 
-        best_bytes, best_label = frames[best_i]
+        model_id = await self.resolve_model(session)
+        use_native_video = has_video and self.is_qwen_model(model_id)
+        analysis_mode = "qwen4_video_stream" if use_native_video else "frames"
+
+        clean_mode = "DOUBLES" if str(court_mode or "").strip().lower() == "doubles" else "SINGLES"
+        mode_rule = (
+            "Court Mode: DOUBLES — BOTH outer doubles alleys are IN for rally shots! Only call OUT if outside the outer doubles sidelines or baselines."
+            if clean_mode == "DOUBLES"
+            else "Court Mode: SINGLES — inner singles sidelines are the boundary (doubles alleys are OUT)."
+        )
         user_content: list[dict[str, Any]] = [
             {
                 "type": "text",
                 "text": (
                     f"Question: {question}\n"
-                    "Evaluate this bounce directly on its own merit against the real painted white court lines "
-                    "visible in the image. Determine IN, OUT, or UNCLEAR and return STRICT JSON ONLY."
+                    f"{mode_rule}\n"
+                    "Watch the continuous ball flight, net contact, and bounce on BOTH SIDES of the court (near & far) "
+                    "against the real painted white court lines and net cord. "
+                    "Return IN, OUT (outside active lines on either side), FAULT (serve wide/long OR any ball hitting into the net — NEVER call a net hit OUT!), "
+                    "LET (serve clips net cord), or UNCLEAR in STRICT JSON ONLY including court_side, bounce_sec, and bounce_bbox."
                 ),
-            },
-            {"type": "text", "text": f"Full court frame at bounce ({best_label}):"},
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": f"data:image/jpeg;base64,{base64.b64encode(best_bytes).decode('ascii')}"
-                },
-            },
+            }
         ]
-        if zoom_crop is not None:
+
+        if use_native_video:
+            # Send continuous native video PLUS high-speed 12fps full-court bounce triplet (when detected)
+            # so Qwen4 ALWAYS sees the exact 1/12s ground-contact frame (zero 2fps phase misses!)
             user_content.append(
                 {
-                    "type": "text",
-                    "text": "Zoomed close-up around the yellow tennis ball and nearest painted white court line:",
+                    "type": "video_url",
+                    "video_url": {"url": video_data_url.strip()},
                 }
             )
+            if len(frames) >= 3 and str(frames[0][1]).startswith("bounce_"):
+                user_content.append(
+                    {
+                        "type": "text",
+                        "text": (
+                            f"High-speed 12fps sequence ({len(frames)} chronological frames around the lowest point of the shot). "
+                            "Find the exact frame where the yellow tennis ball reaches its LOWEST position touching the ground (do NOT confuse an airborne frame over the blue court with the ground touch!): "
+                            "if the ball touches the outer surround color (e.g. green/gray) OUTSIDE the white painted baseline or active sideline, you MUST call OUT!"
+                        ),
+                    }
+                )
+                for idx_f, (f_bytes, f_label) in enumerate(frames, 1):
+                    user_content.append({"type": "text", "text": f"High-speed frame {idx_f}/{len(frames)} ({f_label}):"})
+                    user_content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{base64.b64encode(f_bytes).decode('ascii')}"
+                            },
+                        }
+                    )
+        else:
+            best_bytes, best_label = frames[best_i]
+            user_content.append({"type": "text", "text": f"Full court frame at bounce ({best_label}):"})
             user_content.append(
                 {
                     "type": "image_url",
                     "image_url": {
-                        "url": f"data:image/jpeg;base64,{base64.b64encode(zoom_crop).decode('ascii')}"
+                        "url": f"data:image/jpeg;base64,{base64.b64encode(best_bytes).decode('ascii')}"
                     },
                 }
             )
-        elif len(frames) >= 3:
-            # If no CV crop, include 1 surrounding frame for motion context
-            alt_i = max(0, best_i - 1) if best_i > 0 else min(len(frames) - 1, best_i + 1)
-            alt_bytes, alt_label = frames[alt_i]
-            user_content.append({"type": "text", "text": f"Adjacent frame ({alt_label}):"})
-            user_content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/jpeg;base64,{base64.b64encode(alt_bytes).decode('ascii')}"
-                    },
-                }
-            )
+            if zoom_crop is not None:
+                user_content.append(
+                    {
+                        "type": "text",
+                        "text": "Possible motion close-up (FIRST verify an actual round yellow tennis ball is clearly visible — if no ball is visible, return ball_visible=false and verdict=UNCLEAR!):",
+                    }
+                )
+                user_content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{base64.b64encode(zoom_crop).decode('ascii')}"
+                        },
+                    }
+                )
+            elif len(frames) >= 3:
+                alt_i = max(0, best_i - 1) if best_i > 0 else min(len(frames) - 1, best_i + 1)
+                alt_bytes, alt_label = frames[alt_i]
+                user_content.append({"type": "text", "text": f"Adjacent frame ({alt_label}):"})
+                user_content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{base64.b64encode(alt_bytes).decode('ascii')}"
+                        },
+                    }
+                )
 
         parsed = await self._call_spark_json(
             session,
@@ -649,12 +1014,12 @@ class SparkTennisCoach:
             timeout_sec=50.0,
             reasoning_effort="minimal",
         )
-        res = LineCallResult.from_dict(parsed, frame_count=len(frames))
+        res = LineCallResult.from_dict(parsed, frame_count=max(1, len(frames)))
         # Preserve exact bounce frame index & fallback CV bbox for Watch/UI snapshot annotation
         return LineCallResult(
             verdict=res.verdict,
             confidence=res.confidence,
-            best_frame=best_i + 1,
+            best_frame=best_i + 1 if frames else 1,
             bounce_bbox=res.bounce_bbox or (cv_bbox if res.verdict in ("IN", "OUT") else None),
             line_name=res.line_name,
             margin=res.margin,
@@ -663,6 +1028,9 @@ class SparkTennisCoach:
             shot_type=res.shot_type,
             est_speed_mph=res.est_speed_mph,
             court_xy=res.court_xy,
+            is_fault=res.is_fault,
+            bounce_sec=res.bounce_sec,
+            analysis_mode=analysis_mode,
         )
 
     async def analyze_session(
@@ -676,9 +1044,14 @@ class SparkTennisCoach:
         line_calls: Optional[list[dict[str, Any]]] = None,
         match_score: Optional[dict[str, Any]] = None,
         live_stats: Optional[dict[str, Any]] = None,
+        video_data_url: str = "",
     ) -> TennisSessionReport:
-        if not frames:
-            raise ValueError("At least one keyframe is required for tennis analysis")
+        has_video = bool(video_data_url and video_data_url.strip().startswith("data:video/"))
+        if not frames and not has_video:
+            raise ValueError("At least one keyframe or video clip is required for tennis analysis")
+
+        model_id = await self.resolve_model(session)
+        use_native_video = has_video and self.is_qwen_model(model_id)
 
         focus_note = f"Player focus / goal: {player_focus}\n" if player_focus else ""
         score_note = ""
@@ -698,14 +1071,22 @@ class SparkTennisCoach:
                 "type": "text",
                 "text": (
                     f"{focus_note}{score_note}{stats_note}{lc_note}"
-                    f"Analyze these {len(frames)} chronological keyframes captured directly from the "
-                    f"{duration_sec:.0f}s live tennis match just played (frames tagged highlight/lowlight/line_call "
+                    f"Analyze this {duration_sec:.0f}s live tennis match using the attached "
+                    f"{'continuous match video clip and ' if use_native_video else ''}"
+                    f"{len(frames)} chronological keyframes (frames tagged highlight/lowlight/line_call "
                     "mark moments flagged during play). Produce SwingVision-style shot breakdown (counts & estimated MPH), "
                     "2D shot_placements on the court, concrete highlights, lowlights + mechanical fixes, "
                     "scores, and 3 targeted drills grounded in this match. Return STRICT JSON ONLY."
                 ),
             }
         ]
+        if use_native_video:
+            user_content.append(
+                {
+                    "type": "video_url",
+                    "video_url": {"url": video_data_url.strip()},
+                }
+            )
         for idx, (img_bytes, ts_sec, tag) in enumerate(frames, 1):
             b64 = base64.b64encode(img_bytes).decode("ascii")
             lbl = f"Frame {idx} (t={ts_sec:.1f}s{', ' + tag if tag else ''}):"
@@ -737,9 +1118,9 @@ class SparkTennisCoach:
     ) -> dict[str, Any]:
         import aiohttp
 
-        model_id = await self._resolve_model_fn()
+        model_id = await self.resolve_model(session)
         last_err: Optional[Exception] = None
-        for tok_budget in (self.max_tokens, max(self.max_tokens + 2048, 6144)):
+        for attempt, tok_budget in enumerate((self.max_tokens, max(self.max_tokens + 2048, 6144))):
             payload: dict[str, Any] = {
                 "model": model_id,
                 "temperature": 0.0 if reasoning_effort else 0.1,
@@ -749,7 +1130,15 @@ class SparkTennisCoach:
                     {"role": "user", "content": user_content},
                 ],
             }
-            if reasoning_effort:
+            if self.is_qwen_model(model_id):
+                # Qwen4 (e.g. nvidia/Qwen4-35B-A3B-NVFP4 on SGLang) supports fast non-thinking mode
+                # via chat_template_kwargs for sub-second live line calls; fall back to reasoning_effort if enabled.
+                use_thinking = self.enable_thinking
+                if use_thinking is False or (use_thinking is None and reasoning_effort == "minimal"):
+                    payload["chat_template_kwargs"] = {"enable_thinking": False}
+                elif reasoning_effort:
+                    payload["reasoning_effort"] = reasoning_effort
+            elif reasoning_effort:
                 payload["reasoning_effort"] = reasoning_effort
             try:
                 async with session.post(
@@ -758,6 +1147,10 @@ class SparkTennisCoach:
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=timeout_sec),
                 ) as resp:
+                    if resp.status in (400, 404) and attempt == 0:
+                        # Model may have been swapped on Spark; refresh /v1/models and retry cleanly
+                        model_id = await self.resolve_model(session, force_refresh=True)
+                        continue
                     resp.raise_for_status()
                     data = await resp.json()
                 content = (

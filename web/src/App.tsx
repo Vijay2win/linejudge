@@ -23,9 +23,18 @@ import {
   isNativeIOS,
   nativeGoogleSignIn,
   nativeHaptic,
+  nativeSyncUiState,
   type NativePushToken,
 } from './nativeBridge';
 import CoachChat from './CoachChat';
+import {
+  IconCoach,
+  IconJudge,
+  IconRefresh,
+  IconReplay,
+  IconScore,
+  IconSettings,
+} from './Icons';
 import SettingsView from './SettingsView';
 import TennisCoach from './TennisCoach';
 import {
@@ -37,7 +46,27 @@ import type { BridgeStatus } from './types';
 
 const STALE_THRESHOLD_MS = 120_000;
 
-type ActiveTab = 'court' | 'matches' | 'coach' | 'settings';
+type ActiveTab = 'court' | 'score' | 'matches' | 'coach' | 'settings';
+type DuoPosture = 'folded' | 'landscape' | 'open';
+
+function detectDuoPosture(): DuoPosture {
+  if (typeof window === 'undefined') return 'folded';
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const segments = (
+    window as unknown as { viewport?: { segments?: unknown[] } }
+  ).viewport?.segments;
+  if (Array.isArray(segments) && segments.length >= 2) {
+    return 'open';
+  }
+  if (w >= 700 && h >= 520) {
+    return 'open';
+  }
+  if (w > h && w >= 540) {
+    return 'landscape';
+  }
+  return 'folded';
+}
 
 interface ToastState {
   id: number;
@@ -65,6 +94,7 @@ export default function App() {
   const [accessStatus, setAccessStatus] = useState<'checking' | 'authorized' | 'denied'>('checking');
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('court');
+  const [posture, setPosture] = useState<DuoPosture>(() => detectDuoPosture());
   const [prefs, setPrefs] = useState<TennisPreferences>(() => loadTennisPrefs());
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
@@ -98,11 +128,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onResize = () => setPosture(detectDuoPosture());
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+
+  useEffect(() => {
     if (isNativeIOS()) {
       document.body.classList.add('is-ios-app');
     }
     return () => document.body.classList.remove('is-ios-app');
   }, []);
+
+  useEffect(() => {
+    nativeSyncUiState({
+      tab: activeTab,
+      fullScreenLive: Boolean(tennisRec.active && activeTab === 'court'),
+      recording: tennisRec.active,
+      authenticated: Boolean(user && accessStatus === 'authorized'),
+    });
+  }, [activeTab, tennisRec.active, user, accessStatus]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -196,10 +245,18 @@ export default function App() {
   useEffect(() => {
     const applyTab = (raw: string) => {
       const clean = raw.trim().toLowerCase();
-      if (clean === 'court' || clean === 'matches' || clean === 'coach' || clean === 'settings') {
+      if (
+        clean === 'court' ||
+        clean === 'score' ||
+        clean === 'matches' ||
+        clean === 'coach' ||
+        clean === 'settings'
+      ) {
         setActiveTab(clean);
-      } else if (clean === 'tennis') {
+      } else if (clean === 'tennis' || clean === 'judge') {
         setActiveTab('court');
+      } else if (clean === 'replay' || clean === 'highlights') {
+        setActiveTab('matches');
       }
     };
     const q = new URLSearchParams(window.location.search).get('tab');
@@ -275,11 +332,12 @@ export default function App() {
     return (
       <div className="center-screen">
         <div className="auth-card">
+          <img src="/icon-192.png" alt="LineJudge" className="auth-app-icon" />
           <div className="auth-badge">LINEJUDGE</div>
-          <h1>🎾 LineJudge</h1>
+          <h1>LineJudge</h1>
           <p className="muted">
-            Local DGX Spark AI line calling, giant IN/OUT court display, and SwingVision match
-            analysis.
+            Electronic IN / OUT / FAULT line calling, 3D bounce tracking, loud court alerts, and
+            match replays powered locally on DGX Spark.
           </p>
           {authError && <div className="alert-error">{authError}</div>}
           <button
@@ -327,68 +385,104 @@ export default function App() {
     );
   }
 
-  const showTennis = activeTab === 'court' || activeTab === 'matches';
+  const showTennis = activeTab === 'court' || activeTab === 'score' || activeTab === 'matches';
+  const isLiveCourtFullScreen = tennisRec.active && activeTab === 'court';
 
   return (
-    <div className="tesla-shell">
-      <header className="tesla-bar">
-        <div className="tesla-bar-left">
-          <div className={`status-pill status-${bridgeHealth.state}`}>
-            <span className="status-dot" />
-            <span>{bridgeHealth.label}</span>
-          </div>
-        </div>
-
-        <nav className="tesla-tabs" aria-label="Views">
+    <div
+      className={`tesla-shell duo-shell posture-${posture} ${
+        isLiveCourtFullScreen ? 'is-live-fullscreen' : ''
+      }`}
+      data-posture={posture}
+    >
+      {/* Single Minimal Native iOS Header Bar (hidden automatically during full-screen live game) */}
+      {!isLiveCourtFullScreen && (
+        <header className="duo-topbar">
           <button
             type="button"
-            className={`tesla-tab ${activeTab === 'court' ? 'is-active' : ''}`}
+            className="brand-mark"
             onClick={() => setActiveTab('court')}
           >
-            <span className="tab-mob-icon" aria-hidden="true">
-              {tennisRec.active ? <span className="rec-dot-pulse is-tab" /> : '🎾'}
-            </span>
-            {tennisRec.active && <span className="rec-dot-pulse is-tab tab-desk-rec" />}
-            <span className="tab-label">Court</span>
+            <img src="/icon-192.png" alt="" className="brand-icon" />
+            <span className="brand-name">LineJudge</span>
           </button>
-          <button
-            type="button"
-            className={`tesla-tab ${activeTab === 'matches' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('matches')}
-          >
-            <span className="tab-mob-icon" aria-hidden="true">📊</span>
-            <span className="tab-label">Matches</span>
-          </button>
-          <button
-            type="button"
-            className={`tesla-tab ${activeTab === 'coach' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('coach')}
-          >
-            <span className="tab-mob-icon" aria-hidden="true">💬</span>
-            <span className="tab-label">Coach</span>
-          </button>
-          <button
-            type="button"
-            className={`tesla-tab ${activeTab === 'settings' ? 'is-active' : ''}`}
-            onClick={() => setActiveTab('settings')}
-          >
-            <span className="tab-mob-icon" aria-hidden="true">⚙️</span>
-            <span className="tab-label">Settings</span>
-          </button>
-        </nav>
 
-        <div className="tesla-bar-right">
-          <button
-            type="button"
-            className="btn-ghost"
-            disabled={refreshing}
-            onClick={() => void refreshFromServer(true)}
-          >
-            {refreshing ? 'Syncing...' : '↻ Sync'}
-          </button>
-        </div>
-      </header>
+          <div className="duo-topbar-right">
+            <div className={`duo-status-badge is-${bridgeHealth.state}`}>
+              <span className="status-dot" />
+              <span>{bridgeHealth.state === 'online' ? 'Online' : 'Offline'}</span>
+            </div>
+            <button
+              type="button"
+              className={`duo-icon-circle ${refreshing ? 'is-spinning' : ''}`}
+              disabled={refreshing}
+              aria-label="Sync with Spark"
+              title="Sync with DGX Spark"
+              onClick={() => void refreshFromServer(true)}
+            >
+              <IconRefresh size={16} />
+            </button>
+          </div>
+        </header>
+      )}
 
+      {/* Native iOS Floating Liquid-Glass Bottom Tab Bar across ALL postures (hidden during full-screen live game or inside native iOS SwiftUI TabBar) */}
+      {!isLiveCourtFullScreen && (
+        <nav className="duo-nav" aria-label="Primary navigation">
+        <button
+          type="button"
+          className={`duo-nav-btn ${activeTab === 'court' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('court')}
+        >
+          <span className="duo-nav-icon">
+            {tennisRec.active ? <span className="rec-dot-pulse is-tab" /> : <IconJudge size={20} />}
+          </span>
+          <span className="duo-nav-lbl">Judge</span>
+        </button>
+        <button
+          type="button"
+          className={`duo-nav-btn ${activeTab === 'score' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('score')}
+        >
+          <span className="duo-nav-icon">
+            <IconScore size={20} />
+          </span>
+          <span className="duo-nav-lbl">Score</span>
+        </button>
+        <button
+          type="button"
+          className={`duo-nav-btn ${activeTab === 'matches' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('matches')}
+        >
+          <span className="duo-nav-icon">
+            <IconReplay size={20} />
+          </span>
+          <span className="duo-nav-lbl">Replay</span>
+        </button>
+        <button
+          type="button"
+          className={`duo-nav-btn ${activeTab === 'coach' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('coach')}
+        >
+          <span className="duo-nav-icon">
+            <IconCoach size={20} />
+          </span>
+          <span className="duo-nav-lbl">Coach</span>
+        </button>
+        <button
+          type="button"
+          className={`duo-nav-btn ${activeTab === 'settings' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('settings')}
+        >
+          <span className="duo-nav-icon">
+            <IconSettings size={20} />
+          </span>
+          <span className="duo-nav-lbl">Settings</span>
+        </button>
+      </nav>
+      )}
+
+      <div className="duo-main-area">
       {tennisRec.active && activeTab !== 'court' && (
         <button
           type="button"
@@ -397,21 +491,29 @@ export default function App() {
         >
           <span className="rec-dot-pulse" />
           <span>
-            Recording Court ({Math.floor(tennisRec.elapsedSec / 60)}:
-            {(tennisRec.elapsedSec % 60).toString().padStart(2, '0')}) — Tap to return
+            Live Line Judging ({Math.floor(tennisRec.elapsedSec / 60)}:
+            {(tennisRec.elapsedSec % 60).toString().padStart(2, '0')}) — Tap to return to Judge
           </span>
         </button>
       )}
 
-      {/* Keep TennisCoach mounted whenever on Court/Matches or actively recording */}
+      {/* Keep TennisCoach mounted whenever on Judge/Score/Replay or actively recording */}
       {(showTennis || tennisRec.active) && (
         <div style={{ display: showTennis ? 'block' : 'none' }}>
           <TennisCoach
             userEmail={user.email || ''}
             bridgeOnline={bridgeHealth.state !== 'offline'}
             refreshEpoch={refreshEpoch}
-            forcedSubView={activeTab === 'matches' ? 'sessions' : 'record'}
-            onSubViewChange={(v) => setActiveTab(v === 'sessions' ? 'matches' : 'court')}
+            forcedSubView={
+              activeTab === 'matches'
+                ? 'sessions'
+                : activeTab === 'score'
+                  ? 'score'
+                  : 'record'
+            }
+            onSubViewChange={(v) =>
+              setActiveTab(v === 'sessions' ? 'matches' : v === 'score' ? 'score' : 'court')
+            }
             tennisSettings={prefs}
             onUpdateTennisSettings={updatePrefs}
             onOpenSettings={() => setActiveTab('settings')}
@@ -445,6 +547,7 @@ export default function App() {
           onNotify={showToast}
         />
       )}
+      </div>
 
       {toast && (
         <div className={`toast toast-${toast.kind}`} role="status">

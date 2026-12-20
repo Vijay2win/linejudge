@@ -1,9 +1,11 @@
-.PHONY: help test test-python test-web test-e2e check-secrets validate-caltennis ios-build ios-open deploy-web deploy-worker deploy-bridge
+.PHONY: help test test-python test-web test-e2e test-regression watch-regression check-secrets validate-caltennis ios-build ios-open deploy-web deploy-worker deploy-bridge
 
 help:
 	@echo "LineJudge — Available Targets:"
 	@echo "  make test                Run all Python unit tests, web build, and secret-leak check"
 	@echo "  make test-e2e            Run full Chrome E2E test with piped caltennis video + live Spark VLM"
+	@echo "  make test-regression     Run automated uploaded-video ball-tracker & RTF regression test"
+	@echo "  make watch-regression    Open Chrome live watch mode to view game + real-time ball tracker"
 	@echo "  make validate-caltennis  Run live Spark line-call accuracy benchmark on demalenk/caltennis"
 	@echo "  make ios-build           Generate & compile the native LineJudge iPhone app (ios/LineJudge.xcodeproj)"
 	@echo "  make ios-open            Open LineJudge.xcodeproj in Xcode to run/install on your iPhone"
@@ -22,6 +24,12 @@ test-web:
 
 test-e2e:
 	node scripts/e2e-web-test.mjs
+
+test-regression:
+	node scripts/regression-video-tracker.mjs
+
+watch-regression:
+	HEADED=1 node scripts/regression-video-tracker.mjs
 
 check-secrets:
 	./scripts/run-tests.sh --secrets-only

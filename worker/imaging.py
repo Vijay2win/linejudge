@@ -125,9 +125,9 @@ def draw_bounding_boxes(
 
     for det in det_list:
         lbl = det.label.lower()
-        if "in" in lbl and "out" not in lbl:
+        if "in" in lbl and "out" not in lbl and "fault" not in lbl:
             color = (34, 197, 94)
-        elif "out" in lbl:
+        elif "out" in lbl or "fault" in lbl:
             color = (239, 68, 68)
         else:
             color = (245, 158, 11)
@@ -153,7 +153,11 @@ def draw_bounding_boxes(
     return buf.getvalue()
 
 
-def make_web_thumbnail_data_url(image_bytes: bytes, max_width: int = 480) -> Optional[str]:
+def make_web_thumbnail_data_url(
+    image_bytes: bytes,
+    max_width: int = 480,
+    max_bytes: int = 65_000,
+) -> Optional[str]:
     try:
         from PIL import Image
     except ImportError:
@@ -163,11 +167,11 @@ def make_web_thumbnail_data_url(image_bytes: bytes, max_width: int = 480) -> Opt
         if img.width > max_width:
             new_h = max(2, int(round(img.height * (max_width / img.width))))
             img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
-        for q in (78, 65, 52):
+        for q in (78, 65, 52, 42):
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=q, optimize=True)
             data = buf.getvalue()
-            if len(data) <= 65_000:
+            if len(data) <= max_bytes:
                 return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
         return None
     except Exception:

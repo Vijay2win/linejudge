@@ -23,8 +23,20 @@ export interface ChatMessageRecord {
   latency_ms?: number;
 }
 
+export interface OutSequenceFrame {
+  frame_index: number;
+  label: string;
+  is_bounce: boolean;
+  bbox?: [number, number, number, number] | null;
+  image_data_url: string;
+}
+
 export interface TennisLineCall {
-  verdict: 'IN' | 'OUT' | 'UNCLEAR';
+  verdict: 'IN' | 'OUT' | 'FAULT' | 'LET' | 'UNCLEAR';
+  is_fault?: boolean;
+  is_net?: boolean;
+  call_label?: 'FAULT' | 'OUT' | 'NET' | 'IN' | 'UNCLEAR';
+  court_side?: 'near' | 'far' | 'net' | 'unknown';
   confidence: number;
   line_name?: string;
   margin?: string;
@@ -32,10 +44,29 @@ export interface TennisLineCall {
   coaching_tip?: string;
   watch_message?: string;
   snapshot_data_url?: string;
+  key_frame_data_url?: string;
+  zoom_crop_data_url?: string;
+  bounce_bbox?: [number, number, number, number] | null;
+  out_sequence?: OutSequenceFrame[];
   timestamp_sec?: number;
+  bounce_sec?: number;
+  analysis_mode?: string;
+  captured_at_ms?: number;
+  source_kind?: 'auto' | 'manual' | 'watch' | 'scoreboard';
   shot_type?: string;
   est_speed_mph?: number;
   court_xy?: [number, number] | null;
+}
+
+export interface ResolvedStreamResult {
+  ok?: boolean;
+  stream_url: string;
+  stream_type: 'hls' | 'video' | 'mjpeg';
+  source_url: string;
+  embed_url?: string;
+  snapshot_url?: string;
+  page_title?: string;
+  single_court_note?: string;
 }
 
 export interface TennisShotPlacement {

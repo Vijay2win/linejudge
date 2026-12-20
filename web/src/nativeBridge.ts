@@ -67,6 +67,21 @@ export function nativeKeepAwake(enabled: boolean): void {
   postNative({ type: 'keepAwake', enabled });
 }
 
+export function nativeSyncUiState(params: {
+  tab: string;
+  fullScreenLive: boolean;
+  recording: boolean;
+  authenticated: boolean;
+}): void {
+  postNative({
+    type: 'uiState',
+    tab: params.tab,
+    fullScreenLive: params.fullScreenLive,
+    recording: params.recording,
+    authenticated: params.authenticated,
+  });
+}
+
 export function nativeSpeak(text: string): boolean {
   return postNative({ type: 'speak', text });
 }

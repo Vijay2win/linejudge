@@ -13,6 +13,8 @@ from tennis_coach import (
     LineCallResult,
     TennisHistoryStore,
     TennisSessionReport,
+    build_out_sequence_frames,
+    crop_zoom_around_bbox,
     decode_data_url_bytes,
     select_bounce_frame_and_crop,
 )
@@ -35,7 +37,32 @@ def test_line_call_result_parsing_and_watch_format():
     assert lc.verdict == "IN"
     assert lc.best_frame == 4
     assert lc.bounce_bbox == (410, 710, 445, 748)
-    assert len(lc.to_detection_boxes()) == 1
+    boxes = lc.to_detection_boxes()
+    assert len(boxes) == 1
+    assert boxes[0].label == "IN"
+    out_lc = LineCallResult.from_dict(
+        {"verdict": "OUT", "confidence": 0.94, "bounce_bbox": [300, 400, 340, 440]}
+    )
+    assert out_lc.call_label == "OUT"
+    assert out_lc.is_fault is False
+    assert out_lc.to_detection_boxes()[0].label == "OUT"
+
+    fault_lc = LineCallResult.from_dict(
+        {
+            "verdict": "OUT",
+            "shot_type": "serve",
+            "line_name": "service_line",
+            "confidence": 0.95,
+            "bounce_bbox": [310, 410, 350, 450],
+            "margin": "~3 inches long",
+            "explanation": "Serve landed past the service line.",
+        }
+    )
+    assert fault_lc.verdict == "FAULT"
+    assert fault_lc.is_fault is True
+    assert fault_lc.call_label == "FAULT"
+    assert fault_lc.to_detection_boxes()[0].label == "FAULT"
+    assert "FAULT (95%)" in fault_lc.format_watch_message()
     msg = lc.format_watch_message()
     assert "IN (91%)" in msg
     assert "Great depth" in msg
@@ -208,3 +235,112 @@ def test_select_bounce_frame_and_crop_pins_exact_apex_and_skips_idle():
     assert idle_found is False
     assert idle_crop is None
     assert idle_bbox is None
+
+    # OUT sequence & zoomed bounding-box crop generation
+    out_call = LineCallResult.from_dict(
+        {
+            "verdict": "OUT",
+            "confidence": 0.93,
+            "best_frame": 3,
+            "bounce_bbox": list(bbox),
+            "line_name": "baseline",
+            "explanation": "Landed past the baseline.",
+        },
+        frame_count=len(rally_frames),
+    )
+    decoded = [(fb, f"t={idx * 0.2:.1f}s") for idx, fb in enumerate(rally_frames)]
+    seq = build_out_sequence_frames(decoded, out_call, max_frames=4)
+    assert len(seq) == 4
+    assert any(item["is_bounce"] and item["image_data_url"].startswith("data:image/jpeg;base64,") for item in seq)
+    zoom_url = crop_zoom_around_bbox(rally_frames[2], bbox, label="OUT", confidence=0.93)
+    assert zoom_url is not None and zoom_url.startswith("data:image/jpeg;base64,")
+
+
+def test_net_serve_and_both_sides_out_classification():
+    # Serve clipping net cord -> LET / NET
+    net_let = LineCallResult.from_dict(
+        {
+            "verdict": "LET",
+            "confidence": 0.91,
+            "shot_type": "serve",
+            "line_name": "net",
+            "margin": "clipped net cord",
+            "explanation": "Serve clipped the top of the net cord.",
+        }
+    )
+    assert net_let.verdict == "LET"
+    assert net_let.is_net is True
+    assert net_let.call_label == "NET"
+    assert net_let.court_side == "net"
+    assert net_let.is_stop_call is True
+
+    # Serve hitting into the net -> FAULT (never OUT!)
+    net_fault = LineCallResult.from_dict(
+        {
+            "verdict": "FAULT",
+            "confidence": 0.94,
+            "shot_type": "serve",
+            "line_name": "net",
+            "explanation": "Serve hit into the net.",
+        }
+    )
+    assert net_fault.verdict == "FAULT"
+    assert net_fault.is_fault is True
+    assert net_fault.call_label == "FAULT"
+    assert net_fault.court_side == "net"
+    assert net_fault.is_stop_call is True
+
+    # Even if a VLM returns verdict="OUT" with line_name="net", normalize to FAULT (never OUT!)
+    rally_net = LineCallResult.from_dict(
+        {
+            "verdict": "OUT",
+            "confidence": 0.87,
+            "shot_type": "forehand",
+            "line_name": "net",
+            "explanation": "Forehand hit into the net.",
+        }
+    )
+    assert rally_net.verdict == "FAULT"
+    assert rally_net.is_fault is True
+    assert rally_net.call_label == "FAULT"
+
+    # Anti-hallucination gate: ball_visible=False MUST force UNCLEAR even if verdict says OUT
+    no_ball = LineCallResult.from_dict(
+        {
+            "ball_visible": False,
+            "verdict": "OUT",
+            "confidence": 0.95,
+            "line_name": "sideline",
+            "explanation": "No yellow ball visible.",
+        }
+    )
+    assert no_ball.verdict == "UNCLEAR"
+    assert no_ball.call_label == "UNCLEAR"
+    assert no_ball.is_stop_call is False
+
+    # Far-side OUT inferred from court_xy when court_side omitted
+    far_out = LineCallResult.from_dict(
+        {
+            "verdict": "OUT",
+            "confidence": 0.89,
+            "line_name": "baseline",
+            "court_xy": [44, 4],
+            "explanation": "Long past far baseline.",
+        }
+    )
+    assert far_out.court_side == "far"
+    assert far_out.call_label == "OUT"
+
+    # Near-side OUT explicitly labeled
+    near_out = LineCallResult.from_dict(
+        {
+            "verdict": "OUT",
+            "confidence": 0.88,
+            "line_name": "sideline",
+            "court_side": "near",
+            "court_xy": [98, 78],
+            "explanation": "Wide on near sideline.",
+        }
+    )
+    assert near_out.court_side == "near"
+    assert near_out.is_stop_call is True

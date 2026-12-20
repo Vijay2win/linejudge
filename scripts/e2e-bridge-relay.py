@@ -127,8 +127,23 @@ def main() -> int:
                 t0 = time.monotonic()
                 if kind == "line_call":
                     res = post_json(f"{WORKER_URL}/tennis/line-call", {**data, "req_id": did, "notify_watch": False}, timeout=75.0)
+                    dt_ms = int((time.monotonic() - t0) * 1000)
+                    fs_patch("tennis_requests", did, {"status": "done", "result": res, "latency_ms": dt_ms, "video_data_url": "", "frames": []})
+                    print(f"[e2e-relay] line_call {did} -> {res.get('verdict')} ({res.get('analysis_mode')}, {dt_ms}ms) {res.get('margin', '')}", flush=True)
+                elif kind == "resolve_stream":
+                    if data.get("stream_password"):
+                        fs_patch("tennis_requests", did, {"stream_password": ""})
+                    res = post_json(
+                        f"{WORKER_URL}/tennis/resolve-stream",
+                        {
+                            "url": data.get("stream_url") or data.get("url") or "",
+                            "username": data.get("stream_username") or "",
+                            "password": data.get("stream_password") or "",
+                        },
+                        timeout=35.0,
+                    )
                     fs_patch("tennis_requests", did, {"status": "done", "result": res, "latency_ms": int((time.monotonic() - t0) * 1000)})
-                    print(f"[e2e-relay] line_call {did} -> {res.get('verdict')}", flush=True)
+                    print(f"[e2e-relay] resolve_stream {did} -> {res.get('stream_type')}", flush=True)
                 elif kind == "analyze_session":
                     sid = str(data.get("session_id") or f"ts_{int(time.time())}")
                     res = post_json(f"{WORKER_URL}/tennis/analyze-session", {**data, "session_id": sid, "notify_telegram": False}, timeout=115.0)
