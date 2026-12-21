@@ -57,6 +57,13 @@ linejudge/
 
 ---
 
+## Physics & point segmentation (do not regress)
+
+- `web/src/physics.ts` v3: metric 3D fit (gravity + drag k=0.021/m + fitted constant Magnus), bounce/net prediction with uncertainty, court-geometry bounce classification (serve = diagonal box only). Court metres: origin net centre, +y near baseline, +x near player's right.
+- `web/src/pointEngine.ts`: point/game segmentation with dead-ball hysteresis. Between points, bounces and OUT/FAULT verdicts are ignored; points start on serve-pattern launches or confirmed two-crossing rally recovery. First/second serve, fault/let/double-fault, double bounce, no-return winner. `matchTurnTracker.ts` is a legacy-API adapter over it.
+- Qwen4 is confirmatory; physics is the primary realtime caller. Close calls (margin within uncertainty) defer to Qwen4/replay.
+- Tests: `node --test web/tests/physics-point-engine.test.mjs`, wired into `scripts/run-tests.sh`.
+
 ## 2. Implemented Features & Product Decisions (Do NOT Regress)
 
 1. **Direct Painted-Line Bounce Judging (NO Slow Court Auto-Mapping)**:

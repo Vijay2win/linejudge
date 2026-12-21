@@ -36,6 +36,15 @@ print(f"All {passed} Python unit tests passed.")
 PYEOF
 }
 
+run_web_unit_tests() {
+  echo "=== Running web physics / point-engine unit tests ==="
+  if node --experimental-strip-types -e "1" >/dev/null 2>&1; then
+    node --test "$ROOT_DIR/web/tests/physics-point-engine.test.mjs"
+  else
+    echo "  SKIP: node type-stripping unavailable (need Node >= 22)"
+  fi
+}
+
 run_web_build() {
   echo "=== Running TypeScript check + Vite web build ==="
   (cd "$ROOT_DIR/web" && npm run build)
@@ -67,6 +76,7 @@ case "$MODE" in
     ;;
   all)
     run_python_tests
+    run_web_unit_tests
     run_web_build
     run_secret_scan
     ;;

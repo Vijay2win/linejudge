@@ -27,6 +27,7 @@ import {
   type BouncePrediction,
   type BallisticSample,
   type BallisticSegment,
+  classifyCourtBounce,
 } from './physics';
 
 export type { DistanceMetricsSnapshot, TrackedPlayer };
@@ -656,6 +657,8 @@ export function classifyBounceOnCourt(params: {
   v: number;
   courtMode: 'singles' | 'doubles';
   isServe: boolean;
+  serverSide?: 'near' | 'far';
+  serveBox?: 'deuce' | 'ad';
   isNetContact?: boolean;
   crossedNet?: boolean;
   speedMph?: number;
@@ -705,7 +708,32 @@ export function classifyBounceOnCourt(params: {
   const borderlineBand = 4.2;
   const side: 'near' | 'far' = v < 50 ? 'far' : 'near';
 
-  // 2. Serve box check (both near & far service boxes: u in [13, 87], v in [23, 77])
+  // 2. Serve box check. When server/box are known, only the DIAGONAL box
+  // is legal (physics.classifyCourtBounce); legacy callers without that
+  // context fall through to the either-box check below.
+  if (isServe && params.serverSide) {
+    const cls = classifyCourtBounce(u, v, {
+      courtMode, isServe: true,
+      serverSide: params.serverSide, serveBox: params.serveBox ?? 'deuce',
+    });
+    const inches = Math.max(1, Math.round(Math.abs(cls.marginM) * 39.37));
+    if (cls.verdict === 'IN') {
+      return {
+        verdict: 'IN', call_label: 'IN', is_fault: false, is_net: false,
+        is_borderline: cls.closeCall, court_side: cls.side,
+        line_name: 'service_line',
+        margin: `inside ${cls.side} ${params.serveBox ?? 'deuce'} box`,
+        explanation: `Good serve inside the ${cls.side} ${params.serveBox ?? 'deuce'} service box.`,
+      };
+    }
+    return {
+      verdict: 'FAULT', call_label: 'FAULT', is_fault: true, is_net: false,
+      is_borderline: cls.closeCall, court_side: cls.side,
+      line_name: cls.line === 'center_line' ? 'sideline' : cls.line,
+      margin: `~${inches} in out (${cls.line.replace('_', ' ')})`,
+      explanation: `Serve fault: missed the ${params.serveBox ?? 'deuce'} box (${cls.line.replace('_', ' ')}).`,
+    };
+  }
   if (isServe) {
     const minU = 13 - lineTouchTol;
     const maxU = 87 + lineTouchTol;

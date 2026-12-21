@@ -1101,8 +1101,11 @@ export default function TennisCoach({
         lastBounceDetectedAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
         recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
-        const bounceSide = ev.court_xy[1] < 50 ? 'far' : 'near';
-        const { state: nextTurn } = turnTrackerRef.current.onGroundBounce(bounceSide, wallNow);
+        // Physics-first: engine classifies the bounce against the correct
+        // service box / rally lines and ignores dead-ball bounces.
+        const { state: nextTurn } = turnTrackerRef.current.onClassifiedBounce(
+          ev.court_xy[0], ev.court_xy[1], wallNow
+        );
         setMatchTurnState(nextTurn);
         setLiveDetectedBounces((prev) => [
           ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-15),
