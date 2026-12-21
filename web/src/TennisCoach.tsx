@@ -1046,7 +1046,11 @@ export default function TennisCoach({
 
     const applyTrackerResult = (
       res: {
-        ball: { x: number; y: number; u: number; v: number; z: number; ts: number } | null;
+        ball: {
+          x: number; y: number; u: number; v: number; z: number;
+          heightM?: number; ts: number;
+        } | null;
+        calibration?: { locked: boolean };
         bounceEvent: {
           court_xy: [number, number];
           bounce_bbox: [number, number, number, number];
@@ -1060,7 +1064,13 @@ export default function TennisCoach({
         lastActiveBallWallMsRef.current = wallNow;
         rallyHitsWindowRef.current += 1;
         const prevPhase = turnTrackerRef.current.getState().phase;
-        const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow);
+        // Per-frame metric sample -> point engine + live 3D trajectory
+        // predictor (predicted bounce/net clearance/uncertainty during the
+        // point; dead balls between points are never predicted or called).
+        const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow, {
+          zM: res.ball.heightM,
+          calibrationLocked: res.calibration?.locked,
+        });
         if (nextTurn) {
           setMatchTurnState(nextTurn);
           // When a new serve/point starts after a previous point ended, keep the 2D court clean for the new point!
@@ -1217,6 +1227,8 @@ export default function TennisCoach({
           qwenVerdicts: qwenVerdictsRef.current,
           persons: personStatsRef.current,
           turn: turnTrackerRef.current.getState(),
+          prediction: turnTrackerRef.current.getLastPrediction(),
+          predictionStats: turnTrackerRef.current.getPredictionStats(),
           distance: (() => {
             const dm = judge.getDistanceMetrics(wallNow);
             return {

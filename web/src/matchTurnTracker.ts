@@ -10,7 +10,14 @@
  * used by TennisCoach / TennisVideoStudio.
  */
 
-import { PointEngine, type PointEvent } from './pointEngine.ts';
+import {
+  PointEngine, type PointEvent, type PredictionSummary,
+} from './pointEngine.ts';
+import {
+  LiveTrajectoryPredictor, type LivePrediction, type LivePredictorStats,
+} from './liveTrajectory.ts';
+
+export type { LivePrediction, LivePredictorStats, PredictionSummary };
 
 export type PointPhase = 'ready_to_serve' | 'serving' | 'in_rally' | 'point_over';
 export type CourtHalf = 'near' | 'far';
@@ -28,10 +35,13 @@ export interface MatchTurnState {
   lastPointWinnerSide: CourtHalf | null;
   statusLine: string;
   updatedAtMs: number;
+  /** Freshest armed live trajectory prediction (bounce/net), if in play. */
+  prediction: PredictionSummary | null;
 }
 
 export class MatchTurnTracker {
   private engine: PointEngine;
+  private predictor = new LiveTrajectoryPredictor();
   private lastGamesCount = 0;
   /** Events from the most recent ingestion (for UI/audio hooks). */
   lastEvents: PointEvent[] = [];
@@ -56,6 +66,7 @@ export class MatchTurnTracker {
 
   reset(serverSide: CourtHalf = 'near'): MatchTurnState {
     this.engine.reset(serverSide);
+    this.predictor.reset();
     this.lastGamesCount = 0;
     this.lastEvents = [];
     return this.mapState();
@@ -76,24 +87,64 @@ export class MatchTurnTracker {
     return this.mapState();
   }
 
+  /** Predictor diagnostics for the perf/debug snapshot. */
+  getPredictionStats(): LivePredictorStats & { bufferedSamples: number } {
+    return { ...this.predictor.stats, bufferedSamples: this.predictor.bufferedSamples };
+  }
+
+  getLastPrediction(): LivePrediction | null {
+    return this.predictor.lastPrediction;
+  }
+
   /**
    * Ingest a tracked ball position in court uv. Speed is estimated from
-   * uv motion inside the engine; pass zM/speedMps when known (TrackNet
-   * height estimate) for sharper serve-launch detection.
+   * uv motion inside the engine; pass zM (calibrated height in metres) and
+   * calibrationLocked when known.
+   *
+   * Every sample is buffered by the live trajectory predictor; while a
+   * point is in play it fits the 3D drag+Magnus trajectory at most every
+   * 66 ms and arms the point engine with the predicted bounce / net
+   * clearance / uncertainty (close-call deferral + missed-bounce recovery).
+   * Between points nothing is fitted or armed, so passed-around dead balls
+   * cannot produce prediction-driven calls.
    * Returns updated state if anything changed, else null.
    */
   onBallSample(
     u: number, v: number, nowMs = Date.now(),
-    extra?: { zM?: number; speedMps?: number }
+    extra?: { zM?: number; speedMps?: number; calibrationLocked?: boolean }
   ): MatchTurnState | null {
     const before = this.engine.getState();
-    this.lastEvents = this.engine.onBall({ u, v, ts: nowMs, zM: extra?.zM, speedMps: extra?.speedMps });
+    const events = this.engine.onBall({
+      u, v, ts: nowMs, zM: extra?.zM, speedMps: extra?.speedMps,
+    });
+    // A bounce counted inside onBall (missed-bounce recovery) ends the
+    // shot: start the predictor buffer fresh with this post-bounce sample.
+    if (events.some((e) =>
+      e.type === 'point_end' || e.type === 'double_fault' || e.type === 'fault' ||
+      e.type === 'let' || e.type === 'serve_in' || e.type === 'bounce_in')) {
+      this.predictor.resetShot();
+    }
+    const mid = this.engine.getState();
+    const prediction = this.predictor.onSample(
+      { u, v, zM: extra?.zM, ts: nowMs, calibrationLocked: extra?.calibrationLocked },
+      {
+        inPlay: mid.phase === 'serve_flight' || mid.phase === 'rally',
+        isServe: mid.phase === 'serve_flight',
+        serverSide: mid.serverSide,
+        serveBox: mid.serveBox,
+        courtMode: this.engine.courtMode,
+        expectedSide: mid.ballHeadingTo ?? undefined,
+      }
+    );
+    if (prediction) events.push(...this.engine.onPrediction(prediction));
+    this.lastEvents = events;
     const after = this.engine.getState();
     const changed =
       before.phase !== after.phase ||
       before.rallyShots !== after.rallyShots ||
       before.ballHeadingTo !== after.ballHeadingTo ||
-      before.serverSide !== after.serverSide;
+      before.serverSide !== after.serverSide ||
+      events.length > 0;
     return changed ? this.mapState() : null;
   }
 
@@ -106,6 +157,9 @@ export class MatchTurnTracker {
     u: number, v: number, nowMs = Date.now(), uncertaintyM?: number
   ): { state: MatchTurnState; pointJustEnded: boolean; events: PointEvent[] } {
     const events = this.engine.onBounce(u, v, nowMs, uncertaintyM);
+    // Shot is over at the bounce: never fit across it. Post-bounce samples
+    // start a fresh buffer for the return.
+    this.predictor.resetShot();
     this.lastEvents = events;
     return {
       state: this.mapState(),
@@ -123,6 +177,7 @@ export class MatchTurnTracker {
 
   onNetContact(crossedNet: boolean, nowMs = Date.now()): { state: MatchTurnState; pointJustEnded: boolean } {
     const events = this.engine.onNetContact(nowMs, crossedNet);
+    if (!crossedNet) this.predictor.resetShot();
     this.lastEvents = events;
     return {
       state: this.mapState(),
@@ -140,6 +195,7 @@ export class MatchTurnTracker {
     nowMs = Date.now()
   ): { state: MatchTurnState; pointJustEnded: boolean } {
     const events = this.engine.onVerifiedCall(label, side, nowMs);
+    this.predictor.resetShot();
     this.lastEvents = events;
     return {
       state: this.mapState(),
@@ -151,6 +207,7 @@ export class MatchTurnTracker {
     const before = this.engine.getState().phase;
     this.lastEvents = this.engine.onTick(nowMs);
     const after = this.engine.getState().phase;
-    return before !== after ? this.mapState() : null;
+    // Tick can end a point via missed-bounce recovery; surface that too.
+    return before !== after || this.lastEvents.length > 0 ? this.mapState() : null;
   }
 }

@@ -67,8 +67,13 @@ export interface TrackedBallPoint {
   // Mapped top-down court coordinates (u: 0..100 left..right, v: 0..100 far..near)
   u: number;
   v: number;
-  // Estimated height above court (0..32) for 3D court rendering
+  // Estimated height above court (0..32) for 3D court rendering.
+  // Rendering only — NOT metric; never feed this to physics.
   z: number;
+  // Calibrated height above court in metres (player-depth un-projection),
+  // present only when court calibration is locked. This is the z the live
+  // 3D trajectory predictor fits; absent = no metric prediction.
+  heightM?: number;
   vx: number;
   vy: number;
   ts: number;
@@ -2695,6 +2700,7 @@ export class OnDeviceLineJudge {
     const rawCourt = projectFrameToCourt(fx, fy, this.calibration);
     const u = est3d ? est3d.u : rawCourt.u;
     const v = est3d ? est3d.v : rawCourt.v;
+    const heightM = est3d ? est3d.heightFt * 0.3048 : undefined;
     if (est3d) {
       this.lastBallHeightFt = est3d.heightFt;
       this.lastBallCameraDistFt = est3d.cameraDistFt;
@@ -2739,6 +2745,7 @@ export class OnDeviceLineJudge {
         u,
         v,
         z: clamp((1 - fy) * 26, 1.5, 30),
+        heightM,
         vx: 0,
         vy: 0,
         ts: now,
@@ -2752,7 +2759,7 @@ export class OnDeviceLineJudge {
       const vx = lastPt ? (detX - lastPt.x) * (0.033 / dtSec) : 0;
       const vy = lastPt ? (detY - lastPt.y) * (0.033 / dtSec) : 0;
       const z = clamp((1 - fy) * 26 + (vy < -3 ? 6 : 0), 1.5, 30);
-      const candidate: TrackedBallPoint = { x: detX, y: detY, u, v, z, vx, vy, ts: now };
+      const candidate: TrackedBallPoint = { x: detX, y: detY, u, v, z, heightM, vx, vy, ts: now };
 
       if (!lastPt || now - lastPt.ts > 480) {
         this.pendingTrail = [candidate];

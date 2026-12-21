@@ -62,6 +62,7 @@ linejudge/
 - `web/src/physics.ts` v3: metric 3D fit (gravity + drag k=0.021/m + fitted constant Magnus), bounce/net prediction with uncertainty, court-geometry bounce classification (serve = diagonal box only). Court metres: origin net centre, +y near baseline, +x near player's right.
 - `web/src/pointEngine.ts`: point/game segmentation with dead-ball hysteresis. Between points, bounces and OUT/FAULT verdicts are ignored; points start on serve-pattern launches or confirmed two-crossing rally recovery. First/second serve, fault/let/double-fault, double bounce, no-return winner. `matchTurnTracker.ts` is a legacy-API adapter over it.
 - Qwen4 is confirmatory; physics is the primary realtime caller. Close calls (margin within uncertainty) defer to Qwen4/replay.
+- `web/src/liveTrajectory.ts`: realtime wiring — per-frame samples (court uv + calibrated `heightM` from `OnDeviceLineJudge`, only when calibration locked) are buffered every frame via `MatchTurnTracker.onBallSample` and fitted at most every 66 ms (~15 Hz) while a point is in play; predicted bounce/uncertainty/net clearance arm `PointEngine.onPrediction` for close-call deferral, net warning, and decisive-only missed-bounce recovery. Between points nothing is fitted/armed (dead balls cannot produce prediction-driven calls); no height = no metric prediction. Diagnostics: `window.__lineJudgePerf.prediction{,Stats}`.
 - Tests: `node --test web/tests/physics-point-engine.test.mjs`, wired into `scripts/run-tests.sh`.
 
 ## 2. Implemented Features & Product Decisions (Do NOT Regress)

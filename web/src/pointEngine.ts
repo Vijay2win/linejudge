@@ -35,6 +35,21 @@
  * Physics (physics.ts) is the primary realtime caller; Qwen4 verdicts enter
  * through onVerifiedCall as confirmation and are gated by the same
  * dead-ball rules.
+ *
+ * Live trajectory predictions (liveTrajectory.ts, fitted from per-frame
+ * metric samples during a point) enter through onPrediction. They never
+ * call a point by themselves while the ball is still in flight — a player
+ * may volley or the fit may be wrong. They are used three ways, all gated
+ * by the same dead-ball rules:
+ * - close-call deferral: a predicted/measured margin inside uncertainty
+ *   flags the bounce event deferToReview (Qwen4/replay decides, no loud OUT);
+ * - net warning: a solid predicted net hit is surfaced early, but the
+ *   actual net contact / bounce still decides let vs fault vs point;
+ * - missed-bounce recovery: if a DECISIVE prediction (margin far beyond
+ *   its uncertainty, good fit) said the ball would bounce at T, the bounce
+ *   detector stayed silent past T, and the ball is then seen rising low
+ *   near the predicted spot (or vanishes right at T), the predicted bounce
+ *   is fed through the normal onBounce path. Close calls never recover.
  */
 
 import { classifyCourtBounce, uvToCourtM, type BounceClassification } from './physics.ts';
@@ -58,12 +73,51 @@ export interface PointEvent {
   type:
     | 'serve_started' | 'serve_in' | 'fault' | 'let' | 'double_fault'
     | 'bounce_in' | 'bounce_out' | 'net' | 'point_end' | 'rally_confirmed'
-    | 'dead_ball_ignored';
+    | 'dead_ball_ignored' | 'predicted_bounce' | 'predicted_net'
+    | 'duplicate_bounce_ignored';
   ts: number;
   detail: string;
   winnerSide?: CourtHalf | null;
   reason?: PointEndReason;
   classification?: BounceClassification;
+  /** Margin inside measurement uncertainty: defer to Qwen4/replay. */
+  deferToReview?: boolean;
+  prediction?: PredictionSummary;
+}
+
+/** Structural input from LiveTrajectoryPredictor (liveTrajectory.ts). */
+export interface EnginePredictionInput {
+  ts: number;
+  bounce: {
+    u: number; v: number; ts: number;
+    sigmaAlongM: number; confidence: number;
+  } | null;
+  net: {
+    clearanceM: number; willHitNet: boolean; possibleLet: boolean;
+  } | null;
+  classification: BounceClassification | null;
+  quality: 'good' | 'usable' | 'poor';
+  decisive: boolean;
+  closeCall: boolean;
+  speedMps: number;
+  vxMps?: number;
+  vyMps?: number;
+}
+
+export interface PredictionSummary {
+  verdict: string | null;
+  marginM: number | null;
+  closeCall: boolean;
+  decisive: boolean;
+  quality: 'good' | 'usable' | 'poor';
+  bounceU: number | null;
+  bounceV: number | null;
+  bounceTs: number | null;
+  netClearanceM: number | null;
+  willHitNet: boolean;
+  possibleLet: boolean;
+  confidence: number | null;
+  speedMps: number;
 }
 
 export interface BallObservation {
@@ -87,12 +141,20 @@ export interface PointEngineState {
   lastPointWinnerSide: CourtHalf | null;
   statusLine: string;
   updatedAtMs: number;
+  /** Freshest armed live trajectory prediction, if a point is in play. */
+  prediction: PredictionSummary | null;
 }
 
 const SERVE_MIN_SPEED_MPS = 11; // slowest real serve >> fastest ball pass
 const PASS_MAX_SPEED_MPS = 9;
 const RALLY_MIN_SPEED_MPS = 12;
 const POINT_OVER_COOLDOWN_MS = 1600;
+/** Wait this long past the predicted bounce before recovery, so a real
+ *  bounce detection (1-2 frames) always wins over the prediction. */
+const PREDICTION_RECOVERY_MIN_DELAY_MS = 100;
+const PREDICTION_RECOVERY_MAX_DELAY_MS = 900;
+/** Ball-lost recovery: silence this long after the predicted bounce. */
+const PREDICTION_LOST_RECOVERY_MS = 500;
 const NO_RETURN_MS = 2400;
 const RALLY_TIMEOUT_MS = 4200;
 
@@ -118,6 +180,10 @@ export class PointEngine {
   private candidateCrossings = 0;
   private candidateBounceIn = false;
   private candidateSinceMs = 0;
+  private armedPrediction: EnginePredictionInput | null = null;
+  private lastPredictionKey = '';
+  private netWarnedThisShot = false;
+  private recoveredBounce: { ts: number; u: number; v: number } | null = null;
   private updatedAtMs = Date.now();
   readonly courtMode: 'singles' | 'doubles';
   score: TennisMatchScore | null;
@@ -148,6 +214,14 @@ export class PointEngine {
     } else {
       statusLine = `Ready: ${srv} ${this.serveNumber === 1 ? '1st' : '2nd'} Serve (${box})`;
     }
+    const prediction = this.predictionSummary();
+    if (prediction && (this.phase === 'serve_flight' || this.phase === 'rally')) {
+      if (prediction.willHitNet && prediction.netClearanceM !== null) {
+        statusLine += ` • pred NET ${prediction.netClearanceM.toFixed(2)} m`;
+      } else if (prediction.verdict) {
+        statusLine += ` • pred ${prediction.verdict}${prediction.closeCall ? ' (close)' : ''}`;
+      }
+    }
     return {
       phase: this.phase,
       serverSide: this.serverSide,
@@ -161,7 +235,98 @@ export class PointEngine {
       lastPointWinnerSide: this.lastPointWinnerSide,
       statusLine,
       updatedAtMs: this.updatedAtMs,
+      prediction,
     };
+  }
+
+  private predictionSummary(): PredictionSummary | null {
+    const p = this.armedPrediction;
+    if (!p) return null;
+    return {
+      verdict: p.classification?.verdict ?? null,
+      marginM: p.classification?.marginM ?? null,
+      closeCall: p.closeCall,
+      decisive: p.decisive,
+      quality: p.quality,
+      bounceU: p.bounce?.u ?? null,
+      bounceV: p.bounce?.v ?? null,
+      bounceTs: p.bounce?.ts ?? null,
+      netClearanceM: p.net?.clearanceM ?? null,
+      willHitNet: p.net?.willHitNet ?? false,
+      possibleLet: p.net?.possibleLet ?? false,
+      confidence: p.bounce?.confidence ?? null,
+      speedMps: p.speedMps,
+    };
+  }
+
+  private clearPrediction(): void {
+    this.armedPrediction = null;
+    this.lastPredictionKey = '';
+    this.netWarnedThisShot = false;
+  }
+
+  /**
+   * Arm a live trajectory prediction for the current shot. Dead-ball gated:
+   * predictions between points / after a point, and poor-quality fits, are
+   * ignored. Emits predicted_bounce / predicted_net only when the verdict
+   * (or its close/decisive character) changes, so callers can re-render on
+   * events without a 15 Hz state churn.
+   */
+  onPrediction(pred: EnginePredictionInput): PointEvent[] {
+    if (this.phase !== 'serve_flight' && this.phase !== 'rally') return [];
+    if (pred.quality === 'poor') return [];
+    // A solid net hit has no bounce/classification; it still arms (and
+    // warns) — the ball is not going to bounce on the other side.
+    if (!pred.bounce && !pred.net?.willHitNet) return [];
+    this.armedPrediction = pred;
+    const events: PointEvent[] = [];
+    const summary = this.predictionSummary() ?? undefined;
+    if (
+      pred.net?.willHitNet && pred.net.clearanceM < -0.08 && !this.netWarnedThisShot
+    ) {
+      this.netWarnedThisShot = true;
+      events.push({
+        type: 'predicted_net', ts: pred.ts,
+        detail: `Predicted into net (clearance ${pred.net.clearanceM.toFixed(2)} m)`,
+        prediction: summary,
+      });
+    }
+    const key = pred.classification
+      ? `${pred.classification.verdict}|${pred.closeCall}|${pred.decisive}`
+      : 'net';
+    if (pred.classification && pred.bounce && key !== this.lastPredictionKey) {
+      this.lastPredictionKey = key;
+      const inMs = Math.max(0, Math.round(pred.bounce.ts - pred.ts));
+      events.push({
+        type: 'predicted_bounce', ts: pred.ts,
+        detail:
+          `Predicted ${pred.classification.verdict} ` +
+          `${pred.classification.marginM >= 0 ? '+' : ''}${pred.classification.marginM.toFixed(2)} m ` +
+          `(${pred.classification.line}) in ${inMs} ms, ` +
+          `sigma ${pred.bounce.sigmaAlongM.toFixed(2)} m` +
+          (pred.closeCall ? ' — close call, defer to Qwen4/replay' : ''),
+        classification: pred.classification,
+        deferToReview: pred.closeCall,
+        prediction: summary,
+      });
+    }
+    if (events.length) this.updatedAtMs = pred.ts;
+    return events;
+  }
+
+  /** Feed an armed decisive prediction through the normal bounce path. */
+  private recoverPredictedBounce(nowMs: number, how: string): PointEvent[] {
+    const pred = this.armedPrediction;
+    if (!pred?.bounce) return [];
+    const { u, v, ts, sigmaAlongM } = pred.bounce;
+    this.recoveredBounce = { ts, u, v };
+    this.clearPrediction();
+    const events = this.onBounce(u, v, Math.round(ts), sigmaAlongM);
+    for (const e of events) {
+      e.detail += ` (missed-bounce recovery: ${how}, decisive trajectory prediction)`;
+    }
+    this.updatedAtMs = nowMs;
+    return events;
   }
 
   reset(serverSide: CourtHalf = 'near'): void {
@@ -181,6 +346,8 @@ export class PointEngine {
     this.lastObs = null;
     this.lastSideConfirmed = null;
     this.candidateCrossings = 0;
+    this.clearPrediction();
+    this.recoveredBounce = null;
     this.updatedAtMs = Date.now();
   }
 
@@ -215,11 +382,58 @@ export class PointEngine {
   onBall(obs: BallObservation): PointEvent[] {
     const events: PointEvent[] = [];
     const speed = this.estimateSpeed(obs);
-    const { y } = uvToCourtM(obs.u, obs.v);
+    const { x: obsXM, y } = uvToCourtM(obs.u, obs.v);
     const prevY = this.lastObs ? uvToCourtM(this.lastObs.u, this.lastObs.v).y : y;
     const vySign = Math.sign(y - prevY); // + toward near, - toward far
     const side: CourtHalf = y >= 0 ? 'near' : 'far';
+    const prevObs = this.lastObs;
     this.lastBallAtMs = obs.ts;
+
+    // Missed-bounce recovery: a decisive prediction said the ball would
+    // bounce at bounce.ts, the bounce detector stayed silent, and the ball
+    // is now rising low near the predicted spot. Close calls never reach
+    // here (decisive is false for them) and dead balls have no armed
+    // prediction, so this cannot manufacture an OUT between points.
+    if (
+      (this.phase === 'serve_flight' || this.phase === 'rally') &&
+      this.armedPrediction?.decisive &&
+      this.armedPrediction.bounce
+    ) {
+      const b = this.armedPrediction.bounce;
+      const sinceBounceMs = obs.ts - b.ts;
+      if (sinceBounceMs > PREDICTION_RECOVERY_MAX_DELAY_MS) {
+        this.clearPrediction(); // stale: shot moved on without bouncing there
+      } else if (sinceBounceMs >= PREDICTION_RECOVERY_MIN_DELAY_MS) {
+        const bp = uvToCourtM(b.u, b.v);
+        // Along-track gate: a fast serve is ~2 m past its bounce 100 ms
+        // later, so proximity alone is the wrong test. The ball must be
+        // beyond the predicted bounce along its flight direction (within
+        // the distance it could have travelled since), close laterally.
+        const vx = this.armedPrediction.vxMps ?? 0;
+        const vy = this.armedPrediction.vyMps ?? 0;
+        const vHoriz = Math.hypot(vx, vy);
+        const dx = obsXM - bp.x;
+        const dy = y - bp.y;
+        let nearPredicted: boolean;
+        if (vHoriz > 3) {
+          const along = (dx * vx + dy * vy) / vHoriz;
+          const lateral = Math.abs(dx * vy - dy * vx) / vHoriz;
+          const maxAlong = 0.8 + 0.95 * vHoriz * (sinceBounceMs / 1000);
+          nearPredicted = along >= -0.3 && along <= maxAlong && lateral <= 1.2;
+        } else {
+          nearPredicted = Math.hypot(dx, dy) <= 2.0;
+        }
+        const risingLow =
+          typeof obs.zM === 'number' &&
+          typeof prevObs?.zM === 'number' &&
+          obs.zM > prevObs.zM + 0.04 &&
+          obs.zM <= 1.1;
+        if (nearPredicted && risingLow) {
+          this.lastObs = obs;
+          return this.recoverPredictedBounce(obs.ts, 'ball rising after predicted bounce');
+        }
+      }
+    }
 
     if (this.phase === 'point_over' && obs.ts - this.pointEndedAtMs >= POINT_OVER_COOLDOWN_MS) {
       this.phase = 'between_points';
@@ -242,6 +456,7 @@ export class PointEngine {
         this.netTouchedThisServe = false;
         this.lastSideConfirmed = side;
         this.candidateCrossings = 0;
+        this.clearPrediction();
         events.push({
           type: 'serve_started', ts: obs.ts,
           detail: `${side} ${this.serveNumber === 1 ? '1st' : '2nd'} serve (${this.serveBox}) at ${speed.toFixed(0)} m/s`,
@@ -265,6 +480,7 @@ export class PointEngine {
             this.ballHeadingTo = side;
             this.bounceCountThisShot = 0;
             this.candidateCrossings = 0;
+            this.clearPrediction();
             events.push({
               type: 'rally_confirmed', ts: obs.ts,
               detail: 'Rally confirmed by two fast crossings + in bounce (serve launch missed)',
@@ -303,6 +519,20 @@ export class PointEngine {
    * Bounces between points are dead balls and are ignored by design.
    */
   onBounce(u: number, v: number, ts: number, uncertaintyM?: number): PointEvent[] {
+    // A real bounce detection arriving just after a prediction recovery for
+    // the same bounce must not double-count (e.g. serve_in then a phantom
+    // second bounce). The recovery itself passes the predicted ts exactly.
+    if (this.recoveredBounce && ts - this.recoveredBounce.ts > 30 &&
+        ts - this.recoveredBounce.ts < 800) {
+      const a = uvToCourtM(u, v);
+      const b = uvToCourtM(this.recoveredBounce.u, this.recoveredBounce.v);
+      if (Math.hypot(a.x - b.x, a.y - b.y) <= 1.5) {
+        return [{
+          type: 'duplicate_bounce_ignored', ts,
+          detail: 'Bounce already counted via trajectory-prediction recovery',
+        }];
+      }
+    }
     if (this.phase === 'between_points' || this.phase === 'point_over') {
       // Candidate-rally bookkeeping only; never a call.
       const cls = classifyCourtBounce(u, v, { courtMode: this.courtMode });
@@ -322,35 +552,59 @@ export class PointEngine {
       serverSide: this.serverSide,
       serveBox: this.serveBox,
       expectedSide: isServe ? undefined : expectedSide,
-      uncertaintyM,
+      // Measured-bounce classification inherits the live prediction's
+      // uncertainty when the caller has none of its own, so close-call
+      // deferral uses the same error budget as the prediction.
+      uncertaintyM: uncertaintyM ??
+        (this.armedPrediction?.bounce
+          ? Math.max(0.12, this.armedPrediction.bounce.sigmaAlongM)
+          : undefined),
     });
     this.lastBounceSide = cls.side;
     this.lastBounceAtMs = ts;
     this.bounceCountThisShot += 1;
 
-    if (isServe) return this.handleServeBounce(cls, ts);
+    // Close-call deferral: measured margin inside uncertainty, a predicted
+    // close call, or prediction/measurement disagreement all mean "do not
+    // call this loudly; Qwen4/replay decides".
+    const pred = this.armedPrediction;
+    const predSummary = this.predictionSummary() ?? undefined;
+    const deferToReview =
+      cls.closeCall ||
+      (pred?.closeCall ?? false) ||
+      (pred?.classification != null && pred.classification.verdict !== cls.verdict);
+    this.clearPrediction();
 
-    // Rally bounce
-    if (cls.verdict === 'OUT') {
+    let events: PointEvent[];
+    if (isServe) {
+      events = this.handleServeBounce(cls, ts);
+    } else if (cls.verdict === 'OUT') {
       const winner = cls.side; // hitter missed into this half
-      return [this.endPoint('out', winner, ts,
+      events = [this.endPoint('out', winner, ts,
         `OUT ${Math.abs(cls.marginM).toFixed(2)} m past ${cls.line} (${cls.side})`, cls)];
-    }
-    if (cls.verdict === 'OWN_SIDE') {
+    } else if (cls.verdict === 'OWN_SIDE') {
       const winner: CourtHalf = cls.side === 'near' ? 'far' : 'near';
-      return [this.endPoint('own_side', winner, ts,
+      events = [this.endPoint('own_side', winner, ts,
         `Ball bounced on hitter's own side (${cls.side})`, cls)];
-    }
-    if (this.bounceCountThisShot >= 2) {
+    } else if (this.bounceCountThisShot >= 2) {
       const winner: CourtHalf = cls.side === 'near' ? 'far' : 'near';
-      return [this.endPoint('double_bounce', winner, ts,
+      events = [this.endPoint('double_bounce', winner, ts,
         `Double bounce (${cls.side})`, cls)];
+    } else {
+      events = [{
+        type: 'bounce_in', ts,
+        detail: `IN (${cls.side}), margin ${cls.marginM.toFixed(2)} m`,
+        classification: cls,
+      }];
     }
-    return [{
-      type: 'bounce_in', ts,
-      detail: `IN (${cls.side}), margin ${cls.marginM.toFixed(2)} m`,
-      classification: cls,
-    }];
+    if (predSummary) for (const e of events) e.prediction = predSummary;
+    if (deferToReview) {
+      for (const e of events) {
+        e.deferToReview = true;
+        e.detail += ' — close call: defer to Qwen4/replay';
+      }
+    }
+    return events;
   }
 
   private handleServeBounce(cls: BounceClassification, ts: number): PointEvent[] {
@@ -360,6 +614,7 @@ export class PointEngine {
         this.phase = 'between_points';
         this.rallyShots = 0;
         this.netTouchedThisServe = false;
+        this.clearPrediction();
         this.lastPointReason = 'LET — Replay Serve';
         this.updatedAtMs = ts;
         return [{ type: 'let', ts, detail: 'Let: net cord, landed in box', classification: cls }];
@@ -377,6 +632,7 @@ export class PointEngine {
 
   private registerFault(ts: number, detail: string, cls?: BounceClassification): PointEvent {
     this.netTouchedThisServe = false;
+    this.clearPrediction();
     if (this.score) this.score = recordServeFault(this.score);
     if (this.serveNumber === 1) {
       this.serveNumber = 2;
@@ -403,6 +659,9 @@ export class PointEngine {
     if (this.phase === 'between_points' || this.phase === 'point_over') {
       return [{ type: 'dead_ball_ignored', ts, detail: 'Net contact ignored (dead ball)' }];
     }
+    // Cord touch that crosses: keep the armed prediction, it decides
+    // let-vs-fault anticipation; every other net outcome ends the shot.
+    if (!(this.phase === 'serve_flight' && crossedNet)) this.clearPrediction();
     if (this.phase === 'serve_flight') {
       if (crossedNet) {
         this.netTouchedThisServe = true;
@@ -448,6 +707,7 @@ export class PointEngine {
       return [this.endPoint('out', winner, ts, 'OUT (verified)')];
     }
     // IN
+    this.clearPrediction();
     if (this.phase === 'serve_flight') {
       this.phase = 'rally';
       this.bounceCountThisShot = 1;
@@ -458,6 +718,21 @@ export class PointEngine {
 
   /** Periodic tick: no-return winner, rally timeout, cooldown expiry. */
   onTick(ts: number): PointEvent[] {
+    // Ball-lost missed-bounce recovery: decisive prediction, bounce time
+    // passed, and no ball sample since just after the predicted bounce
+    // (occluded at the bounce / caught after it). Samples continuing past
+    // the bounce mean the ball was volleyed or tracked through, so the
+    // rising-ball path in onBall owns that case instead.
+    if (
+      (this.phase === 'serve_flight' || this.phase === 'rally') &&
+      this.armedPrediction?.decisive &&
+      this.armedPrediction.bounce &&
+      ts - this.armedPrediction.bounce.ts >= PREDICTION_LOST_RECOVERY_MS &&
+      ts - this.armedPrediction.bounce.ts <= 2000 &&
+      this.lastBallAtMs <= this.armedPrediction.bounce.ts + 60
+    ) {
+      return this.recoverPredictedBounce(ts, 'ball lost at predicted bounce');
+    }
     if (this.phase === 'point_over' && ts - this.pointEndedAtMs >= POINT_OVER_COOLDOWN_MS) {
       this.phase = 'between_points';
       this.updatedAtMs = ts;
@@ -497,6 +772,7 @@ export class PointEngine {
     this.netTouchedThisServe = false;
     this.candidateCrossings = 0;
     this.candidateBounceIn = false;
+    this.clearPrediction();
     this.updatedAtMs = ts;
     if (this.score && winnerSide && !alreadyScored) {
       // near = "me" (camera side player), far = opponent, matching the

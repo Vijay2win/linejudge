@@ -239,3 +239,207 @@ test('game segmentation: four straight double faults lose the game', () => {
   assert.equal(e.score.pointsOpp, 0, 'points reset for new game');
   assert.equal(e.score.server, 'opp', 'serve alternates');
 });
+
+// ─── Live trajectory wiring (per-frame samples -> 3D predictor -> engine) ────
+//
+// These drive the actual realtime path TennisCoach uses:
+// MatchTurnTracker.onBallSample(u, v, ts, { zM, calibrationLocked }) at
+// ~30 fps, with samples generated from known launches. No bounce detector
+// is involved unless a test calls onClassifiedBounce explicitly.
+
+import { MatchTurnTracker } from '../src/matchTurnTracker.ts';
+import { LiveTrajectoryPredictor, PREDICT_MIN_INTERVAL_MS } from '../src/liveTrajectory.ts';
+
+function feedLiveShot(tracker, launch, { magnusAz = 0, n = 40, dtMs = 33, zFn = null, withHeight = true } = {}) {
+  let st = { ...launch };
+  const events = [];
+  const predictions = [];
+  let fed = 0;
+  for (let i = 0; i < n; i++) {
+    const uv = courtMToUv(st);
+    tracker.onBallSample(uv.u, uv.v, Math.round(st.ts), {
+      zM: withHeight ? (zFn ? zFn(i, st) : Math.max(0.03, st.z)) : undefined,
+      calibrationLocked: true,
+    });
+    events.push(...tracker.lastEvents);
+    if (tracker.getLastPrediction()) predictions.push(tracker.getLastPrediction());
+    fed += 1;
+    st = propagateBall(st, dtMs / 1000, 0, magnusAz);
+    if (st.z <= 0.04) break;
+  }
+  return { events, predictions, fed };
+}
+
+function feedPostBounce(tracker, truth, { magnusAz = 0, n = 6 } = {}) {
+  let st = { ...truth.postBounce };
+  const events = [];
+  for (let i = 0; i < n; i++) {
+    st = propagateBall(st, 0.033, 0, magnusAz);
+    const uv = courtMToUv(st);
+    tracker.onBallSample(uv.u, uv.v, Math.round(st.ts), {
+      zM: Math.max(0.03, st.z), calibrationLocked: true,
+    });
+    events.push(...tracker.lastEvents);
+  }
+  return events;
+}
+
+const KICK_SERVE = { x: 0.8, y: 11.6, z: 2.9, vx: -1.5, vy: -30, vz: 1.0, ts: 1000 };
+
+test('live path: topspin serve samples flow into 3D predictor, sane bounce + net clearance', () => {
+  const truth = predictFlight(KICK_SERVE, { magnusAz: -4 });
+  const tracker = new MatchTurnTracker('near');
+  const { events, predictions, fed } = feedLiveShot(tracker, KICK_SERVE, { magnusAz: -4 });
+
+  const stats = tracker.getPredictionStats();
+  assert.equal(stats.samplesIngested, fed, 'every per-frame sample ingested');
+  assert.equal(stats.samplesWithoutHeight, 0);
+  assert.ok(stats.fitsRun >= 3, `fits ran during flight (${stats.fitsRun})`);
+  // Throttle: at 33 ms samples and a 66 ms fit interval, fits <= samples/2 + 1.
+  assert.ok(stats.fitsRun <= Math.ceil(fed / 2) + 1,
+    `fits throttled: ${stats.fitsRun} fits / ${fed} samples (interval ${PREDICT_MIN_INTERVAL_MS} ms)`);
+
+  const pred = tracker.getLastPrediction();
+  assert.ok(pred?.bounce, 'predicted bounce computed during the point');
+  const err = Math.hypot(pred.bounce.xM - truth.bounce.point.x, pred.bounce.yM - truth.bounce.point.y);
+  assert.ok(err < 0.35, `predicted bounce within 35 cm of truth (err ${err.toFixed(3)} m)`);
+  assert.ok(pred.magnusAz < -1.5, `topspin fitted live (magnusAz ${pred.magnusAz.toFixed(2)})`);
+  assert.ok(pred.bounce.sigmaAlongM > 0 && pred.bounce.confidence > 0.5, 'uncertainty + confidence present');
+  assert.equal(pred.classification.verdict, 'FAULT'); // 0.54 m long of the service line
+  assert.equal(pred.decisive, true);
+  // Net clearance was computed while the ball was still approaching the net.
+  const withNet = predictions.find((p) => p.net);
+  assert.ok(withNet && withNet.net.clearanceM > 0.5 && !withNet.net.willHitNet,
+    `net clearance predicted (${withNet?.net.clearanceM.toFixed(2)} m)`);
+  // Engine armed + surfaced it, without ending the point on prediction alone.
+  assert.ok(events.some((e) => e.type === 'predicted_bounce'));
+  assert.equal(tracker.getState().phase, 'serving');
+  assert.equal(tracker.getState().prediction?.verdict, 'FAULT');
+  assert.match(tracker.getState().statusLine, /pred FAULT/);
+});
+
+test('live path: dead ball passed around between points never predicts or calls OUT', () => {
+  const tracker = new MatchTurnTracker('near');
+  // Fast ball thrown/passed from mid-court (not a serve pattern), heading
+  // long past the far baseline: exactly the passed-around ball that must
+  // not produce a prediction-driven OUT.
+  const { events } = feedLiveShot(tracker,
+    { x: 0, y: 5, z: 1.2, vx: 0, vy: -24, vz: 2, ts: 1000 });
+  assert.equal(events.length, 0, 'no events for a dead ball');
+  assert.equal(tracker.getPredictionStats().fitsRun, 0, 'no fits between points');
+  assert.equal(tracker.getLastPrediction(), null);
+  assert.equal(tracker.getState().phase, 'ready_to_serve');
+  assert.equal(tracker.getState().prediction, null);
+  const bounce = tracker.onClassifiedBounce(50, 4, 3000); // way long, still dead
+  assert.equal(bounce.events[0].type, 'dead_ball_ignored');
+  assert.equal(tracker.getState().pointNumber, 1);
+});
+
+test('live path: no calibrated height means no metric prediction (no invented z)', () => {
+  const tracker = new MatchTurnTracker('near');
+  const { fed } = feedLiveShot(tracker, KICK_SERVE, { magnusAz: -4, withHeight: false });
+  const stats = tracker.getPredictionStats();
+  assert.equal(stats.samplesWithoutHeight, fed);
+  assert.equal(stats.fitsRun, 0);
+  assert.equal(tracker.getLastPrediction(), null);
+  assert.equal(tracker.getState().phase, 'serving', 'segmentation still works without height');
+});
+
+test('live path: missed bounce recovered from decisive prediction; late detection deduped', () => {
+  const truth = predictFlight(KICK_SERVE, { magnusAz: -4 });
+  const tracker = new MatchTurnTracker('near');
+  feedLiveShot(tracker, KICK_SERVE, { magnusAz: -4 });
+  assert.equal(tracker.getState().phase, 'serving');
+  // Bounce detector stays silent; ball seen rising after the predicted bounce.
+  const events = feedPostBounce(tracker, truth, { magnusAz: -4 });
+  const fault = events.find((e) => e.type === 'fault');
+  assert.ok(fault, `recovery fault fired (${events.map((e) => e.type)})`);
+  assert.match(fault.detail, /missed-bounce recovery/);
+  assert.equal(tracker.getState().serveNumber, 2);
+  assert.equal(tracker.getState().phase, 'ready_to_serve');
+  // The real bounce detection arriving late must not double-count.
+  const dup = tracker.onClassifiedBounce(truth.bounce.u, truth.bounce.v, Math.round(truth.bounce.ts) + 250);
+  assert.equal(dup.events[0].type, 'duplicate_bounce_ignored');
+  assert.equal(tracker.getState().serveNumber, 2);
+});
+
+test('live path: ball lost at decisive predicted bounce recovers on tick', () => {
+  const truth = predictFlight(KICK_SERVE, { magnusAz: -4 });
+  const tracker = new MatchTurnTracker('near');
+  feedLiveShot(tracker, KICK_SERVE, { magnusAz: -4 });
+  const state = tracker.onTick(Math.round(truth.bounce.ts) + 600);
+  assert.ok(state, 'tick surfaced the recovery');
+  assert.ok(tracker.lastEvents.some((e) => e.type === 'fault' && /missed-bounce recovery/.test(e.detail)));
+  assert.equal(tracker.getState().serveNumber, 2);
+});
+
+test('live path: close-call prediction defers instead of recovering or calling loudly', () => {
+  // Kick serve landing ~0.11 m long: inside prediction uncertainty.
+  const launch = { ...KICK_SERVE, vy: -29.2 };
+  const truth = predictFlight(launch, { magnusAz: -4 });
+  const tracker = new MatchTurnTracker('near');
+  const { events } = feedLiveShot(tracker, launch, { magnusAz: -4 });
+  const pred = tracker.getLastPrediction();
+  assert.equal(pred.closeCall, true);
+  assert.equal(pred.decisive, false);
+  assert.ok(events.some((e) => e.type === 'predicted_bounce' && e.deferToReview));
+  // Rising ball after the bounce must NOT trigger recovery for a close call.
+  const post = feedPostBounce(tracker, truth, { magnusAz: -4 });
+  assert.ok(!post.some((e) => e.type === 'fault' || e.type === 'point_end'));
+  assert.equal(tracker.getState().phase, 'serving');
+  // The measured bounce decides, flagged for Qwen4/replay deferral.
+  const bounce = tracker.onClassifiedBounce(truth.bounce.u, truth.bounce.v, Math.round(truth.bounce.ts) + 300);
+  assert.equal(bounce.events[0].type, 'fault');
+  assert.equal(bounce.events[0].deferToReview, true);
+});
+
+test('live path: predicted net hit warns early but does not end the point alone', () => {
+  const tracker = new MatchTurnTracker('near');
+  const { events } = feedLiveShot(tracker, { ...KICK_SERVE, vz: -4 }, { n: 14 });
+  assert.ok(events.some((e) => e.type === 'predicted_net'));
+  assert.equal(tracker.getState().phase, 'serving', 'prediction alone does not fault the serve');
+  assert.equal(tracker.getState().prediction?.willHitNet, true);
+  const net = tracker.onNetContact(false, 1600);
+  assert.equal(net.state.serveNumber, 2, 'actual net contact registers the fault');
+});
+
+test('live path: noisy height fit is not decisive and cannot drive recovery', () => {
+  const truth = predictFlight(KICK_SERVE, { magnusAz: -4 });
+  const tracker = new MatchTurnTracker('near');
+  feedLiveShot(tracker, KICK_SERVE, {
+    magnusAz: -4,
+    zFn: (i, st) => Math.max(0.05, st.z + 0.45 * Math.sin(i * 1.7)),
+  });
+  const pred = tracker.getLastPrediction();
+  assert.ok(pred, 'fit still produced for diagnostics/deferral');
+  assert.notEqual(pred.quality, 'good', `rms ${pred.rmsErrM.toFixed(2)} m is not good`);
+  assert.equal(pred.decisive, false);
+  const post = feedPostBounce(tracker, truth, { magnusAz: -4 });
+  assert.ok(!post.some((e) => e.type === 'fault'), 'no recovery from a noisy fit');
+  assert.equal(tracker.getState().phase, 'serving');
+});
+
+test('predictor: racket-hit reversal resets the shot buffer', () => {
+  const predictor = new LiveTrajectoryPredictor();
+  const ctx = {
+    inPlay: true, isServe: false, serverSide: 'near', serveBox: 'deuce',
+    courtMode: 'singles', expectedSide: 'far',
+  };
+  let st = { x: 0, y: 8, z: 1.1, vx: 0, vy: -22, vz: 3, ts: 0 };
+  for (let i = 0; i < 10; i++) {
+    const uv = courtMToUv(st);
+    predictor.onSample({ u: uv.u, v: uv.v, zM: st.z, ts: st.ts, calibrationLocked: true }, ctx);
+    st = propagateBall(st, 0.033);
+  }
+  assert.ok(predictor.lastPrediction?.bounce?.yM < 0, 'first shot heading far');
+  // Return: direction reverses at shot speed.
+  st = { x: 0, y: -7, z: 1.0, vx: 0, vy: 22, vz: 3, ts: st.ts + 33 };
+  const ctx2 = { ...ctx, expectedSide: 'near' };
+  for (let i = 0; i < 10; i++) {
+    const uv = courtMToUv(st);
+    predictor.onSample({ u: uv.u, v: uv.v, zM: st.z, ts: st.ts, calibrationLocked: true }, ctx2);
+    st = propagateBall(st, 0.033);
+  }
+  assert.ok(predictor.stats.shotResets >= 1, 'hit reversal reset the buffer');
+  assert.ok(predictor.lastPrediction?.bounce?.yM > 0, 'return predicted on near side');
+});
