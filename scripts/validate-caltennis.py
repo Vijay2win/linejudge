@@ -91,7 +91,7 @@ def ensure_caltennis_frames(work_dir: Path) -> Path:
 
 
 def main() -> int:
-    worker_url = os.environ.get("SANAHOME_WORKER_URL", "http://127.0.0.1:8095").rstrip("/")
+    worker_url = os.environ.get("SANAHOME_WORKER_URL", "http://127.0.0.1:8096").rstrip("/")
     work_dir = Path(os.environ.get("CALTENNIS_CACHE_DIR", "/tmp/caltennis_eval"))
     frames_dir = ensure_caltennis_frames(work_dir)
 
