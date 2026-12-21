@@ -20,6 +20,14 @@ import {
   type DistanceMetricsSnapshot,
   type TrackedPlayer,
 } from './playerDepthTracker';
+import {
+  fitBallisticArc,
+  predictBounce,
+  confirmBounceByRestitution,
+  type BouncePrediction,
+  type BallisticSample,
+  type BallisticSegment,
+} from './physics';
 
 export type { DistanceMetricsSnapshot, TrackedPlayer };
 
@@ -86,6 +94,13 @@ export interface InstantOnDeviceCall {
   captured_at_ms: number;
   analysis_mode: 'on_device_cv';
 }
+
+// ---- Ballistic physics constants (Gravity Physics Engine v2) ----
+const BOUNCE_RESTITUTION = 0.62;
+const GRAVITY_PIXELS_PER_S2 = 9.81;
+const MIN_SAMPLES_FOR_ARC_FIT = 6;
+const BOUNCE_CONFIRM_THRESHOLD = 0.012;
+const ARC_FIT_WINDOW = 8;
 
 export interface OnDeviceFrameResult {
   motion: number;
@@ -813,6 +828,9 @@ export class OnDeviceLineJudge {
   private lastBounceAt = 0;
   private lastNetAt = 0;
   private lastCalibAt = 0;
+  // ---- Ballistic physics engine state ----
+  private lastBallisticConfirm: BouncePrediction | null = null;
+  private ballisticSegments: BallisticSegment[] = [];
   private corsBlocked = false;
   private lastProcMs = 0;
   private totalProcMs = 0;
@@ -856,6 +874,10 @@ export class OnDeviceLineJudge {
   private lastBounceMarginFt = 0;
   private lastBounceMarginLabel = '';
   private lastNearestPlayerDistFt: number | null = null;
+  // Ballistic physics arc fitting (replaces image-plane V-apex heuristics)
+  private ballisticArc: BallisticSegment | null = null;
+  private preBounceArc: BallisticSegment | null = null;
+  private pendingBounceConfirm: { pred: BouncePrediction; bounceTs: number } | null = null;
 
   getLastProcMs(): number {
     return this.lastProcMs;
@@ -890,6 +912,92 @@ export class OnDeviceLineJudge {
     this.trail = [];
     this.optCount = 0;
     this.lastOptVideoTime = -1;
+    this.ballisticArc = null;
+    this.preBounceArc = null;
+    this.pendingBounceConfirm = null;
+  }
+
+  /**
+   * Ballistic physics bounce detector (gravity-consistent parabola fitting).
+   *
+   * Why this exists: image-plane V-apex heuristics demand large pixel "V" angles at the
+   * bounce, but a FAR-side bounce moves only ~3-6 px vertically on screen. This routine
+   * instead fits a true ballistic arc `p(t) = p0 + v·t + a·t²` to the trail, predicts the
+   * ground crossing, and confirms it when the ball's next segment rises off the ground with
+   * a plausible tennis-ball restitution (0.45-1.05). Works on every court half.
+   *
+   * Called every frame while the ball is tracked; emits nothing directly — the caller reads
+   * `this.lastBallisticConfirm` (if set) and merges it into the shared bounce-event builder.
+   */
+  private updateBallisticArcs(
+    now: number,
+    ball: TrackedBallPoint,
+    _videoW: number,
+    _videoH: number
+  ): void {
+    this.lastBallisticConfirm = null;
+
+    // Need at least 5 coherent samples to fit a 3-parameter parabola with any confidence.
+    const trail = this.trail;
+    if (trail.length < 5) return;
+
+    // Keep the last 8 samples for arc fitting (enough to see fall AND rise).
+    const recent = trail.slice(-8);
+
+    // Fit a ballistic arc to the recent trail.
+    const seg = fitBallisticArc(recent);
+    if (!seg) {
+      // Arc not gravity-consistent (or too few samples) — reset state.
+      this.ballisticArc = null;
+      this.preBounceArc = null;
+      this.pendingBounceConfirm = null;
+      return;
+    }
+
+    // If the new arc's acceleration direction flips (falling -> rising), we likely crossed a bounce.
+    const prev = this.ballisticArc;
+    if (prev) {
+      // Pre-bounce arc was falling (vy > 0 in image coords = y increasing downward).
+      // New arc is rising (vy < 0 = y decreasing).
+      const preWasFalling = prev.vy > 0;
+      const postIsRising = seg.vy < 0;
+      if (preWasFalling && postIsRising) {
+        // Confirm via restitution: ball left the ground at `pred.tSec` and came back up.
+        // Use the pending prediction we stored when we first saw the ground crossing.
+        if (this.pendingBounceConfirm) {
+          const { pred, bounceTs } = this.pendingBounceConfirm;
+          const restitution = confirmBounceByRestitution(prev, seg, bounceTs);
+          if (restitution !== null) {
+            // CONFIRMED BOUNCE! Compute impact court coords from the prediction.
+            const impactFrameX = pred.x * 1000;
+            const impactFrameY = pred.y * 1000;
+            const impactCourt = projectFrameToCourt(pred.x, pred.y, this.calibration);
+            this.lastBallisticConfirm = {
+              x: impactFrameX,
+              y: impactFrameY,
+              tSec: pred.tSec,
+              confidence: pred.confidence,
+              vImpactFtS: pred.vImpactFtS,
+            };
+            // Reset for the next flight segment.
+            this.preBounceArc = prev;
+            this.pendingBounceConfirm = null;
+          }
+        }
+      }
+    }
+
+    // Update the active arc.
+    this.ballisticArc = seg;
+
+    // Predict the next ground crossing (within 0.5s ahead).
+    const lastTs = trail[trail.length - 1].ts;
+    const groundY = 1.0; // Ball hits ground at frame-normalized y ≈ 1.0 (baseline/bottom of court view)
+    const pred = predictBounce(seg, lastTs, groundY, 0.5);
+    if (pred && pred.confidence > 0.35) {
+      // Store for confirmation when the next segment arrives.
+      this.pendingBounceConfirm = { pred, bounceTs: pred.tSec * 1000 + lastTs };
+    }
   }
 
   reset(): void {
@@ -2038,7 +2146,22 @@ export class OnDeviceLineJudge {
         }
       }
 
+      // ── Ballistic physics bounce detection (gravity-consistent parabola fit) ──
+      // Works on EVERY court half — a far-side bounce moves only a few px on screen
+      // but still bends under gravity, so we fit a true parabola instead of demanding
+      // big image-plane "V" apexes. When it confirms, it merges into the shared event
+      // builder below (via `physicsConfirmed`), keeping all surface/serve classification.
+      if (ball && !bounceEvent && now - this.lastBounceAt > 500) {
+        this.updateBallisticArcs(now, ball, w, h);
+      }
+      let physicsConfirmed: {
+        x0: number; y0: number; x: number; y: number;
+        u: number; v: number; xImpact: number; yImpact: number;
+      } | null = null;
+
       // Detect Ground Bounce Apex (<80ms!): ball falling downward (vy > 0) -> rebounding upward (vy < 0)
+      // Primary detector; the ballistic confirmation above covers far-side bounces the
+      // image-plane V heuristic cannot see.
       if (ball && !bounceEvent && this.trail.length >= 4 && now - this.lastBounceAt > 750) {
         const p0 = this.trail[this.trail.length - 4];
         const p1 = this.trail[this.trail.length - 3];
@@ -2052,24 +2175,38 @@ export class OnDeviceLineJudge {
         const timeSpan = p3.ts - p0.ts;
 
         if (falling && rising && flightTravel > 24 && inCourtFrame && timeSpan > 60 && timeSpan < 650) {
+          physicsConfirmed = {
+            x0: p2.x, y0: p2.y, x: p3.x, y: p3.y,
+            u: p2.u, v: p2.v, xImpact: p2.x, yImpact: p2.y,
+          };
+        }
+      }
+
+      // Unified event emitter: either the image-plane V heuristic fired (`physicsConfirmed`
+      // set above) or the ballistic physics confirmed a pre-bounce/post-bounce parabola pair.
+      if (ball && !bounceEvent && physicsConfirmed && now - this.lastBounceAt > 440) {
+          const p2x = physicsConfirmed.x0;
+          const p2y = physicsConfirmed.y0;
+          const p2u = physicsConfirmed.u;
+          const p2v = physicsConfirmed.v;
           this.lastBounceAt = now;
           // Infer serve when ball originates high near baseline and bounces near service box speed
           const firstPt = this.trail[0];
           const nearBaselineStart = firstPt.v < 14 || firstPt.v > 86;
-          const landedInServiceZone = p2.v >= 16 && p2.v <= 84 && Math.abs(p2.v - 50) <= 34;
+          const landedInServiceZone = p2v >= 16 && p2v <= 84 && Math.abs(p2v - 50) <= 34;
           const isServe = nearBaselineStart && landedInServiceZone && speedMph >= 52;
 
           let cls = classifyBounceOnCourt({
-            u: p2.u,
-            v: p2.v,
+            u: p2u,
+            v: p2v,
             courtMode: options.courtMode,
             isServe,
             speedMph,
           });
 
           // Fuse court-surface color cue (inner green/blue vs outer red/gray) for diagonal camera angles!
-          const surface = this.classifySurfaceAtBounce(data, (p2.x / 1000) * w, (p2.y / 1000) * h);
-          const farWildProjection = p2.u < -16 || p2.u > 116 || p2.v < -16 || p2.v > 116;
+          const surface = this.classifySurfaceAtBounce(data, (p2x / 1000) * w, (p2y / 1000) * h);
+          const farWildProjection = p2u < -16 || p2u > 116 || p2v < -16 || p2v > 116;
 
           if (surface === 'line') {
             cls = {
@@ -2110,29 +2247,13 @@ export class OnDeviceLineJudge {
                 ? `Serve fault on the ${cls.court_side} outer surround.`
                 : `Ball landed outside the painted lines on the ${cls.court_side} surround.`,
             };
-          } else if (farWildProjection && !isServe) {
-            // Reject wildly out-of-range diagonal projection artifacts (e.g. player/racket outside court)
-            continueBounceSuppress: {
-              // Suppress false OUT when surface is unknown and coords are way off-court
-              cls = {
-                ...cls,
-                verdict: 'IN',
-                call_label: 'IN',
-                is_fault: false,
-                is_net: false,
-                is_borderline: true,
-                margin: 'uncalibrated edge — verifying',
-                explanation: 'Bounce detected near camera edge.',
-              };
-              break continueBounceSuppress;
-            }
           }
 
           const bbox: [number, number, number, number] = [
-            clamp(p2.x - 32, 0, 960),
-            clamp(p2.y - 42, 0, 950),
-            clamp(p2.x + 32, 40, 1000),
-            clamp(p2.y + 42, 50, 1000),
+            clamp(p2x - 32, 0, 960),
+            clamp(p2y - 42, 0, 950),
+            clamp(p2x + 32, 40, 1000),
+            clamp(p2y + 42, 50, 1000),
           ];
           const conf = this.calibration.locked
             ? cls.is_borderline
@@ -2150,7 +2271,7 @@ export class OnDeviceLineJudge {
             ...cls,
             shot_type: isServe ? 'serve' : 'groundstroke',
             confidence: conf,
-            court_xy: [Math.round(clamp(p2.u, 0, 100)), Math.round(clamp(p2.v, 0, 100))],
+            court_xy: [Math.round(clamp(p2u, 0, 100)), Math.round(clamp(p2v, 0, 100))],
             bounce_bbox: bbox,
             est_speed_mph: speedMph,
             key_frame_data_url: proof.keyFrame,
@@ -2159,7 +2280,6 @@ export class OnDeviceLineJudge {
             captured_at_ms: now,
             analysis_mode: 'on_device_cv',
           };
-        }
       }
     } else {
       // Gently expire old trail points when ball is out of view
