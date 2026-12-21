@@ -992,19 +992,20 @@ export class OnDeviceLineJudge {
     if (prev) {
       // Pre-bounce arc was falling (vy > 0 in image coords = y increasing downward).
       // New arc is rising (vy < 0 = y decreasing).
-      const preWasFalling = prev.vy > 0;
-      const postIsRising = seg.vy < 0;
+      const vyAt = (sg: typeof seg, ts: number) => sg.vy + 2 * sg.a * ((ts - sg.t0) / 1000);
+      const preWasFalling = vyAt(prev, now) > 0;
+      const postIsRising = vyAt(seg, now) < 0;
       if (preWasFalling && postIsRising) {
         // Confirm via restitution: ball left the ground at `pred.tSec` and came back up.
         // Use the pending prediction we stored when we first saw the ground crossing.
         if (this.pendingBounceConfirm) {
           const { pred, bounceTs } = this.pendingBounceConfirm;
           const restitution = confirmBounceByRestitution(prev, seg, bounceTs);
-          if (restitution !== null) {
+          if (restitution.confirmed) {
             // CONFIRMED BOUNCE! Compute impact court coords from the prediction.
-            const impactFrameX = pred.x * 1000;
-            const impactFrameY = pred.y * 1000;
-            const impactCourt = projectFrameToCourt(pred.x, pred.y, this.calibration);
+            const impactFrameX = pred.x; // predictBounce returns 0..1000 norm
+            const impactFrameY = pred.y;
+            const impactCourt = projectFrameToCourt(pred.x / 1000, pred.y / 1000, this.calibration);
             this.lastBallisticConfirm = {
               x: impactFrameX,
               y: impactFrameY,
@@ -1025,7 +1026,12 @@ export class OnDeviceLineJudge {
 
     // Predict the next ground crossing (within 0.5s ahead).
     const lastTs = trail[trail.length - 1].ts;
-    const groundY = 1.0; // Ball hits ground at frame-normalized y ≈ 1.0 (baseline/bottom of court view)
+    // Ground image-y at the ball's current depth (0..1000): far baseline is
+    // ~farY, near baseline ~nearY. The old constant 1.0 (wrong scale AND
+    // wrong depth) meant the predicted crossing never matched reality.
+    const depthFrac = clamp(ball.v / 100, 0, 1);
+    const groundY = (this.calibration.farY +
+      (this.calibration.nearY - this.calibration.farY) * depthFrac) * 1000;
     const pred = predictBounce(seg, lastTs, groundY, 0.5);
     if (pred && pred.confidence > 0.35) {
       // Store for confirmation when the next segment arrives.
@@ -2191,6 +2197,15 @@ export class OnDeviceLineJudge {
         x0: number; y0: number; x: number; y: number;
         u: number; v: number; xImpact: number; yImpact: number;
       } | null = null;
+      if (this.lastBallisticConfirm && ball) {
+        const c = this.lastBallisticConfirm;
+        const uv = projectFrameToCourt(c.x / 1000, c.y / 1000, this.calibration);
+        physicsConfirmed = {
+          x0: c.x, y0: c.y, x: ball.x, y: ball.y,
+          u: uv.u, v: uv.v, xImpact: c.x, yImpact: c.y,
+        };
+        this.lastBallisticConfirm = null;
+      }
 
       // Detect Ground Bounce Apex (<80ms!): ball falling downward (vy > 0) -> rebounding upward (vy < 0)
       // Primary detector; the ballistic confirmation above covers far-side bounces the
@@ -2201,13 +2216,17 @@ export class OnDeviceLineJudge {
         const p2 = this.trail[this.trail.length - 2];
         const p3 = ball;
 
-        const falling = p2.y - p1.y > 5 && p2.y - p0.y > 10;
-        const rising = p3.y - p2.y < -4;
+        // Far bounce image motion is ~2 norm/frame (near ~35): depth-scale.
+        const isFarV = p2.v < 52 || p2.y / 1000 <= this.calibration.netY + 0.02;
+        const falling = isFarV
+          ? p2.y - p1.y > 1.2 && p2.y - p0.y > 3.5
+          : p2.y - p1.y > 5 && p2.y - p0.y > 10;
+        const rising = p3.y - p2.y < (isFarV ? -1.2 : -4);
         const flightTravel = Math.hypot(p3.x - p0.x, p3.y - p0.y);
         const inCourtFrame = p2.y >= this.calibration.farY * 1000 - 80 && p2.y <= 980;
         const timeSpan = p3.ts - p0.ts;
 
-        if (falling && rising && flightTravel > 24 && inCourtFrame && timeSpan > 60 && timeSpan < 650) {
+        if (falling && rising && flightTravel > (isFarV ? 10 : 24) && inCourtFrame && timeSpan > 60 && timeSpan < 650) {
           physicsConfirmed = {
             x0: p2.x, y0: p2.y, x: p3.x, y: p3.y,
             u: p2.u, v: p2.v, xImpact: p2.x, yImpact: p2.y,
@@ -2240,8 +2259,14 @@ export class OnDeviceLineJudge {
           // Fuse court-surface color cue (inner green/blue vs outer red/gray) for diagonal camera angles!
           const surface = this.classifySurfaceAtBounce(data, (p2x / 1000) * w, (p2y / 1000) * h);
           const farWildProjection = p2u < -16 || p2u > 116 || p2v < -16 || p2v > 116;
+          // Surface colour extends beyond the lines, so it may only break
+          // ties on CLOSE calls. Previously 'inner' flipped essentially
+          // every OUT to IN, hiding far outs on the coloured surround.
+          const marginM = classifyCourtBounce(p2u, p2v, {
+            courtMode: options.courtMode, isServe,
+          }).marginM;
 
-          if (surface === 'line') {
+          if (surface === 'line' && marginM > -0.5) {
             cls = {
               ...cls,
               verdict: 'IN',
@@ -2255,7 +2280,7 @@ export class OnDeviceLineJudge {
           } else if (surface === 'inner' && !isServe) {
             // In DOUBLES, the entire inner court surface (including both alleys!) is IN!
             // In SINGLES, inner court surface prevents diagonal-camera false OUT calls unless cleanly in alley.
-            if (options.courtMode === 'doubles' || farWildProjection || cls.verdict === 'OUT') {
+            if ((options.courtMode === 'doubles' && marginM > -0.35) || farWildProjection || (cls.verdict === 'OUT' && marginM > -0.35)) {
               cls = {
                 ...cls,
                 verdict: 'IN',
@@ -2267,7 +2292,7 @@ export class OnDeviceLineJudge {
                 explanation: `Ball landed on the inner playing surface (${cls.court_side} side).`,
               };
             }
-          } else if (surface === 'outer') {
+          } else if (surface === 'outer' && marginM < 0.35) {
             cls = {
               ...cls,
               verdict: isServe ? 'FAULT' : 'OUT',
@@ -2823,12 +2848,15 @@ export class OnDeviceLineJudge {
       // Require real vertical drop & rise (>= 4.5 / -3.5 norm units even on far side) so sub-pixel CNN
       // jitter on a flat shot crossing the net tape or a stationary dead ball NEVER fires a fake bounce!
       const isFarApex = p2.v < 52 || p2.y / 1000 <= this.calibration.netY + 0.02;
-      const minFallA = isFarApex ? 4.5 : 5.5;
-      const minRiseA = isFarApex ? -3.5 : -4.5;
+      const minFallA = isFarApex ? 1.2 : 5.5;
+      const minRiseA = isFarApex ? -1.2 : -4.5;
       const dyInA = p2.y - p1.y;
       const dyOutA = p2.y - p3.y;
+      // Far side: vertical image motion at the bounce is only ~2 norm/frame
+      // (vs ~35 near), so judge the fall over 2 frames (p0->p2 >= 3.5) with
+      // p2 a local max, instead of a per-frame threshold that never fires.
       const fallingA = isFarApex
-        ? dyInA >= minFallA && (p2.y - p0.y >= 6.0 || dyInA >= 6.5)
+        ? dyInA >= minFallA && p2.y - p0.y >= 3.5 && p2.y >= p1.y && p2.y >= p0.y
         : dyInA >= minFallA && (p2.y - p0.y >= 9.0 || dyInA >= 10.0);
       const risingA = p3.y - p2.y <= minRiseA;
 
@@ -2844,15 +2872,15 @@ export class OnDeviceLineJudge {
         risingA &&
         !horizReverseA &&
         !flatGrazingA &&
-        flightTravel >= (isFarApex ? 16 : 20) &&
-        localPathLen >= 14
+        flightTravel >= (isFarApex ? 10 : 20) &&
+        localPathLen >= (isFarApex ? 6 : 14)
       ) {
         bx = p2.x;
         by = p2.y;
         if (dyInA > 1 && dyOutA > 1) {
           const dtGap = p3.ts - p1.ts;
           const boostScale = dtGap < 110 ? 0.16 : 0.3;
-          const cuspBoost = Math.min(isFarApex ? 6 : 12, Math.min(dyInA, dyOutA) * boostScale);
+          const cuspBoost = Math.min(isFarApex ? 2.5 : 12, Math.min(dyInA, dyOutA) * boostScale);
           by = clamp(p2.y + cuspBoost, 0, 998);
           const xBias = ((dyOutA - dyInA) / (dyInA + dyOutA)) * 0.16;
           bx = clamp(p2.x + (p3.x - p1.x) * xBias, 0, 998);
@@ -2867,8 +2895,8 @@ export class OnDeviceLineJudge {
         const d2x = p3.x - p2.x;
         const d2y = p3.y - p2.y;
         const isFarBracket = Math.max(p1.y, p2.y) / 1000 <= this.calibration.netY + 0.03;
-        const minFallB = isFarBracket ? 5.0 : 6.5;
-        const minRiseB = isFarBracket ? -4.0 : -5.5;
+        const minFallB = isFarBracket ? 2.5 : 6.5;
+        const minRiseB = isFarBracket ? -2.0 : -5.5;
         const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
         const flatGrazingB = d1y < Math.abs(d1x) * 0.16 && -d2y < Math.abs(d2x) * 0.16;
 
@@ -2877,8 +2905,8 @@ export class OnDeviceLineJudge {
           d2y <= minRiseB &&
           !horizReverseB &&
           !flatGrazingB &&
-          flightTravel >= (isFarBracket ? 20 : 24) &&
-          localPathLen >= 14
+          flightTravel >= (isFarBracket ? 12 : 24) &&
+          localPathLen >= (isFarBracket ? 8 : 14)
         ) {
           const det = d1x * -d2y - d1y * -d2x;
           if (Math.abs(det) > 1e-3) {
@@ -2893,7 +2921,7 @@ export class OnDeviceLineJudge {
           if (!isValidBounce) {
             bx = clamp((p1.x + p2.x) * 0.5, 0, 998);
             by = clamp(
-              Math.max(p1.y, p2.y) + Math.min(isFarBracket ? 12 : 18, Math.min(d1y, -d2y) * 0.4),
+              Math.max(p1.y, p2.y) + Math.min(isFarBracket ? 3 : 18, Math.min(d1y, -d2y) * 0.4),
               0,
               998
             );

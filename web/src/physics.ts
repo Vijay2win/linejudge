@@ -34,6 +34,7 @@ export interface BallisticSegment {
   vy: number; // px per ms (positive = descending in frame)
   ay: number; // px per ms² (positive = accelerating downward in frame)
   a: number; // curvature scalar 0.5*ay for p(t) = p0 + v t + a t²
+  ax?: number; // x curvature (was missing: evalBallistic reused y curvature for x)
   t0: number; // first sample ts (origin of t)
   samples: number;
   rmsErrPx: number; // least-squares RMS residual
@@ -138,6 +139,7 @@ export function fitBallisticArc(samples: BallisticSample[]): BallisticSegment | 
     vy: fy.c[1],
     ay,
     a: fy.c[2],
+    ax: fx.c[2],
     t0,
     samples: n,
     rmsErrPx: Math.sqrt((fx.rms * fx.rms + fy.rms * fy.rms) / 2),
@@ -151,7 +153,7 @@ export function fitBallisticArc(samples: BallisticSample[]): BallisticSegment | 
 export function evalBallistic(seg: BallisticSegment, ts: number): { x: number; y: number } {
   const t = (ts - seg.t0) / 1000;
   return {
-    x: seg.x0 + seg.vx * t + seg.a * t * t,
+    x: seg.x0 + seg.vx * t + (seg.ax ?? 0) * t * t,
     y: seg.y0 + seg.vy * t + seg.a * t * t,
   };
 }
@@ -177,9 +179,10 @@ export function predictBounce(
   const sq = Math.sqrt(disc);
   const t1 = (-B - sq) / (2 * A);
   const t2 = (-B + sq) / (2 * A);
+  const tLast = (lastTs - seg.t0) / 1000;
   let tBest = -1;
   for (const t of [t1, t2]) {
-    if (t >= 0 && t <= maxAheadSec && (tBest < 0 || t < tBest)) tBest = t;
+    if (t >= tLast - 0.05 && t <= tLast + maxAheadSec && (tBest < 0 || t < tBest)) tBest = t;
   }
   if (tBest < 0) return null;
 
@@ -196,7 +199,7 @@ export function predictBounce(
   return {
     x: Math.round(clamp(lastEval.x, 0, 1000)),
     y: Math.round(clamp(lastEval.y, 0, 1000)),
-    tSec: Math.round(tBest * 1000) / 1000,
+    tSec: Math.round((tBest - tLast) * 1000) / 1000, // relative to lastTs
     confidence,
     vImpactFtS: Math.round(vImpactFtS * 10) / 10,
   };
@@ -751,4 +754,330 @@ export function classifyCourtBounce(
   const confidence = Math.max(0.05, Math.min(0.99,
     0.55 + 0.45 * Math.tanh(Math.abs(margin) / Math.max(0.02, uncertainty * 2))));
   return { verdict, marginM: margin, line, side, closeCall, confidence };
+}
+
+// ─── Camera model + image-space trajectory fitting ──────────────────────────
+//
+// Why this exists (measured, Dec 2026 harness): the live path used to fit
+// the 3D trajectory to (ground-plane-projected uv, heuristic height). An
+// airborne ball's ground projection is NOT its ground shadow — the ray
+// through the ball hits the court metres beyond the shadow, more so at the
+// far end — and the heuristic height at a far-baseline bounce read ~0.7-1.0 m
+// for a ball on the ground. Under a simulated fence camera the resulting
+// bounce predictions were 5-17 m off, far OUTs were called IN, and a serve
+// fault was "decisive IN". The fix is to fit where the data actually lives:
+// image pixels. A 3D drag+Magnus state is projected through a camera matrix
+// recovered from the calibrated court quad, and Gauss-Newton minimises
+// pixel residuals. Height/depth are then determined by the ballistic
+// constraint itself, not by a per-frame guess.
+
+export interface CourtQuadNorm {
+  fl: [number, number]; fr: [number, number];
+  nr: [number, number]; nl: [number, number];
+}
+
+export interface CourtCamera {
+  /** 3x4 row-major, court metres (x,y,z,1) -> image norm homogeneous. */
+  P: number[];
+  focalNormX: number;
+  aspect: number;
+  /** RMS reprojection error of the 4 quad corners, norm units. */
+  cornerRmsNorm: number;
+  cameraPosM: { x: number; y: number; z: number };
+}
+
+function solveLinear(Ain: number[][], bin: number[]): number[] | null {
+  const n = bin.length;
+  const A = Ain.map((r) => r.slice());
+  const b = bin.slice();
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    if (Math.abs(A[piv][c]) < 1e-14) return null;
+    [A[c], A[piv]] = [A[piv], A[c]];
+    [b[c], b[piv]] = [b[piv], b[c]];
+    for (let r = c + 1; r < n; r++) {
+      const f = A[r][c] / A[c][c];
+      for (let k = c; k < n; k++) A[r][k] -= f * A[c][k];
+      b[r] -= f * b[c];
+    }
+  }
+  const x = new Array(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) {
+    let s = b[r];
+    for (let c = r + 1; c < n; c++) s -= A[r][c] * x[c];
+    x[r] = s / A[r][r];
+  }
+  return x;
+}
+
+/** Homography court metres (x,y) -> image norm, from the doubles quad. */
+function courtPlaneHomography(quad: CourtQuadNorm): number[] | null {
+  const hw = COURT.doublesHalfWidthM, bl = COURT.baselineYM;
+  const src: Array<[number, number]> = [[-hw, -bl], [hw, -bl], [hw, bl], [-hw, bl]];
+  const dst = [quad.fl, quad.fr, quad.nr, quad.nl];
+  const A: number[][] = [], b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  const h = solveLinear(A, b);
+  return h ? [...h, 1] : null;
+}
+
+/**
+ * Recover a pinhole camera from the calibrated doubles quad, assuming square
+ * pixels and principal point at frame centre. Focal length is solved from
+ * the homography orthonormality constraints (Zhang): columns r1,r2 of the
+ * rotation must be orthonormal under K^-1. Returns null for degenerate
+ * quads (e.g. near-frontal side view where focal is unobservable).
+ */
+export function cameraFromCourtQuad(quad: CourtQuadNorm, aspect = 16 / 9): CourtCamera | null {
+  const H = courtPlaneHomography(quad);
+  if (!H) return null;
+  const h1 = [H[0], H[3], H[6]], h2 = [H[1], H[4], H[7]], h3 = [H[2], H[5], H[8]];
+  const kinvApply = (a: number, h: number[]) => [
+    (h[0] - 0.5 * h[2]) / a,
+    (h[1] - 0.5 * h[2]) / (a * aspect),
+    h[2],
+  ];
+  const orthoErr = (a: number) => {
+    const r1 = kinvApply(a, h1), r2 = kinvApply(a, h2);
+    const dot = r1[0] * r2[0] + r1[1] * r2[1] + r1[2] * r2[2];
+    const n1 = Math.hypot(...r1), n2 = Math.hypot(...r2);
+    if (!(n1 > 0) || !(n2 > 0)) return Infinity;
+    return (dot / (n1 * n2)) ** 2 + (Math.log(n1 / n2)) ** 2;
+  };
+  // Golden-section search over log focal (norm units; 0.25..2.5 covers
+  // ultra-wide to mild telephoto phone lenses).
+  let lo = Math.log(0.25), hi = Math.log(2.5);
+  const gr = (Math.sqrt(5) - 1) / 2;
+  let x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
+  let f1 = orthoErr(Math.exp(x1)), f2 = orthoErr(Math.exp(x2));
+  for (let i = 0; i < 60; i++) {
+    if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - gr * (hi - lo); f1 = orthoErr(Math.exp(x1)); }
+    else { lo = x1; x1 = x2; f1 = f2; x2 = lo + gr * (hi - lo); f2 = orthoErr(Math.exp(x2)); }
+  }
+  const a = Math.exp((lo + hi) / 2);
+  if (orthoErr(a) > 0.02) return null; // quad inconsistent with a pinhole camera
+  let r1 = kinvApply(a, h1), r2 = kinvApply(a, h2);
+  let t = kinvApply(a, h3);
+  const lambda = 1 / Math.hypot(...r1);
+  r1 = r1.map((v) => v * lambda); r2 = r2.map((v) => v * lambda); t = t.map((v) => v * lambda);
+  if (t[2] < 0) { r1 = r1.map((v) => -v); r2 = r2.map((v) => -v); t = t.map((v) => -v); }
+  const cross = (u: number[], v: number[]) => [
+    u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0],
+  ];
+  const normalize = (u: number[]) => { const l = Math.hypot(...u) || 1; return u.map((v) => v / l); };
+  r1 = normalize(r1);
+  const d12 = r1[0] * r2[0] + r1[1] * r2[1] + r1[2] * r2[2];
+  r2 = normalize(r2.map((v, i) => v - d12 * r1[i]));
+  // Court coords (x right, y toward near, z up) are LEFT-handed
+  // (x cross y = down), so the z column is -cross(r1, r2). Getting this
+  // sign wrong projects elevated balls downward in the image.
+  const r3 = cross(r1, r2).map((v) => -v);
+  // R rows are camera axes in court coords; columns r1,r2,r3 as built are
+  // court axes in camera coords. P = K [R | t] with R[i][j] = rj[i].
+  const K = [[a, 0, 0.5], [0, a * aspect, 0.5], [0, 0, 1]];
+  const Rt = [
+    [r1[0], r2[0], r3[0], t[0]],
+    [r1[1], r2[1], r3[1], t[1]],
+    [r1[2], r2[2], r3[2], t[2]],
+  ];
+  const P: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 4; j++) {
+      P.push(K[i][0] * Rt[0][j] + K[i][1] * Rt[1][j] + K[i][2] * Rt[2][j]);
+    }
+  }
+  // Camera centre C solves R C = -t (R rows = Rt columns transposed).
+  const R = [
+    [r1[0], r2[0], r3[0]],
+    [r1[1], r2[1], r3[1]],
+    [r1[2], r2[2], r3[2]],
+  ];
+  const C = solveLinear(R, t.map((v) => -v));
+  const cam: CourtCamera = {
+    P, focalNormX: a, aspect, cornerRmsNorm: 0,
+    cameraPosM: C ? { x: C[0], y: C[1], z: C[2] } : { x: 0, y: 0, z: 0 },
+  };
+  const hw = COURT.doublesHalfWidthM, bl = COURT.baselineYM;
+  const corners: Array<[number, number, [number, number]]> = [
+    [-hw, -bl, quad.fl], [hw, -bl, quad.fr], [hw, bl, quad.nr], [-hw, bl, quad.nl],
+  ];
+  let sse = 0;
+  for (const [x, y, q] of corners) {
+    const p = projectCourtPoint(cam, x, y, 0);
+    if (!p) return null;
+    sse += (p.x - q[0]) ** 2 + (p.y - q[1]) ** 2;
+  }
+  cam.cornerRmsNorm = Math.sqrt(sse / 4);
+  if (cam.cornerRmsNorm > 0.02) return null;
+  return cam;
+}
+
+export function projectCourtPoint(
+  cam: CourtCamera, x: number, y: number, z: number
+): { x: number; y: number; depth: number } | null {
+  const P = cam.P;
+  const w = P[8] * x + P[9] * y + P[10] * z + P[11];
+  if (Math.abs(w) < 1e-9) return null;
+  return {
+    x: (P[0] * x + P[1] * y + P[2] * z + P[3]) / w,
+    y: (P[4] * x + P[5] * y + P[6] * z + P[7]) / w,
+    depth: w,
+  };
+}
+
+/** Longitudinal metres per image-norm-y unit at a court point (error gain). */
+export function longitudinalMetresPerNormY(cam: CourtCamera, x: number, y: number): number {
+  const a = projectCourtPoint(cam, x, y, 0);
+  const b = projectCourtPoint(cam, x, y + 1, 0);
+  if (!a || !b) return 30;
+  const d = Math.abs(b.y - a.y);
+  return d > 1e-6 ? 1 / d : 30;
+}
+
+export interface ImageSample { x: number; y: number; ts: number } // norm 0..1
+
+export interface ImageTrajectoryFit extends TrajectoryFit {
+  /** RMS pixel residual in norm units (x1000 = app norm coords). */
+  rmsImageNorm: number;
+}
+
+/**
+ * Fit drag+Magnus trajectory directly to image samples through the camera.
+ * initState: rough state at first sample (from ground projection + nominal
+ * height); Gauss-Newton refines all 8 params. Huber + outlier refit as in
+ * fitTrajectory3D. Residuals in norm units x1000.
+ */
+export function fitTrajectoryImage(
+  samplesIn: ImageSample[], cam: CourtCamera, initState: BallState3D,
+  opts: { fitMagnus?: boolean } = {}
+): ImageTrajectoryFit | null {
+  const samples = samplesIn.filter((s) => Number.isFinite(s.x + s.y + s.ts)).slice(-24);
+  if (samples.length < 6) return null;
+  const t0 = samples[0].ts;
+  const span = (samples[samples.length - 1].ts - t0) / 1000;
+  if (span < 0.09) return null;
+
+  const simulate = (p: Float64Array, list: ImageSample[]): Float64Array => {
+    const out = new Float64Array(list.length * 2);
+    const s = new Float64Array([p[0], p[1], p[2], p[3], p[4], p[5]]);
+    let curT = 0;
+    for (let i = 0; i < list.length; i++) {
+      const target = (list[i].ts - t0) / 1000;
+      const dtTotal = target - curT;
+      if (dtTotal > 0) {
+        const steps = Math.max(1, Math.ceil(dtTotal / 0.004));
+        const dt = dtTotal / steps;
+        for (let k = 0; k < steps; k++) rk4Step(s, dt, p[6], p[7]);
+        curT = target;
+      }
+      const proj = projectCourtPoint(cam, s[0], s[1], s[2]);
+      out[i * 2] = proj ? proj.x * 1000 : 1e4;
+      out[i * 2 + 1] = proj ? proj.y * 1000 : 1e4;
+    }
+    return out;
+  };
+  const residuals = (p: Float64Array, list: ImageSample[]): Float64Array => {
+    const pred = simulate(p, list);
+    // +4 prior residuals: Magnus accel is weakly observable from one camera
+    // over <1 s and otherwise trades against depth/velocity (the far-side
+    // ambiguity). Prior sigma ~2.5 m/s^2, weight in norm units.
+    const r = new Float64Array(list.length * 2 + 4);
+    for (let i = 0; i < list.length; i++) {
+      r[i * 2] = pred[i * 2] - list[i].x * 1000;
+      r[i * 2 + 1] = pred[i * 2 + 1] - list[i].y * 1000;
+    }
+    const base = list.length * 2;
+    r[base] = (opts.fitMagnus === false ? p[6] * 50 : p[6] / 2.5 * 1.5);
+    r[base + 1] = (opts.fitMagnus === false ? p[7] * 50 : p[7] / 2.5 * 1.5);
+    r[base + 2] = (p[3] - initState.vx) / 8 * 0.5;
+    r[base + 3] = (p[4] - initState.vy) / 8 * 0.5;
+    return r;
+  };
+
+  const p = new Float64Array([
+    initState.x, initState.y, Math.max(0.05, initState.z),
+    initState.vx, initState.vy, initState.vz, 0, 0,
+  ]);
+  const solve = (list: ImageSample[]): number => {
+    const NP = 8;
+    const eps = [0.02, 0.02, 0.02, 0.08, 0.08, 0.08, 0.15, 0.15];
+    for (let iter = 0; iter < 8; iter++) {
+      const r0 = residuals(p, list);
+      const m = r0.length;
+      const w = new Float64Array(list.length);
+      for (let i = 0; i < list.length; i++) {
+        const d = Math.hypot(r0[i * 2], r0[i * 2 + 1]);
+        w[i] = d <= 2.5 ? 1 : 2.5 / d;
+      }
+      const J: Float64Array[] = [];
+      for (let j = 0; j < NP; j++) {
+        const saved = p[j];
+        p[j] = saved + eps[j];
+        const rj = residuals(p, list);
+        p[j] = saved;
+        const col = new Float64Array(m);
+        for (let i = 0; i < m; i++) col[i] = (rj[i] - r0[i]) / eps[j];
+        J.push(col);
+      }
+      const A: number[][] = Array.from({ length: NP }, () => new Array(NP).fill(0));
+      const b = new Array(NP).fill(0);
+      for (let i = 0; i < m; i++) {
+        const wi = i < list.length * 2 ? w[Math.floor(i / 2)] : 1;
+        for (let j = 0; j < NP; j++) {
+          b[j] -= wi * J[j][i] * r0[i];
+          for (let k = j; k < NP; k++) A[j][k] += wi * J[j][i] * J[k][i];
+        }
+      }
+      for (let j = 0; j < NP; j++) {
+        for (let k = 0; k < j; k++) A[j][k] = A[k][j];
+        A[j][j] += 1e-6 + 1e-4 * Math.abs(A[j][j]);
+      }
+      const dp = solveLinear(A, b);
+      if (!dp) break;
+      let maxStep = 0;
+      const caps = [2, 2, 1.5, 6, 6, 6, 2, 2];
+      for (let j = 0; j < NP; j++) {
+        const step = Math.max(-caps[j], Math.min(caps[j], dp[j]));
+        p[j] += step;
+        maxStep = Math.max(maxStep, Math.abs(step));
+      }
+      p[2] = Math.max(0.02, Math.min(6, p[2]));
+      p[6] = Math.max(-8, Math.min(8, p[6]));
+      p[7] = Math.max(-8, Math.min(8, p[7]));
+      if (maxStep < 1e-4) break;
+    }
+    const r = residuals(p, list);
+    let sse = 0;
+    for (let i = 0; i < list.length * 2; i++) sse += r[i] * r[i];
+    return Math.sqrt(sse / Math.max(1, list.length));
+  };
+
+  let rms = solve(samples);
+  let used = samples, rejected = 0;
+  const r = residuals(p, samples);
+  const dists = samples.map((_, i) => Math.hypot(r[i * 2], r[i * 2 + 1]));
+  const sorted = [...dists].sort((a2, b2) => a2 - b2);
+  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
+  const thresh = Math.max(6, 3.5 * median);
+  const kept = samples.filter((_, i) => dists[i] <= thresh);
+  if (kept.length >= 6 && kept.length < samples.length) {
+    rejected = samples.length - kept.length;
+    used = kept;
+    rms = solve(used);
+  }
+  if (!Number.isFinite(rms) || rms > 25) return null;
+  const initial: BallState3D = { x: p[0], y: p[1], z: p[2], vx: p[3], vy: p[4], vz: p[5], ts: t0 };
+  const latest = propagateBall(initial, span, p[6], p[7]);
+  return {
+    initial, latest, magnusAx: p[6], magnusAz: p[7],
+    rmsErrM: rms / 1000 * longitudinalMetresPerNormY(cam, latest.x, latest.y),
+    rmsImageNorm: rms,
+    samplesUsed: used.length, samplesRejected: rejected,
+    speedMps: Math.hypot(latest.vx, latest.vy, latest.vz),
+  };
 }

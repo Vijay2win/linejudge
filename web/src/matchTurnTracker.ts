@@ -16,6 +16,7 @@ import {
 import {
   LiveTrajectoryPredictor, type LivePrediction, type LivePredictorStats,
 } from './liveTrajectory.ts';
+import type { CourtQuadNorm } from './physics.ts';
 
 export type { LivePrediction, LivePredictorStats, PredictionSummary };
 
@@ -111,7 +112,7 @@ export class MatchTurnTracker {
    */
   onBallSample(
     u: number, v: number, nowMs = Date.now(),
-    extra?: { zM?: number; speedMps?: number; calibrationLocked?: boolean }
+    extra?: { zM?: number; speedMps?: number; calibrationLocked?: boolean; imgX?: number; imgY?: number; quad?: CourtQuadNorm; aspect?: number }
   ): MatchTurnState | null {
     const before = this.engine.getState();
     const events = this.engine.onBall({
@@ -126,7 +127,7 @@ export class MatchTurnTracker {
     }
     const mid = this.engine.getState();
     const prediction = this.predictor.onSample(
-      { u, v, zM: extra?.zM, ts: nowMs, calibrationLocked: extra?.calibrationLocked },
+      { u, v, zM: extra?.zM, ts: nowMs, calibrationLocked: extra?.calibrationLocked, imgX: extra?.imgX, imgY: extra?.imgY, quad: extra?.quad, aspect: extra?.aspect },
       {
         inPlay: mid.phase === 'serve_flight' || mid.phase === 'rally',
         isServe: mid.phase === 'serve_flight',

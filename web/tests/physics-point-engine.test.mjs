@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import {
   COURT, propagateBall, predictFlight, fitTrajectory3D,
   classifyCourtBounce, courtMToUv, netHeightAtM,
+  cameraFromCourtQuad, projectCourtPoint, fitTrajectoryImage,
+  longitudinalMetresPerNormY,
 } from '../src/physics.ts';
 import { PointEngine } from '../src/pointEngine.ts';
 import { createInitialScore } from '../src/tennisScore.ts';
@@ -442,4 +444,94 @@ test('predictor: racket-hit reversal resets the shot buffer', () => {
   }
   assert.ok(predictor.stats.shotResets >= 1, 'hit reversal reset the buffer');
   assert.ok(predictor.lastPrediction?.bounce?.yM > 0, 'return predicted on near side');
+});
+
+// ── Camera-model image-space fitting (far-side accuracy) ─────────────────
+// Simulated fence camera behind near baseline: 24 m back, 6 m up, f=700px
+// at 1280x720. Far baseline ball is ~1.3 px; 2 px vertical error there is
+// ~0.61 m longitudinal vs ~0.08 m near (measured), which is why uv+fake-z
+// fitting failed far and image-space fitting is required.
+const SIM = { x: 0, y: 24, z: 6, f: 700, w: 1280, h: 720 };
+function simProject(p) {
+  const norm = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+  const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const fwd = norm([0, -SIM.y, 0.9 - SIM.z]);
+  const right = norm(cross([0, 0, 1], fwd));
+  const up = cross(fwd, right);
+  const d = [p.x - SIM.x, p.y - SIM.y, p.z - SIM.z];
+  const dot = (a) => d[0]*a[0] + d[1]*a[1] + d[2]*a[2];
+  return { x: (SIM.w/2 + SIM.f * dot(right)/dot(fwd)) / SIM.w,
+           y: (SIM.h/2 - SIM.f * dot(up)/dot(fwd)) / SIM.h };
+}
+function simQuad() {
+  const c = [[-5.486,-11.887],[5.486,-11.887],[5.486,11.887],[-5.486,11.887]]
+    .map(([x, y]) => simProject({ x, y, z: 0 }));
+  return { fl: [c[0].x, c[0].y], fr: [c[1].x, c[1].y], nr: [c[2].x, c[2].y], nl: [c[3].x, c[3].y] };
+}
+
+test('camera recovery from court quad: focal, position, elevated projection', () => {
+  const cam = cameraFromCourtQuad(simQuad(), 16 / 9);
+  assert.ok(cam, 'camera recovered');
+  assert.ok(Math.abs(cam.focalNormX - SIM.f / SIM.w) < 0.01, `focal ${cam.focalNormX}`);
+  assert.ok(Math.abs(cam.cameraPosM.y - 24) < 0.2 && Math.abs(cam.cameraPosM.z - 6) < 0.2,
+    `pos ${JSON.stringify(cam.cameraPosM)}`);
+  assert.ok(cam.cornerRmsNorm < 1e-6);
+  // Elevated ball must project UP in image (left-handed court coords trap)
+  const ground = projectCourtPoint(cam, 0, -11.887, 0);
+  const air = projectCourtPoint(cam, 0, -11.887, 2);
+  assert.ok(air.y < ground.y, 'airborne far ball above ground point in image');
+  // Far longitudinal gain >> near
+  const farGain = longitudinalMetresPerNormY(cam, 0, -11.887);
+  const nearGain = longitudinalMetresPerNormY(cam, 0, 11.887);
+  assert.ok(farGain > 6 * nearGain, `far gain ${farGain} vs near ${nearGain}`);
+});
+
+test('image-space fit: far OUT and near IN bounce error < 1.2 m at 1.2px noise', () => {
+  const cam = cameraFromCourtQuad(simQuad(), 16 / 9);
+  let seed = 99;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5; };
+  const cases = [
+    { name: 'far out', launch: { x: 1, y: 10.5, z: 1, vx: -1, vy: -30, vz: 4.2, ts: 0 }, verdict: 'OUT' },
+    { name: 'far in', launch: { x: -2, y: 9, z: 1, vx: 1, vy: -20, vz: 2.6, ts: 0 }, verdict: 'IN' },
+    { name: 'near out', launch: { x: -1, y: -10.5, z: 1, vx: 1, vy: 32, vz: 4.4, ts: 0 }, verdict: 'OUT' },
+  ];
+  for (const { name, launch, verdict } of cases) {
+    const truth = predictFlight(launch);
+    let st = { ...launch };
+    const samples = [];
+    for (let i = 0; i < 60; i++) {
+      if (i / 30 * 1000 > truth.bounce.ts) break;
+      const px = simProject(st);
+      samples.push({ x: px.x + rand() * 1.2 / SIM.w, y: px.y + rand() * 1.2 / SIM.h, ts: i * 1000 / 30 });
+      st = propagateBall(st, 1 / 30);
+    }
+    const cut = Math.max(8, Math.floor(samples.length * 0.85));
+    const init = { x: launch.x, y: launch.y - 1, z: 1.1, vx: launch.vx, vy: launch.vy * 0.95, vz: 1, ts: 0 };
+    const fit = fitTrajectoryImage(samples.slice(0, cut), cam, init);
+    assert.ok(fit, `${name} fit`);
+    assert.ok(fit.rmsImageNorm < 2.5, `${name} rms ${fit.rmsImageNorm}`);
+    const pred = predictFlight(fit.latest, { magnusAx: fit.magnusAx, magnusAz: fit.magnusAz });
+    const err = Math.hypot(pred.bounce.point.x - truth.bounce.point.x,
+                           pred.bounce.point.y - truth.bounce.point.y);
+    assert.ok(err < 1.2, `${name} bounce err ${err.toFixed(2)} m`);
+    const cls = classifyCourtBounce(pred.bounce.u, pred.bounce.v, {
+      isServe: false, expectedSide: verdict === 'OUT' && launch.vy > 0 ? 'near' : 'far',
+    });
+    assert.equal(cls.verdict, verdict, `${name} verdict`);
+  }
+});
+
+test('far close call defers: margin inside inflated sigma is closeCall', () => {
+  // Bounce 0.2 m past far baseline with far-scale uncertainty 0.5 m
+  const uv = courtMToUv({ x: 0, y: -12.09 });
+  const cls = classifyCourtBounce(uv.u, uv.v, {
+    isServe: false, expectedSide: 'far', uncertaintyM: 0.5,
+  });
+  assert.equal(cls.verdict, 'OUT');
+  assert.equal(cls.closeCall, true);
+  const uv2 = courtMToUv({ x: 0, y: -13.5 });
+  const cls2 = classifyCourtBounce(uv2.u, uv2.v, {
+    isServe: false, expectedSide: 'far', uncertaintyM: 0.5,
+  });
+  assert.equal(cls2.closeCall, false, 'clear far out is decisive');
 });

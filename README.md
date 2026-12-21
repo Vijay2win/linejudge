@@ -231,3 +231,31 @@ replay it:
   concluding the ball is absent.
 - Static yellow objects on court (markings, a player's shirt) will be picked up by colour
   detection. Subtract them before trusting a trajectory.
+
+## Far-side bounce/OUT accuracy (Dec 2026)
+
+Trajectory prediction now fits in **image space**: the calibrated court
+quad recovers a pinhole camera (square pixels, centred principal point),
+and the drag+Magnus trajectory is fitted to ball pixels directly
+(`fitTrajectoryImage` in `web/src/physics.ts`). The old path fitted
+ground-plane homography uv + a heuristic height, which is inconsistent
+for an airborne ball and failed worst at the far end: on a simulated
+fence camera (24 m back, 6 m up, 720p) bounce prediction error was
+5–17 m with far OUTs called IN. Image-space fitting measures median
+bounce error ~0.85 m far / ~0.44 m near at 1.5 px sample noise
+(40-trial simulation), with uncertainty inflated ~3.5x so far close
+calls defer to review/Qwen4 instead of a loud wrong call; decisive
+calls require margin > max(0.5 m, 3 sigma).
+
+Why far is hard: at the far baseline the ball is ~1.3 px, vertical image
+motion at the bounce is ~2 norm units/frame (near: ~35), and 2 px of
+vertical error is ~0.61 m longitudinal (near: ~0.08 m). Bounce-detector
+V thresholds and cusp boosts are depth-scaled accordingly, and the
+surface-colour cue can now only break ties on close calls (it previously
+flipped essentially every OUT on coloured surround to IN).
+
+Limits: accuracy depends on quad calibration quality (corner error is
+amplified ~8x at the far baseline) and TrackNet sample noise/gaps;
+validation so far is simulation + caltennis footage inspection, not a
+labelled real-match benchmark. Spark/Qwen4 review remains the arbiter
+for deferred close calls.

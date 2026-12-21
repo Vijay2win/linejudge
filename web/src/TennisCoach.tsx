@@ -1050,7 +1050,7 @@ export default function TennisCoach({
           x: number; y: number; u: number; v: number; z: number;
           heightM?: number; ts: number;
         } | null;
-        calibration?: { locked: boolean };
+        calibration?: { locked: boolean; quad?: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } };
         bounceEvent: {
           court_xy: [number, number];
           bounce_bbox: [number, number, number, number];
@@ -1070,6 +1070,14 @@ export default function TennisCoach({
         const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow, {
           zM: res.ball.heightM,
           calibrationLocked: res.calibration?.locked,
+          // Camera-model image-space fit (accurate far-side path): ball
+          // pixel + calibrated quad; predictor recovers the camera.
+          imgX: res.ball.x,
+          imgY: res.ball.y,
+          quad: res.calibration?.quad,
+          aspect: videoRef.current && videoRef.current.videoHeight > 0
+            ? videoRef.current.videoWidth / videoRef.current.videoHeight
+            : 16 / 9,
         });
         if (nextTurn) {
           setMatchTurnState(nextTurn);

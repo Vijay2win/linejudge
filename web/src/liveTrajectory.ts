@@ -34,11 +34,15 @@
  */
 
 import {
+  cameraFromCourtQuad,
   classifyCourtBounce,
   fitTrajectory3D,
+  fitTrajectoryImage,
   predictFlight,
   uvToCourtM,
   type BounceClassification,
+  type CourtCamera,
+  type CourtQuadNorm,
   type MetricSample,
 } from './physics.ts';
 
@@ -62,6 +66,13 @@ export interface LiveBallSample {
   zM?: number;
   ts: number; // ms
   calibrationLocked?: boolean;
+  /** Image position 0..1000 + calibrated quad: enables camera-model
+   *  image-space fitting, which is the accurate path (see physics.ts).
+   *  Without these, falls back to uv+z metric fitting. */
+  imgX?: number;
+  imgY?: number;
+  quad?: CourtQuadNorm;
+  aspect?: number;
 }
 
 export interface PredictionContext {
@@ -131,6 +142,9 @@ const MAX_BUFFER = 32;
 
 export class LiveTrajectoryPredictor {
   private buffer: MetricSample[] = [];
+  private imgBuffer: Array<{ x: number; y: number; ts: number }> = [];
+  private camera: CourtCamera | null = null;
+  private cameraKey = '';
   private lastFitAtMs = -Infinity;
   private lastFitSampleTs = -Infinity;
   lastPrediction: LivePrediction | null = null;
@@ -145,6 +159,7 @@ export class LiveTrajectoryPredictor {
 
   reset(): void {
     this.buffer.length = 0;
+    this.imgBuffer.length = 0;
     this.lastPrediction = null;
     this.lastFitAtMs = -Infinity;
     this.lastFitSampleTs = -Infinity;
@@ -154,6 +169,7 @@ export class LiveTrajectoryPredictor {
   resetShot(): void {
     if (this.buffer.length > 0) this.stats.shotResets += 1;
     this.buffer.length = 0;
+    this.imgBuffer.length = 0;
     this.lastPrediction = null;
     this.lastFitSampleTs = -Infinity;
   }
@@ -169,10 +185,14 @@ export class LiveTrajectoryPredictor {
    */
   onSample(sample: LiveBallSample, ctx: PredictionContext): LivePrediction | null {
     this.stats.samplesIngested += 1;
+    const hasImage =
+      typeof sample.imgX === 'number' && typeof sample.imgY === 'number' &&
+      !!sample.quad && sample.calibrationLocked !== false;
     if (
-      typeof sample.zM !== 'number' ||
-      !Number.isFinite(sample.zM) ||
-      sample.calibrationLocked === false
+      !hasImage &&
+      (typeof sample.zM !== 'number' ||
+        !Number.isFinite(sample.zM) ||
+        sample.calibrationLocked === false)
     ) {
       // No calibrated metric height: do not invent one. Also drop any stale
       // shot so a later calibrated sample cannot fit across the gap.
@@ -184,7 +204,7 @@ export class LiveTrajectoryPredictor {
     const metric: MetricSample = {
       x,
       y,
-      z: Math.max(0.02, Math.min(8, sample.zM)),
+      z: Math.max(0.02, Math.min(8, sample.zM ?? 1)),
       ts: sample.ts,
     };
 
@@ -219,19 +239,31 @@ export class LiveTrajectoryPredictor {
     }
 
     this.buffer.push(metric);
+    if (hasImage) {
+      this.imgBuffer.push({ x: sample.imgX! / 1000, y: sample.imgY! / 1000, ts: sample.ts });
+      const key = JSON.stringify(sample.quad) + '|' + (sample.aspect ?? 16 / 9);
+      if (key !== this.cameraKey) {
+        this.cameraKey = key;
+        this.camera = cameraFromCourtQuad(sample.quad!, sample.aspect ?? 16 / 9);
+      }
+    } else {
+      this.imgBuffer.length = 0;
+    }
     // Bounded window: last PREDICT_MAX_WINDOW_MS, at most MAX_BUFFER samples.
     while (
       this.buffer.length > MAX_BUFFER ||
       (this.buffer.length > 0 && metric.ts - this.buffer[0].ts > PREDICT_MAX_WINDOW_MS)
     ) {
       this.buffer.shift();
+      if (this.imgBuffer.length > 0) this.imgBuffer.shift();
     }
+    while (this.imgBuffer.length > this.buffer.length) this.imgBuffer.shift();
 
     if (!ctx.inPlay) return null; // dead ball: buffer only, never predict
     // Ball at ground level: bounce is imminent or just happened and the
     // window may straddle it. Keep the earlier armed prediction instead of
     // refitting across the bounce.
-    if (metric.z <= 0.3) return null;
+    if (!hasImage && metric.z <= 0.3) return null;
     if (metric.ts - this.lastFitAtMs < PREDICT_MIN_INTERVAL_MS) return null;
     if (metric.ts === this.lastFitSampleTs) return null;
     if (this.buffer.length < PREDICT_MIN_SAMPLES) return null;
@@ -249,7 +281,22 @@ export class LiveTrajectoryPredictor {
     this.lastFitSampleTs = metric.ts;
     this.stats.fitsRun += 1;
 
-    const fit = fitTrajectory3D(this.buffer);
+    let fit = null as ReturnType<typeof fitTrajectory3D>;
+    let rmsImageNorm: number | null = null;
+    if (hasImage && this.camera && this.imgBuffer.length >= PREDICT_MIN_SAMPLES) {
+      const f0 = this.buffer[0];
+      const spanS = Math.max(0.05, (metric.ts - f0.ts) / 1000);
+      const init = {
+        x: f0.x, y: f0.y, z: Math.max(0.2, f0.z),
+        vx: (metric.x - f0.x) / spanS,
+        vy: (metric.y - f0.y) / spanS,
+        vz: (metric.z - f0.z) / spanS,
+        ts: f0.ts,
+      };
+      const imgFit = fitTrajectoryImage(this.imgBuffer, this.camera, init);
+      if (imgFit) { fit = imgFit; rmsImageNorm = imgFit.rmsImageNorm; }
+    }
+    if (!fit) fit = fitTrajectory3D(this.buffer);
     if (!fit) {
       this.stats.fitsFailed += 1;
       return null;
@@ -260,15 +307,21 @@ export class LiveTrajectoryPredictor {
     // Floor reflects court-calibration / uv-mapping error, which a clean
     // synthetic-looking fit must not talk us out of: close-call deferral
     // depends on this not collapsing toward zero as the bounce nears.
-    const uncertaintyM = Math.max(0.12, 2 * fit.rmsErrM);
+    // Image-fit sigma calibrated on simulated fence-camera trials: raw
+    // sigma under-reads true bounce error ~3.5x at the far end (2 px there
+    // is ~0.6 m longitudinal), so inflate before close-call/decisive gates.
+    const uncertaintyM = rmsImageNorm !== null
+      ? Math.max(0.15, 3 * fit.rmsErrM)
+      : Math.max(0.12, 2 * fit.rmsErrM);
     const flight = predictFlight(fit.latest, {
       magnusAx: fit.magnusAx,
       magnusAz: fit.magnusAz,
       uncertaintyM,
     });
 
-    const quality: PredictionQuality =
-      fit.rmsErrM <= PREDICT_RMS_GOOD_MAX_M
+    const quality: PredictionQuality = rmsImageNorm !== null
+      ? rmsImageNorm <= 2 ? 'good' : rmsImageNorm <= 4.5 ? 'usable' : 'poor'
+      : fit.rmsErrM <= PREDICT_RMS_GOOD_MAX_M
         ? 'good'
         : fit.rmsErrM <= PREDICT_RMS_USABLE_MAX_M
           ? 'usable'
@@ -294,7 +347,7 @@ export class LiveTrajectoryPredictor {
       classification !== null &&
       flight.bounce !== null &&
       !classification.closeCall &&
-      Math.abs(classification.marginM) > Math.max(0.35, 3 * sigma) &&
+      Math.abs(classification.marginM) > Math.max(0.5, 3 * sigma) &&
       flight.bounce.confidence >= 0.7;
 
     const prediction: LivePrediction = {
