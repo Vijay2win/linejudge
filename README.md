@@ -147,3 +147,80 @@ make ios-open                         # Generates & opens LineJudge.xcodeproj in
 - **100% Local AI**: All video understanding and coaching inference runs locally on DGX Spark; all real-time ball tracking runs directly on-device via WebGPU/WASM.
 - **Zero Inbound Ports**: `linejudge-bridge` initiates outbound-only connections to Cloud Firestore and Apple APNs.
 - **Zero Tracked Secrets**: `.env`, `secrets/`, `*.p8`, `service-account.json`, `.firebaserc`, and Xcode signing configs are gitignored and verified on every `make test`.
+
+## Court mapping rules (read these before trusting any court model)
+
+### The numbers
+
+A tennis court is a fixed set of constants. Everything in the court model, the bounce
+verdicts and the 2D shot map derives from them:
+
+| Dimension | Singles | Doubles |
+|---|---|---|
+| Length, baseline to baseline | 23.77 m (78 ft) | 23.77 m |
+| Width, inside the sidelines | 8.23 m (27 ft) | 10.97 m (36 ft) |
+| Width including the doubles alleys | — | 10.97 m (36 ft) |
+| Alleys (tramlines) | not in play | 1.37 m (4 ft 6 in) each side |
+| Service line to net | 6.40 m (21 ft) | 6.40 m |
+| Service box width (outer edge = doubles sideline) | 4.115 m | 5.486 m |
+| Net height at centre / at posts | 0.914 m / 1.006 m | same |
+| Net depth at posts | 0.914 m outside doubles sideline | same |
+
+### What "in" means
+
+**The line belongs to the receiver.** A ball landing on any line of the court you are
+receiving on is IN; only a ball landing entirely outside it is OUT. LineJudge does not
+approximate this with a "line is 7.5 cm wide, so measure from the middle" rule — it
+treats the court constant as the *outer edge* of the far side's lines, so contact
+exactly on the outer edge reads IN.
+
+- A serve that lands outside the **service box** is a fault.
+- A serve touching the **service line** is good.
+- A serve landing beyond the service line but inside the court is **not** a fault — the
+  service box only applies to the serve.
+- A serve that lands on the **net cord and goes over** into the correct box is a let,
+  not a fault.
+
+### Rally vs serve (the alleys)
+
+The singles and doubles sidelines are two different rules that look identical on screen.
+
+- **Rally**: the ball must stay inside the **singles** sidelines *and* baselines.
+  Anything in the alley is OUT.
+- **Serve**: the ball must land inside the correct **service box**, whose outer edge on
+  the far side is the **doubles** sideline. During the serve, **the alley is in play**.
+
+This is the single most common way a court model gets doubles wrong: it applies the
+singles sideline to a serve, or the service box's *inner* edge instead of the doubles
+sideline. If you are mapping a doubles court and OUT calls on serves look wrong, check
+which sideline the model used before you check anything else.
+
+### Bounce placement
+
+LineJudge places a bounce where the **ball actually contacted the court**, not where it
+landed after rebounding. That is why the picker looks for the low point of the ball's
+flight and the frame where it reverses direction, rather than the first frame after a
+gap in detection.
+
+## Verifying a call yourself
+
+Every IN/OUT verdict carries a reason string naming the geometry that decided it. To
+replay it:
+
+1. Note the timestamp — e.g. "not detected near 21:22" means t ≈ 1282 s.
+2. Pull the frames around it at 30 fps:
+   `/usr/local/bin/ffmpeg -ss 1281.5 -t 2.5 -i video.MOV -vf fps=30 -q:v 2 f%03d.jpg`
+3. Compare the detected contact point against the court constant that produced the call.
+   If the verdict disagrees with the geometry above, the bug is in the court model or
+   the bounce picker, not in the video.
+
+## Known limits
+
+- A single fence-mounted camera gives one viewpoint. Bounces far from the camera are the
+  least accurate; do not treat a verdict on a deep far-court bounce as more reliable than
+  one at the near baseline.
+- Motion blur at 1080p30 can smear a fast ball into a non-compact blob and defeat colour
+  detection. Widen the yellow threshold or fall back to frame differencing before
+  concluding the ball is absent.
+- Static yellow objects on court (markings, a player's shirt) will be picked up by colour
+  detection. Subtract them before trusting a trajectory.
