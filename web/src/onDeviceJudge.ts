@@ -2594,6 +2594,28 @@ export class OnDeviceLineJudge {
       const fy = cy / H;
       if (!this.isPointInActiveCourtRoi(fx, fy, n)) continue;
 
+      // Reject optical locks strictly inside a tracked player's core torso/legs (e.g. yellow shirts),
+      // while still allowing balls hit beside the body on the racket or tossed overhead above y1.
+      const nx = fx * 1000;
+      const ny = fy * 1000;
+      let insidePlayerBody = false;
+      const activePlayers = this.playerDepth.getPlayers(midNow);
+      for (let pi = 0; pi < activePlayers.length; pi += 1) {
+        const [px1, py1, px2, py2] = activePlayers[pi].bbox;
+        const bw = px2 - px1;
+        const bh = py2 - py1;
+        if (
+          nx >= px1 + bw * 0.08 &&
+          nx <= px2 - bw * 0.08 &&
+          ny >= py1 + bh * 0.05 &&
+          ny <= py2 - bh * 0.05
+        ) {
+          insidePlayerBody = true;
+          break;
+        }
+      }
+      if (insidePlayerBody) continue;
+
       const distPred = Math.hypot(cx - predPxX, cy - predPxY);
       const distLast = Math.hypot(cx - lastPxX, cy - lastPxY);
       const dist = Math.min(distPred, distLast);
@@ -2938,6 +2960,11 @@ export class OnDeviceLineJudge {
         if (playerHit && playerHit.isElevatedAboveFeet) {
           this.lastGroundAnchor = { u: playerHit.player.u, v: playerHit.player.v, ts: now };
           isValidBounce = false;
+        } else if (playerHit && speedMph < 28) {
+          const footProj = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
+          if (footProj.u < 0 || footProj.u > 100 || footProj.v < 0 || footProj.v > 100) {
+            isValidBounce = false;
+          }
         }
       }
 

@@ -33,6 +33,7 @@ import {
 } from './onDeviceJudge';
 import { TrackNetClient } from './tracknetClient';
 import { PersonDetectorClient } from './personDetectorClient';
+import { classifyCourtBounce } from './physics';
 import OutCallStream from './OutCallStream';
 import TennisVideoStudio, {
   type LiveBallSample,
@@ -666,13 +667,16 @@ export default function TennisCoach({
       const keyFrameImg =
         call.key_frame_data_url || call.snapshot_data_url || fallbackBounceFrame?.data_url || '';
 
-      const normalizedVerdict: TennisLineCall['verdict'] = isNet
+      let effectiveVerdict: TennisLineCall['verdict'] = isNet
         ? 'LET'
         : isFault
           ? 'FAULT'
           : verdict === 'IN' || verdict === 'OUT'
             ? verdict
             : 'UNCLEAR';
+      let effectiveCallLabel = callLabel;
+      let effectiveIsFault = isFault;
+      let effectiveExplanation = call.explanation;
 
       // Refine court_xy using exact 3x3 planar homography on bounce_bbox whenever available!
       // Eliminates rough VLM court coordinate guesses so OUT/IN/FAULT dots land accurately on BOTH sides.
@@ -681,7 +685,7 @@ export default function TennisCoach({
       const cal = onDeviceJudgeRef.current?.getCalibration();
       if (
         cal?.homography &&
-        callLabel !== 'NET' &&
+        effectiveCallLabel !== 'NET' &&
         Array.isArray(call.bounce_bbox) &&
         call.bounce_bbox.length === 4
       ) {
@@ -693,10 +697,24 @@ export default function TennisCoach({
         // Reject balls way outside our court's playing + surround envelope (e.g. adjacent court behind fence!)
         if (
           source === 'auto' &&
-          callLabel === 'OUT' &&
+          effectiveCallLabel === 'OUT' &&
           (proj.u < -32 || proj.u > 132 || proj.v < -32 || proj.v > 132)
         ) {
           return;
+        }
+        // Cross-check auto OUT against locked court homography: if the model's own bounce_bbox
+        // projects clearly inside the active court (e.g. doubles alley), downgrade to silent IN.
+        if (source === 'auto' && cal.locked && effectiveCallLabel === 'OUT') {
+          const homogCls = classifyCourtBounce(proj.u, proj.v, {
+            courtMode: courtModeRef.current,
+          });
+          const minInsideMarginM = proj.v >= 50 ? 0.12 : 0.45;
+          if (homogCls.verdict === 'IN' && homogCls.marginM >= minInsideMarginM) {
+            effectiveVerdict = 'IN';
+            effectiveCallLabel = 'IN';
+            effectiveIsFault = false;
+            effectiveExplanation = `${effectiveExplanation || ''} [Verified IN by court homography: +${homogCls.marginM.toFixed(2)}m inside ${homogCls.line}]`.trim();
+          }
         }
         if (proj.u >= -20 && proj.u <= 120 && proj.v >= -20 && proj.v <= 120) {
           const clampedU = Math.round(Math.max(-12, Math.min(112, proj.u)));
@@ -704,6 +722,12 @@ export default function TennisCoach({
           refinedCourtXy = [clampedU, clampedV];
           refinedSide = clampedV < 50 ? 'far' : 'near';
         }
+      }
+
+      // Suppress post-point dead-ball / 2nd-bounce OUTs (do NOT suppress between_points so mid-rally scrubs still work)
+      const prevTurnPhase = turnTrackerRef.current.getState().phase;
+      if (source === 'auto' && effectiveCallLabel === 'OUT' && prevTurnPhase === 'point_over') {
+        return;
       }
 
       const callTimestampSec =
@@ -718,22 +742,23 @@ export default function TennisCoach({
       // Deduplicate overlapping dual-lane Qwen4 clips reporting the exact same shot within 1.6s!
       if (source === 'auto' && lastAutoCallDedupRef.current) {
         const prev = lastAutoCallDedupRef.current;
-        if (prev.label === callLabel && Math.abs(callTimestampSec - prev.sec) < 1.6) {
+        if (prev.label === effectiveCallLabel && Math.abs(callTimestampSec - prev.sec) < 1.6) {
           return;
         }
       }
       if (source === 'auto' && isValidCall) {
-        lastAutoCallDedupRef.current = { label: callLabel, sec: callTimestampSec };
+        lastAutoCallDedupRef.current = { label: effectiveCallLabel, sec: callTimestampSec };
       }
 
       const enrichedCall: TennisLineCall = {
         ...call,
+        explanation: effectiveExplanation,
         court_xy: refinedCourtXy,
         court_side: refinedSide,
-        verdict: normalizedVerdict,
-        is_fault: isFault,
+        verdict: effectiveVerdict,
+        is_fault: effectiveIsFault,
         is_net: isNet,
-        call_label: callLabel,
+        call_label: effectiveCallLabel,
         key_frame_data_url: keyFrameImg || undefined,
         snapshot_data_url: call.snapshot_data_url || keyFrameImg || undefined,
         source_kind: source,
@@ -741,12 +766,18 @@ export default function TennisCoach({
         timestamp_sec: callTimestampSec,
       };
       setLiveLineCalls((prev) => [enrichedCall, ...prev].slice(0, 120));
-      if (isValidCall && (callLabel === 'IN' || callLabel === 'OUT' || callLabel === 'FAULT' || callLabel === 'NET')) {
+      if (
+        isValidCall &&
+        (effectiveCallLabel === 'IN' ||
+          effectiveCallLabel === 'OUT' ||
+          effectiveCallLabel === 'FAULT' ||
+          effectiveCallLabel === 'NET')
+      ) {
         const turnSide =
           refinedSide === 'near' || refinedSide === 'far' || refinedSide === 'net'
             ? refinedSide
             : 'unknown';
-        const { state: nextTurn } = turnTrackerRef.current.onVerifiedCall(callLabel, turnSide, Date.now());
+        const { state: nextTurn } = turnTrackerRef.current.onVerifiedCall(effectiveCallLabel, turnSide, Date.now());
         setMatchTurnState(nextTurn);
       }
       if (isValidCall) {
@@ -763,13 +794,13 @@ export default function TennisCoach({
           const bounceFrame = snapRing[snapRing.length - 1];
           sessionFramesRef.current.push({
             ...bounceFrame,
-            tag: `line_call:${callLabel}`,
+            tag: `line_call:${effectiveCallLabel}`,
           });
         }
         // Real tennis umpire rule: NEVER call "IN" aloud! Only call OUT (both sides), FAULT, and NET!
-        if (callLabel === 'FAULT' || callLabel === 'OUT' || callLabel === 'NET') {
+        if (effectiveCallLabel === 'FAULT' || effectiveCallLabel === 'OUT' || effectiveCallLabel === 'NET') {
           speakCallout(
-            callLabel,
+            effectiveCallLabel,
             enrichedCall.line_name,
             enrichedCall.margin,
             enrichedCall.court_side
@@ -1116,9 +1147,12 @@ export default function TennisCoach({
 
       if (res.bounceEvent) {
         const ev = res.bounceEvent;
+        const prevTurnPhase = turnTrackerRef.current.getState().phase;
         lastBounceDetectedAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
-        recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
+        if (prevTurnPhase !== 'point_over') {
+          recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
+        }
         // Physics-first: engine classifies the bounce against the correct
         // service box / rally lines and ignores dead-ball bounces.
         const { state: nextTurn } = turnTrackerRef.current.onClassifiedBounce(

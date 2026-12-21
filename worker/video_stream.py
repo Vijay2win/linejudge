@@ -151,18 +151,18 @@ async def extract_bounce_triplet_from_video_bytes(
         if len(files) < 3:
             return []
 
-        # When the on-device 30fps tracker already pinpointed the exact bounce time inside this clip,
-        # extract the 5 high-speed 10fps frames centered directly on hint_bounce_sec (zero guesswork!).
-        if hint_bounce_sec is not None and hint_bounce_sec >= 0.0:
+        def _hint_fallback_burst() -> list[tuple[bytes, str]]:
+            if hint_bounce_sec is None or hint_bounce_sec < 0.0:
+                return []
             center_idx = max(0, min(len(files) - 1, int(round(hint_bounce_sec * fps))))
             burst: list[tuple[bytes, str]] = []
-            for seq_i, offset in enumerate((-2, -1, 0, 1, 2), 1):
+            # Asymmetric lookback captures slightly late client bounce hints before rebound
+            for seq_i, offset in enumerate((-4, -2, -1, 0, 1), 1):
                 fi = max(0, min(len(files) - 1, center_idx + offset))
                 raw = files[fi].read_bytes()
                 if raw:
                     burst.append((raw, f"bounce_seq_{seq_i} (t={fi / fps:.2f}s)"))
-            if burst:
-                return burst
+            return burst
 
         imgs = []
         valid_files = []
@@ -173,7 +173,7 @@ async def extract_bounce_triplet_from_video_bytes(
             except Exception:
                 continue
         if len(imgs) < 3:
-            return []
+            return _hint_fallback_burst()
 
         pxs = [im.load() for im in imgs]
         cands: list[tuple[int, float, float, int]] = []
@@ -229,7 +229,7 @@ async def extract_bounce_triplet_from_video_bytes(
                             )
 
         if not cands:
-            return []
+            return _hint_fallback_burst()
 
         # Remove persistent/static player spots (yellow shirts, shoes, walking shadows):
         # a real moving tennis ball never stays inside the same 6%x6% grid cell for >= 4 frames.
@@ -241,7 +241,7 @@ async def extract_bounce_triplet_from_video_bytes(
                     cell_frames.setdefault((gx + dx, gy + dy), set()).add(idx_i)
         moving = [c for c in cands if len(cell_frames[(int(c[1] * 16), int(c[2] * 16))]) <= 3]
         if not moving:
-            return []
+            return _hint_fallback_burst()
 
         # Prefer candidates that belong to a real multi-frame moving ball trajectory
         # (at least 1 other moving detection within 1..6 frames and dx <= 0.38).
@@ -254,6 +254,18 @@ async def extract_bounce_triplet_from_video_bytes(
             )
         ]
         pool = traj_cands or strong_moving
+
+        # When hint_bounce_sec is provided, snap to the true local lowest-Y moving ball
+        # in [hint - 0.85s, hint + 0.45s] so late client hints never miss the ground bounce.
+        using_local_hint = False
+        if hint_bounce_sec is not None and hint_bounce_sec >= 0.0:
+            lo_f = (hint_bounce_sec - 0.85) * fps
+            hi_f = (hint_bounce_sec + 0.45) * fps
+            local_pool = [c for c in pool if lo_f <= c[0] <= hi_f]
+            if not local_pool:
+                return _hint_fallback_burst()
+            pool = local_pool
+            using_local_hint = True
 
         # Pick the lowest moving-ball observation in the active trajectory (works for BOTH far-side
         # shots where all observations are in the far half AND near-side shots!); if an adjacent
@@ -271,10 +283,11 @@ async def extract_bounce_triplet_from_video_bytes(
             if partner[2] >= 0.45 and lowest[2] >= 0.55:
                 best_idx = (lowest[0] + partner[0]) // 2
 
-        # Return a 5-frame high-speed sequence spanning 0.5s around best_idx (-2,-1,0,+1,+3 at 10fps)
+        # Return a 5-frame high-speed sequence around best_idx
         # so Qwen4 sees: descent -> exact ground touch -> immediate upward rebound!
+        offsets = (-2, -1, 0, 1, 2) if using_local_hint else (-2, -1, 0, 1, 3)
         burst: list[tuple[bytes, str]] = []
-        for seq_i, offset in enumerate((-2, -1, 0, 1, 3), 1):
+        for seq_i, offset in enumerate(offsets, 1):
             fi = max(0, min(len(valid_files) - 1, best_idx + offset))
             raw = valid_files[fi].read_bytes()
             if raw:

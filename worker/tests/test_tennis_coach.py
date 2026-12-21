@@ -17,6 +17,7 @@ from tennis_coach import (
     crop_zoom_around_bbox,
     decode_data_url_bytes,
     select_bounce_frame_and_crop,
+    verify_out_ball_in_frames,
 )
 
 
@@ -344,3 +345,36 @@ def test_net_serve_and_both_sides_out_classification():
     )
     assert near_out.court_side == "near"
     assert near_out.is_stop_call is True
+
+
+def test_verify_out_ball_in_frames_rejects_empty_surround_and_accepts_real_ball():
+    # Edge cases work even without Pillow installed on host dev Mac
+    assert verify_out_ball_in_frames([], 0, (500, 500, 540, 540)) is True
+    assert verify_out_ball_in_frames([b"only_one"], 0, (500, 500, 540, 540)) is True
+    assert verify_out_ball_in_frames([b"a", b"b", b"c"], 1, None) is True
+
+    try:
+        import io
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return
+
+    def make_surround_frame(ball_xy=None):
+        im = Image.new("RGB", (320, 180), (140, 155, 118))  # green outer surround
+        draw = ImageDraw.Draw(im)
+        if ball_xy is not None:
+            bx, by = ball_xy
+            draw.ellipse([bx - 4, by - 4, bx + 4, by + 4], fill=(225, 235, 45))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=92)
+        return buf.getvalue()
+
+    frames = [
+        make_surround_frame((60, 40)),
+        make_surround_frame((180, 110)),
+        make_surround_frame((240, 60)),
+    ]
+    # Ball center in frame 1 is (180, 110) -> norm (562, 611)
+    assert verify_out_ball_in_frames(frames, 1, (545, 590, 580, 635)) is True
+    # Empty green surround far from ball -> rejected
+    assert verify_out_ball_in_frames(frames, 1, (100, 750, 125, 785)) is False

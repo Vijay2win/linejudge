@@ -63,6 +63,8 @@ LINE_CALL_SYSTEM_PROMPT = (
     "- If Court Mode is SINGLES: the INNER singles sidelines (x=13..87) are the boundary; shots landing in the doubles alleys are OUT.\n"
     "CRITICAL MULTI-BOUNCE / VIDEO RULE: A short video clip may contain 2+ bounces in a rally. "
     "ALWAYS judge the FINAL / POINT-ENDING bounce in the clip! If a shot bounces IN and the return lob/shot then lands OUT (e.g., on the green outer surround past the near or far baseline/sideline), you MUST call \"OUT\" on that final out-of-bounds bounce!\n"
+    "FIRST BOUNCE ONLY PER SHOT: Only the FIRST bounce of a shot determines IN vs OUT. If a shot bounces IN on the court and then takes a 2nd bounce outside the lines (or rolls onto the outer surround unreturned — an IN winner), return \"IN\", NEVER \"OUT\".\n"
+    "AIRBORNE OVER OUTER SURROUND RULE: Players stand behind the baseline/sideline on the outer surround. A ball that already bounced IN on the inner court and is now airborne (rising or waist/chest-high) visually projected over the green/outer surround on its way to a player's racket is \"IN\", NEVER \"OUT\". Only call \"OUT\" when you see the yellow ball descending directly onto and rebounding OFF the outer surround on its FIRST bounce — never an airborne ball, never empty surround, and never a player's yellow shirt/shoes.\n"
     "Determine the exact call:\n"
     "- \"OUT\": ONLY when the yellow tennis ball is clearly visible bouncing on the outer surround OUTSIDE the active painted white lines on EITHER side "
     "(near/far baseline or active sideline for the current Singles/Doubles mode). Pay close attention to the court surface color right under the bounce: "
@@ -461,6 +463,66 @@ def select_bounce_frame_and_crop(
         max(0, min(1000, int(round((cy + br_y) * 1000 / max(1, h))))),
     )
     return best_i, True, buf.getvalue(), nb
+
+
+def verify_out_ball_in_frames(
+    img_bytes_list: list[bytes],
+    best_frame_idx: int,
+    bbox: Optional[tuple[int, int, int, int]],
+) -> bool:
+    """Confirm a moving yellow tennis ball is actually present near an auto-called OUT bounce_bbox.
+
+    Gracefully returns True if Pillow is unavailable, fewer than 2 frames exist, or bbox is None.
+    """
+    if len(img_bytes_list) < 2 or bbox is None:
+        return True
+    try:
+        import io
+        from PIL import Image
+    except ImportError:
+        return True
+
+    clamped_idx = max(0, min(len(img_bytes_list) - 1, int(best_frame_idx)))
+    ref_idx = 0 if clamped_idx >= len(img_bytes_list) // 2 else len(img_bytes_list) - 1
+    if ref_idx == clamped_idx:
+        return True
+
+    try:
+        cur_img = Image.open(io.BytesIO(img_bytes_list[clamped_idx])).convert("RGB")
+        ref_img = Image.open(io.BytesIO(img_bytes_list[ref_idx])).convert("RGB")
+    except Exception:
+        return True
+
+    if ref_img.size != cur_img.size:
+        ref_img = ref_img.resize(cur_img.size)
+    w, h = cur_img.size
+    x1, y1, x2, y2 = bbox
+    cx = ((x1 + x2) / 2.0) * w / 1000.0
+    cy = ((y1 + y2) / 2.0) * h / 1000.0
+    bw = abs(x2 - x1) * w / 1000.0
+    bh = abs(y2 - y1) * h / 1000.0
+    pad_x = max(24, int(w * 0.048)) + int(bw / 2.0)
+    pad_y = max(24, int(h * 0.058)) + int(bh / 2.0)
+    sx1 = max(0, int(round(cx - pad_x)))
+    sy1 = max(0, int(round(cy - pad_y)))
+    sx2 = min(w, int(round(cx + pad_x)))
+    sy2 = min(h, int(round(cy + pad_y)))
+    if sx2 <= sx1 or sy2 <= sy1:
+        return True
+
+    cpx = cur_img.load()
+    rpx = ref_img.load()
+    moving_yellow = 0
+    for y in range(sy1, sy2):
+        for x in range(sx1, sx2):
+            r, g, b = cpx[x, y]
+            if g > 105 and r > 90 and (g - b) > 20 and (r - b) > 10 and g >= r - 22:
+                rr, rg, rb = rpx[x, y]
+                if (abs(r - rr) + abs(g - rg) + abs(b - rb)) > 36:
+                    moving_yellow += 1
+                    if moving_yellow > 450:
+                        return False
+    return 2 <= moving_yellow <= 450
 
 
 def _parse_speed_mph(raw: Any) -> int:
@@ -953,9 +1015,11 @@ class SparkTennisCoach:
                     {
                         "type": "text",
                         "text": (
-                            f"High-speed 12fps sequence ({len(frames)} chronological frames around the lowest point of the shot). "
-                            "Find the exact frame where the yellow tennis ball reaches its LOWEST position touching the ground (do NOT confuse an airborne frame over the blue court with the ground touch!): "
-                            "if the ball touches the outer surround color (e.g. green/gray) OUTSIDE the white painted baseline or active sideline, you MUST call OUT!"
+                            f"High-speed 12fps sequence ({len(frames)} chronological frames). "
+                            "FIRST verify whether the yellow tennis ball is actually making its FIRST ground bounce here (sharp downward descent -> ground contact -> upward rebound). "
+                            "DO NOT call OUT if the ball is airborne or rising visually over the outer surround after an earlier IN bounce on the court, "
+                            "if it is a 2nd bounce after an IN winner, if it is a player's racket/shirt/shoes, or if no yellow ball is visibly present inside bounce_bbox. "
+                            "Only call OUT if the FIRST ground bounce itself clearly touches the outer surround color (e.g. green/gray) outside the white painted baseline or active sideline; otherwise return IN or UNCLEAR."
                         ),
                     }
                 )
@@ -1016,6 +1080,39 @@ class SparkTennisCoach:
             reasoning_effort="minimal",
         )
         res = LineCallResult.from_dict(parsed, frame_count=max(1, len(frames)))
+        verify_idx = (res.best_frame - 1) if use_native_video else best_i
+        if (
+            auto_watch
+            and res.verdict == "OUT"
+            and not res.is_fault
+            and not res.is_net
+            and res.bounce_bbox is not None
+            and len(img_list) >= 3
+            and not verify_out_ball_in_frames(img_list, verify_idx, res.bounce_bbox)
+        ):
+            logger.warning(
+                "Downgrading unverified auto OUT: no moving yellow ball near bbox=%s in frame %d",
+                res.bounce_bbox,
+                verify_idx + 1,
+            )
+            return LineCallResult(
+                verdict="UNCLEAR",
+                confidence=min(res.confidence, 0.25),
+                best_frame=res.best_frame,
+                bounce_bbox=None,
+                line_name=res.line_name,
+                margin="unverified bounce location",
+                explanation="Downgraded unverified OUT (no moving tennis ball detected at reported bounce location).",
+                coaching_tip="",
+                shot_type=res.shot_type,
+                est_speed_mph=res.est_speed_mph,
+                court_xy=None,
+                is_fault=False,
+                is_net=False,
+                court_side=res.court_side,
+                bounce_sec=res.bounce_sec,
+                analysis_mode=analysis_mode,
+            )
         # Preserve exact bounce frame index & fallback CV bbox for Watch/UI snapshot annotation
         return LineCallResult(
             verdict=res.verdict,
