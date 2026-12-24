@@ -294,7 +294,7 @@ export default function TennisCoach({
   const [replayCurrentSec, setReplayCurrentSec] = useState(0);
   const [replayDurationSec, setReplayDurationSec] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(false);
-  const [ballTrailEnabled, setBallTrailEnabled] = useState(true);
+  const [ballTrailEnabled, setBallTrailEnabled] = useState(false);
   const [showBoxes, setShowBoxes] = useState(true);
   const [liveWaveBars, setLiveWaveBars] = useState<number[]>(() =>
     Array.from({ length: 64 }, (_, i) => 16 + ((i * 13) % 18))
@@ -770,9 +770,15 @@ export default function TennisCoach({
         }
       }
 
-      // Suppress post-point dead-ball / 2nd-bounce OUTs (do NOT suppress between_points so mid-rally scrubs still work)
+      // Suppress post-point dead-ball / 2nd-bounce / idle between-points OUTs
       const prevTurnPhase = turnTrackerRef.current.getState().phase;
-      if (source === 'auto' && effectiveCallLabel === 'OUT' && prevTurnPhase === 'point_over') {
+      if (
+        source === 'auto' &&
+        effectiveCallLabel === 'OUT' &&
+        (prevTurnPhase === 'point_over' ||
+          (prevTurnPhase === 'ready_to_serve' &&
+            Date.now() - lastActiveBallWallMsRef.current > 2500))
+      ) {
         return;
       }
 
@@ -1068,6 +1074,7 @@ export default function TennisCoach({
     lastAutoCallDedupRef.current = null;
     recentBounceSecsRef.current = [];
     lastActiveBallWallMsRef.current = 0;
+    turnTrackerRef.current.setCourtMode(courtModeRef.current);
     setMatchTurnState(turnTrackerRef.current.reset('near'));
     corsBlockedRef.current = false;
     rawCanvasRingRef.current = [];
@@ -1152,6 +1159,9 @@ export default function TennisCoach({
         } | null;
         calibration?: { locked: boolean; quad?: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } };
         bounceEvent: {
+          verdict?: 'IN' | 'OUT' | 'FAULT' | 'LET';
+          line_name?: 'baseline' | 'sideline' | 'service_line' | 'net';
+          is_net?: boolean;
           court_xy: [number, number];
           bounce_bbox: [number, number, number, number];
           timestamp_sec: number;
@@ -1159,9 +1169,18 @@ export default function TennisCoach({
           est_speed_mph?: number;
           margin?: string;
         } | null;
+        racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
       },
       wallNow: number
     ) => {
+      if (res.racketHit) {
+        const hitTurn = turnTrackerRef.current.onRacketHit(
+          res.racketHit.u,
+          res.racketHit.v,
+          res.racketHit.ts || wallNow
+        );
+        if (hitTurn) setMatchTurnState(hitTurn);
+      }
       if (res.ball) {
         lastMotionAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
@@ -1211,32 +1230,67 @@ export default function TennisCoach({
 
       if (res.bounceEvent) {
         const ev = res.bounceEvent;
-        const prevTurnPhase = turnTrackerRef.current.getState().phase;
         lastBounceDetectedAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
-        if (prevTurnPhase !== 'point_over') {
-          recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
+
+        if (ev.line_name === 'net' || ev.is_net) {
+          const isLet = ev.verdict === 'LET';
+          const { state: nextTurn } = turnTrackerRef.current.onNetContact(isLet, wallNow);
+          setMatchTurnState(nextTurn);
+          setLiveDetectedBounces((prev) => [
+            ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
+            {
+              x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
+              y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
+              u: ev.court_xy[0],
+              v: 50,
+              ts: wallNow,
+              label: isLet ? 'NET' : 'FAULT',
+              speedMph: ev.est_speed_mph,
+              margin: ev.margin || 'into the net',
+              timestampSec: ev.timestamp_sec,
+            },
+          ]);
+        } else {
+          // Physics-first: PointEngine classifies against the exact serve box / rally lines
+          // and gates dead-ball bounces between points.
+          const { state: nextTurn, events: bounceEvents } = turnTrackerRef.current.onClassifiedBounce(
+            ev.court_xy[0],
+            ev.court_xy[1],
+            wallNow
+          );
+          setMatchTurnState(nextTurn);
+          const isDeadBall =
+            bounceEvents.length > 0 && bounceEvents.every((e) => e.type === 'dead_ball_ignored');
+          const isDup = bounceEvents.some((e) => e.type === 'duplicate_bounce_ignored');
+          if (!isDeadBall && !isDup) {
+            recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
+            const mappedLabel: 'IN' | 'OUT' | 'FAULT' | 'NET' =
+              bounceEvents.some((e) => e.type === 'fault' || e.type === 'double_fault')
+                ? 'FAULT'
+                : bounceEvents.some((e) => e.reason === 'out')
+                  ? 'OUT'
+                  : bounceEvents.some((e) => e.type === 'let')
+                    ? 'NET'
+                    : bounceEvents.some((e) => e.type === 'serve_in' || e.type === 'bounce_in')
+                      ? 'IN'
+                      : ev.call_label || 'IN';
+            setLiveDetectedBounces((prev) => [
+              ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
+              {
+                x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
+                y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
+                u: ev.court_xy[0],
+                v: ev.court_xy[1],
+                ts: wallNow,
+                label: mappedLabel,
+                speedMph: ev.est_speed_mph,
+                margin: ev.margin,
+                timestampSec: ev.timestamp_sec,
+              },
+            ]);
+          }
         }
-        // Physics-first: engine classifies the bounce against the correct
-        // service box / rally lines and ignores dead-ball bounces.
-        const { state: nextTurn } = turnTrackerRef.current.onClassifiedBounce(
-          ev.court_xy[0], ev.court_xy[1], wallNow
-        );
-        setMatchTurnState(nextTurn);
-        setLiveDetectedBounces((prev) => [
-          ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
-          {
-            x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
-            y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
-            u: ev.court_xy[0],
-            v: ev.court_xy[1],
-            ts: wallNow,
-            label: ev.call_label,
-            speedMph: ev.est_speed_mph,
-            margin: ev.margin,
-            timestampSec: ev.timestamp_sec,
-          },
-        ]);
 
         if (autoCallEnabled && bridgeOnline) {
           captureGpuSnapshot();
@@ -1285,11 +1339,15 @@ export default function TennisCoach({
           isUploadedPlaybackRef.current && v && Number.isFinite(v.currentTime)
             ? v.currentTime
             : Math.max(0, (wallNow - startedAtRef.current) / 1000);
+        const turnNow = turnTrackerRef.current.getState();
         const res = judge.ingestNeuralDetection(nres.ball, nres.inferMs, v, {
           courtMode: courtModeRef.current,
           startedAtMs: startedAtRef.current,
           nowMs: wallNow,
           videoSec: vSec,
+          turnPhase: turnNow.phase,
+          serverSide: turnNow.serverSide,
+          serveBox: turnNow.serveBox,
         });
         applyTrackerResult(res, wallNow);
       }
@@ -1405,14 +1463,18 @@ export default function TennisCoach({
           const cal = judge.calibrateFromVideo(v, wallNow);
           setCourtCalib(cal);
         }
+        const turnOpt = turnTrackerRef.current.getState();
         const optRes = judge.stepOptical30Fps(v, {
           courtMode: courtModeRef.current,
           startedAtMs: startedAtRef.current,
           nowMs: wallNow,
           useVideoClock: isUploadedPlaybackRef.current,
+          turnPhase: turnOpt.phase,
+          serverSide: turnOpt.serverSide,
+          serveBox: turnOpt.serveBox,
         });
         optFpsCounter += 1;
-        if (optRes.ball || optRes.bounceEvent) {
+        if (optRes.ball || optRes.bounceEvent || optRes.racketHit) {
           applyTrackerResult(optRes, wallNow);
         }
         // Human-scale player & 3D perspective depth update. Neural YOLO person boxes (below) own this when
@@ -1737,12 +1799,18 @@ export default function TennisCoach({
       lastAutoSentAtRef.current = now;
       setAutoChecking(true);
       try {
+        const liveTurn = turnTrackerRef.current.getState();
+        const phasePrompt =
+          liveTurn.phase === 'serving'
+            ? "PHASE: SERVE IN FLIGHT — Judge if the serve landed inside the diagonal service box (IN), missed the service box (FAULT), clipped net cord and went in (LET), or hit into the net (FAULT, line_name='net'). NEVER call a net hit OUT!"
+            : liveTurn.phase === 'in_rally'
+              ? "PHASE: ACTIVE RALLY — First check if the ball hit the NET (ALWAYS verdict='FAULT', line_name='net', NEVER OUT — even if it trickles toward a sideline afterward!). Otherwise judge ONLY the first ground bounce: IN inside active lines, or OUT clearly outside active lines."
+              : 'Watch BOTH sides of the court (near & far) and the net cord during serves. First check if the ball hit the NET (ALWAYS verdict=\'FAULT\', line_name=\'net\', NEVER OUT!). In DOUBLES both outer alleys are IN. Judge the FINAL / POINT-ENDING bounce in the clip: call OUT (outside active lines on either side — e.g. bouncing on the green outer surround behind the white baseline or sideline), FAULT (serve wide/long OR any ball into the net), LET (serve clips net cord), IN (silent), or UNCLEAR.';
         const payload: Record<string, unknown> = {
           kind: 'line_call',
           session_id: sessionIdRef.current,
           court_mode: courtModeRef.current,
-          question:
-            'Watch BOTH sides of the court (near & far) and the net cord during serves. In DOUBLES both outer alleys are IN. Judge the FINAL / POINT-ENDING bounce in the clip: call OUT (outside active lines on either side — e.g. bouncing on the green outer surround behind the white baseline or sideline), FAULT (serve wide/long OR any ball into the net — NEVER call net hits OUT), LET (serve clips net cord), IN (silent), or UNCLEAR.',
+          question: phasePrompt,
           court_lines: null,
           frames: latest,
           notify_watch: false,
@@ -3912,6 +3980,7 @@ export default function TennisCoach({
                     className="live-hud-pill"
                     onClick={() => {
                       const nextMode = matchScore.courtMode === 'doubles' ? 'singles' : 'doubles';
+                      turnTrackerRef.current.setCourtMode(nextMode);
                       updateMatchScore((prev) => ({ ...prev, courtMode: nextMode }));
                       onUpdateTennisSettings?.({ courtMode: nextMode });
                     }}

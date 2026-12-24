@@ -1487,7 +1487,7 @@ export default function TennisVideoStudio({
                 isAutoOriented={manualOrientation === null}
                 courtMode={courtMode}
                 ballTrailEnabled={ballTrailEnabled}
-                showShotArrow={tab === 'ball_path'}
+                showShotArrow={false}
                 showStepper={tab === 'bounces'}
                 windowLabel={
                   bounceWindowMinutes

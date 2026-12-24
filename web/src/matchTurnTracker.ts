@@ -78,6 +78,20 @@ export class MatchTurnTracker {
     return this.mapState();
   }
 
+  setCourtMode(mode: 'singles' | 'doubles'): void {
+    this.engine.setCourtMode(mode);
+  }
+
+  onRacketHit(u: number, v: number, nowMs = Date.now()): MatchTurnState | null {
+    const events = this.engine.onRacketHit(u, v, nowMs);
+    if (events.length > 0) {
+      this.predictor.resetShot();
+      this.lastEvents = events;
+      return this.mapState();
+    }
+    return null;
+  }
+
   syncFromScore(totalPointsInGame: number, totalGamesCompleted: number, nowMs = Date.now()): MatchTurnState {
     let serverSide = this.engine.getState().serverSide;
     if (totalGamesCompleted > this.lastGamesCount) {

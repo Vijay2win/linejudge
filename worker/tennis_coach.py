@@ -72,6 +72,7 @@ LINE_CALL_SYSTEM_PROMPT = (
     "In tennis, ANY part of the ball touching the white line is IN! NEVER use \"OUT\" for net hits.\n"
     "- \"FAULT\": (a) A serve clearly visible missing the target service box on EITHER side, OR "
     "(b) ANY ball clearly hitting into the net without crossing over (call FAULT with line_name=\"net\", NEVER OUT!).\n"
+    "NET-HIT-BEFORE-ROLLING-OUT RULE: If a ball strikes the net (even high on the tape or deep in the mesh) and then drops straight down, rebounds back, OR deflects/rolls off toward a sideline or outer surround, the verdict MUST be verdict=\"FAULT\", line_name=\"net\", court_side=\"net\", NEVER \"OUT\"! Always check for a net impact before judging any bounce near a sideline.\n"
     "- \"LET\": A serve clearly clipping the top white net cord while serving and crossing over into the service box. "
     "Set verdict=\"LET\", shot_type=\"serve\", line_name=\"net\", court_side=\"net\".\n"
     "- \"IN\": Yellow ball clearly visible bouncing inside or touching the valid painted white lines on either side (silent — never called aloud).\n"

@@ -2457,6 +2457,7 @@ export class OnDeviceLineJudge {
 
     let ball: TrackedBallPoint | null = null;
     let bounceEvent: InstantOnDeviceCall | null = null;
+    let racketHit: { u: number; v: number; side: 'near' | 'far'; ts: number } | null = null;
 
     if (bestCount >= 1 && bestScore > 15) {
       const fx = bestX / w;
@@ -2843,10 +2844,14 @@ export class OnDeviceLineJudge {
       startedAtMs: number;
       nowMs?: number;
       useVideoClock?: boolean;
+      turnPhase?: string;
+      serverSide?: 'near' | 'far';
+      serveBox?: 'deuce' | 'ad';
     }
   ): {
     ball: TrackedBallPoint | null;
     bounceEvent: InstantOnDeviceCall | null;
+    racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
     calibration: CourtCalibration;
   } {
     const now = options.nowMs ?? Date.now();
@@ -3090,6 +3095,9 @@ export class OnDeviceLineJudge {
       nowMs: midNow,
       videoSec: midVideoSec,
       hasRecentAnchor: true,
+      turnPhase: options.turnPhase,
+      serverSide: options.serverSide,
+      serveBox: options.serveBox,
     });
   }
 
@@ -3106,10 +3114,14 @@ export class OnDeviceLineJudge {
       startedAtMs: number;
       nowMs?: number;
       videoSec?: number;
+      turnPhase?: string;
+      serverSide?: 'near' | 'far';
+      serveBox?: 'deuce' | 'ad';
     }
   ): {
     ball: TrackedBallPoint | null;
     bounceEvent: InstantOnDeviceCall | null;
+    racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
     calibration: CourtCalibration;
   } {
     const now = options.nowMs ?? Date.now();
@@ -3128,6 +3140,9 @@ export class OnDeviceLineJudge {
             ? options.videoSec
             : Math.max(0, (now - options.startedAtMs) / 1000),
         hasRecentAnchor: true,
+        turnPhase: options.turnPhase,
+        serverSide: options.serverSide,
+        serveBox: options.serveBox,
       });
     }
 
@@ -3162,10 +3177,14 @@ export class OnDeviceLineJudge {
       nowMs: number;
       videoSec: number;
       hasRecentAnchor: boolean;
+      turnPhase?: string;
+      serverSide?: 'near' | 'far';
+      serveBox?: 'deuce' | 'ad';
     }
   ): {
     ball: TrackedBallPoint | null;
     bounceEvent: InstantOnDeviceCall | null;
+    racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
     calibration: CourtCalibration;
   } {
     const now = options.nowMs;
@@ -3243,6 +3262,7 @@ export class OnDeviceLineJudge {
 
     let ball: TrackedBallPoint | null = null;
     let bounceEvent: InstantOnDeviceCall | null = null;
+    let racketHit: { u: number; v: number; side: 'near' | 'far'; ts: number } | null = null;
 
     if (lastPt && (jumpDist > maxJump || predOutlier)) {
       const freshSeed: TrackedBallPoint = {
@@ -3309,7 +3329,114 @@ export class OnDeviceLineJudge {
       }
     }
 
-    // Ground Bounce Apex Detection on the unified 30fps trail (BOTH 3-point V-apex AND 4-point V-bracket!)
+    // 3-Way Impact Classifier: (1) NET HIT -> (2) RACKET HIT -> (3) GROUND BOUNCE
+    const hasTrustedCalibration =
+      this.calibration.locked && (Boolean(this.manualQuad) || this.bestQuadScore >= 0.48);
+
+    if (ball && this.trail.length >= 3 && hasTrustedCalibration) {
+      const nT = this.trail.length;
+      const t1 = this.trail[nT - 3];
+      const t2 = this.trail[nT - 2];
+      const t3 = ball;
+      const g1 = projectFrameToCourt(t1.x / 1000, t1.y / 1000, this.calibration);
+      const g2 = projectFrameToCourt(t2.x / 1000, t2.y / 1000, this.calibration);
+      const g3 = projectFrameToCourt(t3.x / 1000, t3.y / 1000, this.calibration);
+      const spdIn = Math.hypot(t2.x - t1.x, t2.y - t1.y);
+      const spdOut = Math.hypot(t3.x - t2.x, t3.y - t2.y);
+      const dvIn = g2.v - g1.v;
+      const dvOut = g3.v - g2.v;
+
+      // (1) NET HIT check FIRST so a ball hitting the net and dropping/rolling toward a sideline
+      // is NEVER misclassified as a ground bounce or OUT!
+      if (
+        now - this.lastNetAt > 1200 &&
+        g2.v >= 40 &&
+        g2.v <= 60 &&
+        g2.u >= -4 &&
+        g2.u <= 104
+      ) {
+        const netRebound =
+          Math.abs(dvIn) >= 2.5 &&
+          Math.abs(dvOut) >= 2.0 &&
+          dvIn * dvOut < 0 &&
+          g3.v > 36 &&
+          g3.v < 64;
+        const netStallDrop =
+          (spdIn >= 14 || Math.abs(dvIn) >= 3.0) &&
+          spdOut < spdIn * 0.45 &&
+          t3.y - t2.y > 4;
+        const serveCordClip =
+          options.turnPhase === 'serving' &&
+          g2.v >= 43 &&
+          g2.v <= 57 &&
+          spdIn >= 14 &&
+          spdOut < spdIn * 0.55 &&
+          Math.sign(dvIn) === Math.sign(dvOut) &&
+          Math.abs(dvOut) >= 1.5;
+
+        if (netRebound || netStallDrop || serveCordClip) {
+          this.lastNetAt = now;
+          this.lastBounceAt = now; // suppress follow-up ground bounce as ball drops off net
+          const isLet = serveCordClip && !netRebound && !netStallDrop;
+          const netU = Math.round(clamp(g2.u, 0, 100));
+          const bbox: [number, number, number, number] = [
+            clamp(t2.x - 32, 0, 960),
+            clamp(t2.y - 38, 0, 950),
+            clamp(t2.x + 32, 40, 1000),
+            clamp(t2.y + 38, 50, 1000),
+          ];
+          const cls = classifyBounceOnCourt({
+            u: netU,
+            v: 50,
+            courtMode: options.courtMode,
+            isServe: options.turnPhase === 'serving',
+            isNetContact: true,
+            crossedNet: isLet,
+            speedMph,
+          });
+          const conf = 0.86;
+          const proof =
+            video && cls.call_label !== 'IN'
+              ? this.renderOnDeviceProof(video, bbox, cls.call_label, conf)
+              : {};
+          const lagSec = Math.min(0.25, Math.max(0.03, (now - t2.ts) / 1000));
+          bounceEvent = {
+            ...cls,
+            shot_type: options.turnPhase === 'serving' ? 'serve' : 'groundstroke',
+            confidence: conf,
+            court_xy: [netU, 50],
+            bounce_bbox: bbox,
+            est_speed_mph: speedMph,
+            key_frame_data_url: proof.keyFrame,
+            zoom_crop_data_url: proof.zoomCrop,
+            timestamp_sec: Number(Math.max(0, options.videoSec - lagSec).toFixed(2)),
+            captured_at_ms: now,
+            analysis_mode: 'on_device_cv',
+          };
+          return { ball, bounceEvent, racketHit: null, calibration: this.calibration };
+        }
+      }
+
+      // (2) Physics-based RACKET HIT check (depth reversal away from net OR sharp speed acceleration)
+      const isDepthReversal =
+        Math.abs(dvIn) >= 3.0 &&
+        Math.abs(dvOut) >= 3.0 &&
+        dvIn * dvOut < 0 &&
+        (g2.v < 40 || g2.v > 60);
+      const isSharpAccel = spdIn >= 8 && spdOut > spdIn * 1.45 && spdOut >= 22;
+      if (isDepthReversal || isSharpAccel) {
+        racketHit = {
+          u: Math.round(clamp(g2.u, -10, 110) * 10) / 10,
+          v: Math.round(clamp(g2.v, -10, 110) * 10) / 10,
+          side: g2.v < 50 ? 'far' : 'near',
+          ts: t2.ts,
+        };
+        this.lastGroundAnchor = { u: racketHit.u, v: racketHit.v, ts: now };
+        return { ball, bounceEvent: null, racketHit, calibration: this.calibration };
+      }
+    }
+
+    // (3) Ground Bounce Apex Detection on the unified 30fps trail (BOTH 3-point V-apex AND 4-point V-bracket!)
     if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 360) {
       const n = this.trail.length;
       const p0 = this.trail[Math.max(0, n - 4)];
@@ -3423,6 +3550,12 @@ export class OnDeviceLineJudge {
         const playerHit = this.playerDepth.findPlayerContact(bx, by, this.calibration, now, aspectRatio);
         if (playerHit && playerHit.isElevatedAboveFeet) {
           this.lastGroundAnchor = { u: playerHit.player.u, v: playerHit.player.v, ts: now };
+          racketHit = {
+            u: playerHit.player.u,
+            v: playerHit.player.v,
+            side: playerHit.player.side,
+            ts: now,
+          };
           isValidBounce = false;
         } else if (playerHit && speedMph < 28) {
           const footProj = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
@@ -3432,8 +3565,6 @@ export class OnDeviceLineJudge {
         }
       }
 
-      const hasTrustedCalibration =
-        this.calibration.locked && (Boolean(this.manualQuad) || this.bestQuadScore >= 0.48);
       if (isValidBounce && hasTrustedCalibration && timeSpan > 40 && timeSpan < 1600) {
         // At ground contact (z = 0), ALWAYS use exact ground-plane homography for maximum line accuracy!
         const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
@@ -3457,7 +3588,12 @@ export class OnDeviceLineJudge {
           const nearBaselineStart = firstPt.v < 14 || firstPt.v > 86;
           const landedInServiceZone =
             projBounce.v >= 16 && projBounce.v <= 84 && Math.abs(projBounce.v - 50) <= 34;
-          const isServe = nearBaselineStart && landedInServiceZone && speedMph >= 50;
+          const isServe =
+            options.turnPhase === 'serving'
+              ? true
+              : options.turnPhase === 'in_rally'
+                ? false
+                : nearBaselineStart && landedInServiceZone && speedMph >= 50;
 
           const metricMargin = computeMetricLineMargin(
             projBounce.u,
@@ -3473,6 +3609,8 @@ export class OnDeviceLineJudge {
             v: projBounce.v,
             courtMode: options.courtMode,
             isServe,
+            serverSide: options.serverSide,
+            serveBox: options.serveBox,
             speedMph,
           });
           const bbox: [number, number, number, number] = [
@@ -3514,6 +3652,7 @@ export class OnDeviceLineJudge {
     return {
       ball,
       bounceEvent,
+      racketHit,
       calibration: this.calibration,
     };
   }

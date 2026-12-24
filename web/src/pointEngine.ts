@@ -145,9 +145,9 @@ export interface PointEngineState {
   prediction: PredictionSummary | null;
 }
 
-const SERVE_MIN_SPEED_MPS = 11; // slowest real serve >> fastest ball pass
+const SERVE_MIN_SPEED_MPS = 10.5; // tuned for 10fps club streams; still >> slow passes (<=9 m/s)
 const PASS_MAX_SPEED_MPS = 9;
-const RALLY_MIN_SPEED_MPS = 12;
+const RALLY_MIN_SPEED_MPS = 11.5;
 const POINT_OVER_COOLDOWN_MS = 1600;
 /** Wait this long past the predicted bounce before recovery, so a real
  *  bounce detection (1-2 frames) always wins over the prediction. */
@@ -185,7 +185,7 @@ export class PointEngine {
   private netWarnedThisShot = false;
   private recoveredBounce: { ts: number; u: number; v: number } | null = null;
   private updatedAtMs = Date.now();
-  readonly courtMode: 'singles' | 'doubles';
+  courtMode: 'singles' | 'doubles';
   score: TennisMatchScore | null;
 
   constructor(opts: {
@@ -196,6 +196,10 @@ export class PointEngine {
     this.serverSide = opts.serverSide ?? 'near';
     this.courtMode = opts.courtMode ?? 'singles';
     this.score = opts.score ?? null;
+  }
+
+  setCourtMode(mode: 'singles' | 'doubles'): void {
+    this.courtMode = mode;
   }
 
   getState(): PointEngineState {
@@ -442,10 +446,10 @@ export class PointEngine {
     if (this.phase === 'between_points') {
       // Serve launch pattern: near a baseline, moving toward the net,
       // fast and/or from serve-contact height. Passes are slow and low.
-      const nearBaseline = Math.abs(y) > 9.5;
+      const nearBaseline = Math.abs(y) > 8.0;
       const towardNet = (y > 0 && vySign < 0) || (y < 0 && vySign > 0);
-      const highContact = (obs.zM ?? 0) >= 1.7;
-      if (nearBaseline && towardNet && speed >= SERVE_MIN_SPEED_MPS && (highContact || speed >= 16)) {
+      const highContact = (obs.zM ?? 0) >= 1.35;
+      if (nearBaseline && towardNet && speed >= SERVE_MIN_SPEED_MPS && (highContact || speed >= 13.5)) {
         this.serverSide = side;
         this.phase = 'serve_flight';
         this.rallyShots = 1;
@@ -671,6 +675,54 @@ export class PointEngine {
     }
     const winner = this.ballHeadingTo ?? (this.lastHitterSide === 'near' ? 'far' : 'near');
     return [this.endPoint('net', winner, ts, 'Into the net')];
+  }
+
+  /**
+   * Explicit racket-hit event (depth reversal or sharp acceleration detected by CV/TrackNet).
+   * Counts rally shots cleanly and primes serve tracking when struck near a baseline.
+   */
+  onRacketHit(u: number, v: number, ts: number): PointEvent[] {
+    const { y } = uvToCourtM(u, v);
+    const side: CourtHalf = y >= 0 ? 'near' : 'far';
+    if (this.phase === 'rally') {
+      if (this.lastHitterSide !== side || this.bounceCountThisShot >= 1) {
+        this.rallyShots += 1;
+        this.lastHitterSide = side;
+        this.ballHeadingTo = side === 'near' ? 'far' : 'near';
+        this.bounceCountThisShot = 0;
+        this.clearPrediction();
+        this.updatedAtMs = ts;
+        return [{
+          type: 'rally_confirmed',
+          ts,
+          detail: `Racket hit on ${side} side (shot #${this.rallyShots})`,
+        }];
+      }
+      return [];
+    }
+    if (this.phase === 'serve_flight' && side !== this.serverSide) {
+      // Receiver struck the serve back (e.g. missed serve bounce occlusion) -> rally active
+      this.phase = 'rally';
+      this.rallyShots = Math.max(2, this.rallyShots + 1);
+      this.lastHitterSide = side;
+      this.ballHeadingTo = this.serverSide;
+      this.bounceCountThisShot = 0;
+      this.clearPrediction();
+      this.updatedAtMs = ts;
+      return [{ type: 'rally_confirmed', ts, detail: `Serve returned on ${side} side` }];
+    }
+    if (this.phase === 'between_points' && Math.abs(y) > 8.5) {
+      // Prime candidate window if a player serves from the baseline
+      if (ts - this.candidateSinceMs > 3500) {
+        this.candidateCrossings = 0;
+        this.candidateBounceIn = false;
+        this.candidateSinceMs = ts;
+      }
+      this.serverSide = side;
+      this.lastHitterSide = side;
+      this.updatedAtMs = ts;
+    }
+    return [];
   }
 
   /**
