@@ -120,12 +120,14 @@ export class TrackNetClient {
    */
   setCourtRoi(
     homography?: number[] | null,
-    quad?: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } | null
+    quad?: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } | null,
+    excludeBoxes?: Array<[number, number, number, number]> | null
   ): void {
     this.worker?.postMessage({
       type: 'court_roi',
       homography: homography || null,
       quad: quad || null,
+      excludeBoxes: excludeBoxes || null,
     });
   }
 

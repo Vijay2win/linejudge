@@ -53,6 +53,8 @@ export interface CourtCalibration {
   // Exact 4-corner court quad + 3x3 planar projective homography (frame 0..1 -> court u,v 0..100)
   quad?: CourtQuad;
   homography?: number[];
+  // Normalized [x1, y1, x2, y2] exclusion boxes covering detected neighboring courts / canopies
+  excludeBoxes?: Array<[number, number, number, number]>;
   // Learned RGB surface colors (inner playing court vs outer surround) for diagonal camera angles
   innerRgb?: [number, number, number];
   outerRgb?: [number, number, number];
@@ -622,9 +624,79 @@ export interface DetectedCourtQuadResult {
   innerFill: number;
   whiteLineScore: number;
   outerContrast: number;
+  excludeBoxes?: Array<[number, number, number, number]>;
   innerRgb?: [number, number, number];
   outerRgb?: [number, number, number];
   surfaceContrast: number;
+}
+
+/**
+ * Pure active-court 3D volume gate shared conceptually with tracknet.worker.ts:
+ * - Always accepts points projecting onto our court + immediate OUT surround (`u ∈ [-14..114], v ∈ [-16..116]`).
+ * - Rejects points inside detected neighboring-court exclusion boxes unless continuing an already-tracked ball.
+ * - Tier 1 (seed / always allowed): low/mid-height airspace (`drop ∈ [0.03..0.12]`).
+ * - Tier 2 (continuation ONLY): high lobs/serves (`drop ∈ [0.15..0.32]`) ONLY when actively tracking a close ball.
+ */
+export function isPointInActiveCourtVolume(
+  nx01: number,
+  ny01: number,
+  cal: CourtCalibration,
+  opts?: { hasActiveTrack?: boolean; prevNormX?: number; prevNormY?: number }
+): boolean {
+  if (!cal.locked || !cal.homography || !cal.quad) return true;
+  const H = cal.homography;
+
+  const hasCont =
+    Boolean(opts?.hasActiveTrack) &&
+    typeof opts?.prevNormX === 'number' &&
+    typeof opts?.prevNormY === 'number';
+  const contDist = hasCont
+    ? Math.hypot(nx01 * 1000 - (opts!.prevNormX as number), ny01 * 1000 - (opts!.prevNormY as number))
+    : Infinity;
+
+  // 1. Direct ground-plane check (our court + immediate OUT surround)
+  const g = applyHomography(H, nx01, ny01);
+  if (g && g.u >= -14 && g.u <= 114 && g.v >= -16 && g.v <= 116) {
+    return true;
+  }
+
+  // 2. Neighboring-court exclusion boxes (reject seeds/distant hits on adjacent courts & canopies)
+  if (cal.excludeBoxes && cal.excludeBoxes.length > 0) {
+    for (let i = 0; i < cal.excludeBoxes.length; i += 1) {
+      const [x1, y1, x2, y2] = cal.excludeBoxes[i];
+      if (nx01 >= x1 && nx01 <= x2 && ny01 >= y1 && ny01 <= y2) {
+        if (!hasCont || contDist > 135) return false;
+      }
+    }
+  }
+
+  const farTopY = Math.min(cal.quad.fl[1], cal.quad.fr[1]);
+
+  // 3. Tier 1: low/mid-height flight directly above our court (allowed for seeding)
+  if (ny01 >= farTopY - 0.16) {
+    for (const drop of [0.03, 0.06, 0.09, 0.12]) {
+      const gy = ny01 + drop;
+      if (gy > 0.995) break;
+      const p = applyHomography(H, nx01, gy);
+      if (p && p.u >= -6 && p.u <= 106 && p.v >= -6 && p.v <= 106) {
+        return true;
+      }
+    }
+  }
+
+  // 4. Tier 2: high-lob / serve-toss airspace (continuation ONLY)
+  if (hasCont && contDist <= 165 && ny01 >= farTopY - 0.34) {
+    for (const drop of [0.15, 0.2, 0.26, 0.32]) {
+      const gy = ny01 + drop;
+      if (gy > 0.995) break;
+      const p = applyHomography(H, nx01, gy);
+      if (p && p.u >= -6 && p.u <= 106 && p.v >= -6 && p.v <= 106) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 const CANONICAL_COURT_LINES: ReadonlyArray<{
@@ -1128,6 +1200,7 @@ export function detectCourtQuadFromRgba(
   const compSets = playerFused.size > primaryOnly.size ? [primaryOnly, playerFused] : [primaryOnly];
   let bestQuad: CourtQuad | null = null;
   let bestEval: { score: number; innerFill: number; whiteLineScore: number; outerContrast: number; H: number[] } | null = null;
+  let winningCompSet: Set<number> = primaryOnly;
 
   for (const cSet of compSets) {
     const hull = extractHull(cSet);
@@ -1141,12 +1214,34 @@ export function detectCourtQuadFromRgba(
         if (ev && (!bestEval || ev.score > bestEval.score)) {
           bestEval = ev;
           bestQuad = cand;
+          winningCompSet = cSet;
         }
       }
     }
   }
 
   if (!bestQuad || !bestEval) return null;
+
+  // Collect neighboring blue court / canopy exclusion boxes so TrackNet & on-device tracker ignore them!
+  const excludeBoxes: Array<[number, number, number, number]> = [];
+  const minNeighborArea = Math.max(35, primary.rawArea * 0.012);
+  for (const c of comps) {
+    if (winningCompSet.has(c.id)) continue;
+    if (c.rawArea < minNeighborArea) continue;
+    const x1 = Math.max(0, (c.minX * ccStride) / w - 0.03);
+    const y1 = Math.max(0, (c.minY * ccStride) / h - 0.16);
+    const x2 = Math.min(1, (c.maxX * ccStride) / w + 0.03);
+    const y2 = Math.min(1, (c.maxY * ccStride) / h + 0.02);
+    // Do not exclude boxes that overlap the core center of our winning court
+    if (x2 - x1 > 0.04 && y2 - y1 > 0.04) {
+      excludeBoxes.push([
+        Number(x1.toFixed(4)),
+        Number(y1.toFixed(4)),
+        Number(x2.toFixed(4)),
+        Number(y2.toFixed(4)),
+      ]);
+    }
+  }
 
   // 6. Fast 8-DOF coarse-to-fine coordinate-descent refinement onto exact painted white lines
   const keys: Array<keyof CourtQuad> = ['fl', 'fr', 'nr', 'nl'];
@@ -1193,6 +1288,7 @@ export function detectCourtQuadFromRgba(
     innerFill: curEval.innerFill,
     whiteLineScore: curEval.whiteLineScore,
     outerContrast: curEval.outerContrast,
+    excludeBoxes,
     innerRgb,
     outerRgb,
     surfaceContrast,
@@ -1966,6 +2062,7 @@ export class OnDeviceLineJudge {
           nearRightX,
           quad: nextQuad,
           homography: smoothH,
+          excludeBoxes: detected.excludeBoxes,
           innerRgb: detected.innerRgb,
           outerRgb: detected.outerRgb,
           surfaceContrast: detected.surfaceContrast,
@@ -2364,6 +2461,25 @@ export class OnDeviceLineJudge {
     if (bestCount >= 1 && bestScore > 15) {
       const fx = bestX / w;
       const fy = bestY / h;
+      if (
+        !isPointInActiveCourtVolume(fx, fy, this.calibration, {
+          hasActiveTrack: Boolean(lastPt),
+          prevNormX: lastPt?.x,
+          prevNormY: lastPt?.y,
+        })
+      ) {
+        const dtMs = performance.now() - tStart;
+        this.lastProcMs = dtMs;
+        this.totalProcMs += dtMs;
+        this.framesProcessed += 1;
+        return {
+          motion,
+          ball: this.trail.length >= 3 ? this.trail[this.trail.length - 1] : null,
+          bounceEvent: null,
+          calibration: this.calibration,
+          corsBlocked: this.corsBlocked,
+        };
+      }
       const normX = Math.round(fx * 1000);
       const normY = Math.round(fy * 1000);
       const { u, v } = projectFrameToCourt(fx, fy, this.calibration);
@@ -2943,6 +3059,16 @@ export class OnDeviceLineJudge {
       const dist = Math.min(distPred, distLast);
       if (dist > rad) continue;
 
+      if (
+        !isPointInActiveCourtVolume(fx, fy, this.calibration, {
+          hasActiveTrack: Boolean(lastPt),
+          prevNormX: lastPt?.x,
+          prevNormY: lastPt?.y,
+        })
+      ) {
+        continue;
+      }
+
       const score = 20 + Math.min(n, 20) * 1.3 + (rad - dist) * 2.4;
       if (!bestCand || score > bestCand.score) {
         bestCand = { cx, cy, n, score };
@@ -3007,7 +3133,7 @@ export class OnDeviceLineJudge {
 
     if (
       this.pendingTrail.length > 0 &&
-      now - this.pendingTrail[this.pendingTrail.length - 1].ts > 520
+      now - this.pendingTrail[this.pendingTrail.length - 1].ts > 650
     ) {
       this.pendingTrail = [];
     }
@@ -3045,13 +3171,27 @@ export class OnDeviceLineJudge {
     const now = options.nowMs;
     const fx = clamp(detX / 1000, 0, 1);
     const fy = clamp(detY / 1000, 0, 1);
+    const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
+    const lastPt =
+      activeTrack.length > 0 && now - activeTrack[activeTrack.length - 1].ts < 650
+        ? activeTrack[activeTrack.length - 1]
+        : null;
+
+    // Strictly reject detections on neighboring courts / canopies / distant background
+    if (
+      !isPointInActiveCourtVolume(fx, fy, this.calibration, {
+        hasActiveTrack: Boolean(lastPt),
+        prevNormX: lastPt?.x,
+        prevNormY: lastPt?.y,
+      })
+    ) {
+      return { ball: null, bounceEvent: null, calibration: this.calibration };
+    }
+
     // Ignore ball "detections" sitting on a player's torso/legs (shirts, shoes) unless the ball is clearly in flight
     {
-      const prevPts = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
-      const prevPt =
-        prevPts.length > 0 && now - prevPts[prevPts.length - 1].ts < 520 ? prevPts[prevPts.length - 1] : null;
-      const moved = prevPt ? Math.hypot(detX - prevPt.x, detY - prevPt.y) : 0;
-      if (this.isOnPersonBody(detX, detY, now) && (!prevPt || moved < 14)) {
+      const moved = lastPt ? Math.hypot(detX - lastPt.x, detY - lastPt.y) : 0;
+      if (this.isOnPersonBody(detX, detY, now) && (!lastPt || moved < 14)) {
         return { ball: null, bounceEvent: null, calibration: this.calibration };
       }
     }
@@ -3078,12 +3218,6 @@ export class OnDeviceLineJudge {
         this.lastGroundAnchor = { u: est3d.hitPlayer.u, v: est3d.hitPlayer.v, ts: now };
       }
     }
-
-    const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
-    const lastPt =
-      activeTrack.length > 0 && now - activeTrack[activeTrack.length - 1].ts < 520
-        ? activeTrack[activeTrack.length - 1]
-        : null;
 
     // Ignore out-of-order timestamps if an async TrackNet result arrives after a newer 30fps optical sample
     if (lastPt && now < lastPt.ts - 15) {
@@ -3133,7 +3267,7 @@ export class OnDeviceLineJudge {
       const z = clamp((1 - fy) * 26 + (vy < -3 ? 6 : 0), 1.5, 30);
       const candidate: TrackedBallPoint = { x: detX, y: detY, u, v, z, heightM, vx, vy, ts: now };
 
-      if (!lastPt || now - lastPt.ts > 480) {
+      if (!lastPt || now - lastPt.ts > 620) {
         this.pendingTrail = [candidate];
       } else {
         this.pendingTrail = [
@@ -3176,7 +3310,7 @@ export class OnDeviceLineJudge {
     }
 
     // Ground Bounce Apex Detection on the unified 30fps trail (BOTH 3-point V-apex AND 4-point V-bracket!)
-    if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 440) {
+    if (ball && this.trail.length >= 3 && now - this.lastBounceAt > 360) {
       const n = this.trail.length;
       const p0 = this.trail[Math.max(0, n - 4)];
       const p1 = this.trail[n - 3];
@@ -3192,9 +3326,9 @@ export class OnDeviceLineJudge {
       let isValidBounce = false;
 
       // Case A: 3-point V-apex (p1 -> p2 descending, p2 -> p3 ascending)
-      // Require real vertical drop & rise (>= 4.5 / -3.5 norm units even on far side) so sub-pixel CNN
-      // jitter on a flat shot crossing the net tape or a stationary dead ball NEVER fires a fake bounce!
-      const isFarApex = p2.v < 52 || p2.y / 1000 <= this.calibration.netY + 0.02;
+      // Project p2 onto calibrated ground plane so diagonal cameras classify far vs near half accurately!
+      const p2Ground = projectFrameToCourt(p2.x / 1000, p2.y / 1000, this.calibration);
+      const isFarApex = p2Ground.v < 52;
       const minFallA = isFarApex ? 1.2 : 5.5;
       const minRiseA = isFarApex ? -1.2 : -4.5;
       const dyInA = p2.y - p1.y;
@@ -3243,7 +3377,8 @@ export class OnDeviceLineJudge {
         const d1y = p1.y - p0.y;
         const d2x = p3.x - p2.x;
         const d2y = p3.y - p2.y;
-        const isFarBracket = Math.max(p1.y, p2.y) / 1000 <= this.calibration.netY + 0.03;
+        const p1Ground = projectFrameToCourt(p1.x / 1000, p1.y / 1000, this.calibration);
+        const isFarBracket = Math.min(p1Ground.v, p2Ground.v) < 52;
         const minFallB = isFarBracket ? 2.5 : 6.5;
         const minRiseB = isFarBracket ? -2.0 : -5.5;
         const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
@@ -3281,7 +3416,7 @@ export class OnDeviceLineJudge {
         }
       }
 
-      if (isValidBounce && timeSpan > 40 && timeSpan < 1200) {
+      if (isValidBounce && timeSpan > 40 && timeSpan < 1600) {
         // Human-style racket-hit vs ground-bounce disambiguation:
         // If the trajectory apex happened waist/chest/overhead high inside a tracked player's body box,
         // it's a RACKET HIT / VOLLEY (not a ground bounce!) — anchor 3D depth to that player instead!
@@ -3299,7 +3434,7 @@ export class OnDeviceLineJudge {
 
       const hasTrustedCalibration =
         this.calibration.locked && (Boolean(this.manualQuad) || this.bestQuadScore >= 0.48);
-      if (isValidBounce && hasTrustedCalibration && timeSpan > 40 && timeSpan < 1200) {
+      if (isValidBounce && hasTrustedCalibration && timeSpan > 40 && timeSpan < 1600) {
         // At ground contact (z = 0), ALWAYS use exact ground-plane homography for maximum line accuracy!
         const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
         const inCourtEnvelope =

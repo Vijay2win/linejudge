@@ -33,9 +33,11 @@ let lastNormX = -1;
 let lastNormY = -1;
 let lastDetTs = 0;
 let prevSampleLuma: Uint8Array | null = null;
-// Active court 3x3 homography + 4 corners so TrackNet STRICTLY ignores adjacent courts & fence lights!
+// Active court 3x3 homography + 4 corners + neighboring-court exclusion boxes
+// so TrackNet STRICTLY ignores adjacent courts, canopies & fence lights!
 let activeHomography: number[] | null = null;
 let activeQuad: { fl: [number, number]; fr: [number, number]; nr: [number, number]; nl: [number, number] } | null = null;
+let activeExcludeBoxes: Array<[number, number, number, number]> = [];
 // Dead-ball / static-spot suppression grid (24x16 cells) so stationary spare balls sitting on the court
 // (e.g. behind a net player) never steal tracking from the live rally ball!
 const STATIC_COLS = 24;
@@ -110,10 +112,13 @@ function resetState(): void {
 }
 
 /**
- * Checks whether a normalized frame point (nx01, ny01) belongs to OUR active court's 3D playing volume
- * (including realistic lob airspace & out-of-bounds surround) while strictly rejecting adjacent courts!
+ * 2-Tier Active Court 3D Volume Gate + Neighboring-Court Exclusion Boxes:
+ * - Always accepts points projecting onto our court + immediate OUT surround.
+ * - Rejects points inside neighboring-court exclusion boxes unless continuing an active close track.
+ * - Tier 1 (always allowed for seeding): low/mid-height airspace (drops 0.03..0.12).
+ * - Tier 2 (continuation ONLY): high lobs/serves (drops 0.15..0.32) ONLY when actively tracking a close ball!
  */
-function isInActiveCourtVolume(nx01: number, ny01: number, area: number): boolean {
+function isInActiveCourtVolume(nx01: number, ny01: number, nowMs: number): boolean {
   if (!activeHomography || !activeQuad) return true;
   const H = activeHomography;
   const project = (x: number, y: number): [number, number] | null => {
@@ -122,28 +127,49 @@ function isInActiveCourtVolume(nx01: number, ny01: number, area: number): boolea
     return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
   };
 
-  // 1. Direct ground-plane check (covers all groundstrokes, bounces & low/mid-height shots including OUT surround)
+  const hasRecent = lastNormX >= 0 && nowMs - lastDetTs < 360;
+  const contDist = hasRecent ? Math.hypot(nx01 * 1000 - lastNormX, ny01 * 1000 - lastNormY) : Infinity;
+
+  // 1. Direct ground-plane check (our court + immediate OUT surround)
   const g = project(nx01, ny01);
-  if (g && g[0] >= -20 && g[0] <= 120 && g[1] >= -26 && g[1] <= 124) {
+  if (g && g[0] >= -14 && g[0] <= 114 && g[1] >= -16 && g[1] <= 116) {
     return true;
   }
 
-  // 2. Lob / serve airspace check: a ball in the air sits vertically ABOVE a ground point on OUR court!
-  // Check vertical drops up to 46% of frame height directly underneath (nx01, ny01) so high serve tosses
-  // and high defensive lobs stay tracked while distant adjacent-court balls remain strictly excluded!
+  // 2. Neighboring-court exclusion boxes
+  for (let i = 0; i < activeExcludeBoxes.length; i += 1) {
+    const [x1, y1, x2, y2] = activeExcludeBoxes[i];
+    if (nx01 >= x1 && nx01 <= x2 && ny01 >= y1 && ny01 <= y2) {
+      if (!hasRecent || contDist > 135) return false;
+    }
+  }
+
   const farTopY = Math.min(activeQuad.fl[1], activeQuad.fr[1]);
-  if (ny01 < farTopY - 0.48) return false; // sky / floodlights
-  for (const drop of [0.07, 0.14, 0.22, 0.30, 0.38, 0.46]) {
-    const gy = ny01 + drop;
-    if (gy > 0.995) break;
-    const p = project(nx01, gy);
-    if (p && p[0] >= -12 && p[0] <= 112 && p[1] >= -10 && p[1] <= 114) {
-      // Near-side high balls are larger (area >= 3); far-side lobs stay horizontally near far court
-      if (p[1] < 55 || area >= 3) {
+
+  // 3. Tier 1: low/mid-height flight directly above our court (allowed for seeding)
+  if (ny01 >= farTopY - 0.16) {
+    for (const drop of [0.03, 0.06, 0.09, 0.12]) {
+      const gy = ny01 + drop;
+      if (gy > 0.995) break;
+      const p = project(nx01, gy);
+      if (p && p[0] >= -6 && p[0] <= 106 && p[1] >= -6 && p[1] <= 106) {
         return true;
       }
     }
   }
+
+  // 4. Tier 2: high-lob / serve-toss airspace (continuation ONLY)
+  if (hasRecent && contDist <= 165 && ny01 >= farTopY - 0.34) {
+    for (const drop of [0.15, 0.2, 0.26, 0.32]) {
+      const gy = ny01 + drop;
+      if (gy > 0.995) break;
+      const p = project(nx01, gy);
+      if (p && p[0] >= -6 && p[0] <= 106 && p[1] >= -6 && p[1] <= 106) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -265,7 +291,7 @@ function extractBallFromScoremap(
       // Reject static fence lights / net poles (must have real local motion vs prev frame)
       // AND strictly reject balls playing on adjacent courts outside our calibrated court volume!
       if (
-        isInActiveCourtVolume(cx / W, cy / H, area) &&
+        isInActiveCourtVolume(cx / W, cy / H, nowMs) &&
         hasLocalFrameMotion(curPlane, prevPlane, cx, cy)
       ) {
         const gCol = Math.min(STATIC_COLS - 1, Math.max(0, Math.floor((cx / W) * STATIC_COLS)));
@@ -350,6 +376,7 @@ self.onmessage = async (ev: MessageEvent) => {
   if (msg.type === 'court_roi') {
     activeHomography = Array.isArray(msg.homography) && msg.homography.length === 9 ? msg.homography : null;
     activeQuad = msg.quad || null;
+    activeExcludeBoxes = Array.isArray(msg.excludeBoxes) ? msg.excludeBoxes : [];
     return;
   }
 

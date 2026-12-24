@@ -32,6 +32,10 @@ export interface LiveBallSample {
   v?: number; // calibrated top-down court y (0..100)
   z?: number; // estimated 3D arc height (0..32)
   ts: number;
+  label?: 'IN' | 'OUT' | 'FAULT' | 'NET';
+  speedMph?: number;
+  margin?: string;
+  timestampSec?: number;
 }
 
 interface TennisVideoStudioProps {
@@ -717,35 +721,47 @@ function CourtMap2D({
             </g>
           )}
 
-          {/* Real-time on-device detected bounce ripples */}
-          {liveDetectedBounces.slice(-16).map((b, i) => {
+          {/* Real-time on-device detected bounces (color-coded IN/OUT/FAULT/NET) */}
+          {liveDetectedBounces.slice(-40).map((b, i, arr) => {
             const u = typeof b.u === 'number' ? b.u : b.x / 10;
             const v = typeof b.v === 'number' ? b.v : b.y / 10;
             const [bx, by] = toXY(u, v);
             const ageMs = Math.max(0, nowClock - b.ts);
-            const fresh = ageMs < 4000;
-            const opacity = Math.max(0.3, 1 - ageMs / (10 * 60 * 1000));
+            const isNewest = i === arr.length - 1 && ageMs < 4000;
+            const opacity = Math.max(0.38, 1 - ageMs / (10 * 60 * 1000));
+            const lbl = b.label || 'IN';
+            const fill =
+              lbl === 'NET'
+                ? '#facc15'
+                : lbl === 'FAULT'
+                  ? '#f97316'
+                  : lbl === 'OUT'
+                    ? '#ef4444'
+                    : '#4ade80';
             return (
               <g key={`td_live_${b.ts}_${i}`} opacity={opacity}>
-                {fresh && (
+                {isNewest && (
                   <circle
                     cx={bx}
                     cy={by}
-                    r="9"
+                    r="10"
                     fill="none"
-                    stroke="#eaff2a"
-                    strokeWidth="1.5"
-                    opacity="0.72"
+                    stroke={fill}
+                    strokeWidth="1.8"
+                    opacity="0.82"
                   />
                 )}
                 <circle
                   cx={bx}
                   cy={by}
-                  r="3.6"
-                  fill="#eaff2a"
+                  r="4.8"
+                  fill={fill}
                   stroke="#0f172a"
-                  strokeWidth="1.1"
+                  strokeWidth="1.3"
                 />
+                <title>
+                  {[lbl, b.margin, b.speedMph ? `~${b.speedMph} mph` : ''].filter(Boolean).join(' • ')}
+                </title>
               </g>
             );
           })}
@@ -1146,6 +1162,26 @@ export default function TennisVideoStudio({
     return out;
   }, [lineCalls, placements, bounceWindowMinutes, nowMs]);
 
+  // Deduplicate live on-device bounces against verified Qwen4 calls (within 1.4s & 12 court units)
+  const uniqueLiveBounces = useMemo<LiveBallSample[]>(() => {
+    const cutoffMs = bounceWindowMinutes && nowMs ? nowMs - bounceWindowMinutes * 60 * 1000 : 0;
+    return liveDetectedBounces.filter((lb) => {
+      if (cutoffMs > 0 && lb.ts < cutoffMs) return false;
+      const lu = typeof lb.u === 'number' ? lb.u : lb.x / 10;
+      const lv = typeof lb.v === 'number' ? lb.v : lb.y / 10;
+      return !bounces.some((vb) => {
+        const dtMs = vb.capturedAtMs ? Math.abs(vb.capturedAtMs - lb.ts) : Infinity;
+        const dtSec =
+          typeof lb.timestampSec === 'number' ? Math.abs(vb.timestampSec - lb.timestampSec) : Infinity;
+        const closeTime = dtMs <= 1400 || dtSec <= 1.4;
+        const closeSpace = Math.hypot(vb.x - lu, vb.y - lv) < 12;
+        return closeTime && closeSpace;
+      });
+    });
+  }, [liveDetectedBounces, bounces, bounceWindowMinutes, nowMs]);
+
+  const totalBounceCount = bounces.length + uniqueLiveBounces.length;
+
   useEffect(() => {
     if (bounces.length > 0) {
       setSelectedBounceIdx(bounces.length - 1);
@@ -1282,10 +1318,10 @@ export default function TennisVideoStudio({
               className={`live-fs-seg-btn ${tab === 'bounces' ? 'is-active' : ''}`}
               onClick={() => setTab('bounces')}
             >
-              Bounces
+              Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}
             </button>
-          </div>
-          <div className="live-fs-hud-right">{liveHudRight}</div>
+            </div>
+            <div className="live-fs-hud-right">{liveHudRight}</div>
         </div>
       )}
 
@@ -1312,7 +1348,7 @@ export default function TennisVideoStudio({
                 className={`studio-tab ${tab === 'bounces' ? 'is-active' : ''}`}
                 onClick={() => setTab('bounces')}
               >
-                Bounces{bounces.length > 0 ? ` (${bounces.length})` : ''}
+                Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}
               </button>
               <button
                 type="button"
@@ -1455,12 +1491,12 @@ export default function TennisVideoStudio({
                 showStepper={tab === 'bounces'}
                 windowLabel={
                   bounceWindowMinutes
-                    ? `Last ${bounceWindowMinutes} min • ${bounces.length + liveDetectedBounces.length} bounce${bounces.length + liveDetectedBounces.length === 1 ? '' : 's'}`
-                    : `${bounces.length} bounce${bounces.length === 1 ? '' : 's'}`
+                    ? `Last ${bounceWindowMinutes} min • ${totalBounceCount} bounce${totalBounceCount === 1 ? '' : 's'}`
+                    : `${totalBounceCount} bounce${totalBounceCount === 1 ? '' : 's'}`
                 }
                 liveBallTrail={liveBallTrail}
                 liveBallTrailRef={liveBallTrailRef}
-                liveDetectedBounces={liveDetectedBounces}
+                liveDetectedBounces={uniqueLiveBounces}
                 nowMs={nowMs}
                 matchTurnState={matchTurnState}
                 distanceMetrics={distanceMetrics}

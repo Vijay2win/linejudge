@@ -1155,6 +1155,9 @@ export default function TennisCoach({
           court_xy: [number, number];
           bounce_bbox: [number, number, number, number];
           timestamp_sec: number;
+          call_label?: 'IN' | 'OUT' | 'FAULT' | 'NET';
+          est_speed_mph?: number;
+          margin?: string;
         } | null;
       },
       wallNow: number
@@ -1163,10 +1166,6 @@ export default function TennisCoach({
         lastMotionAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
         rallyHitsWindowRef.current += 1;
-        const prevPhase = turnTrackerRef.current.getState().phase;
-        // Per-frame metric sample -> point engine + live 3D trajectory
-        // predictor (predicted bounce/net clearance/uncertainty during the
-        // point; dead balls between points are never predicted or called).
         const nextTurn = turnTrackerRef.current.onBallSample(res.ball.u, res.ball.v, wallNow, {
           zM: res.ball.heightM,
           calibrationLocked: res.calibration?.locked,
@@ -1181,10 +1180,6 @@ export default function TennisCoach({
         });
         if (nextTurn) {
           setMatchTurnState(nextTurn);
-          // When a new serve/point starts after a previous point ended, keep the 2D court clean for the new point!
-          if (prevPhase === 'point_over' && (nextTurn.phase === 'serving' || nextTurn.phase === 'in_rally')) {
-            setLiveDetectedBounces([]);
-          }
         }
       }
 
@@ -1229,13 +1224,17 @@ export default function TennisCoach({
         );
         setMatchTurnState(nextTurn);
         setLiveDetectedBounces((prev) => [
-          ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-15),
+          ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
           {
             x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
             y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
             u: ev.court_xy[0],
             v: ev.court_xy[1],
             ts: wallNow,
+            label: ev.call_label,
+            speedMph: ev.est_speed_mph,
+            margin: ev.margin,
+            timestampSec: ev.timestamp_sec,
           },
         ]);
 
@@ -1272,10 +1271,11 @@ export default function TennisCoach({
         // Push locked active-court 3x3 homography + 4-corner quad into TrackNet worker so
         // balls on adjacent courts & static fence lights are rejected BEFORE tracking!
         if (cal.homography && cal.quad) {
-          const sig = `${cal.quad.fl[0].toFixed(3)}_${cal.quad.fl[1].toFixed(3)}_${cal.quad.nr[0].toFixed(3)}_${cal.quad.nr[1].toFixed(3)}`;
+          const exCnt = cal.excludeBoxes?.length || 0;
+          const sig = `${cal.quad.fl[0].toFixed(3)}_${cal.quad.fl[1].toFixed(3)}_${cal.quad.nr[0].toFixed(3)}_${cal.quad.nr[1].toFixed(3)}_${exCnt}`;
           if (sig !== lastRoiSigRef.current) {
             lastRoiSigRef.current = sig;
-            tracknet.setCourtRoi(cal.homography, cal.quad);
+            tracknet.setCourtRoi(cal.homography, cal.quad, cal.excludeBoxes);
           }
         }
       }
@@ -4343,7 +4343,11 @@ export default function TennisCoach({
                       if (nextCal) {
                         setCourtCalib(nextCal);
                         if (nextCal.homography && nextCal.quad) {
-                          tracknetRef.current?.setCourtRoi(nextCal.homography, nextCal.quad);
+                          tracknetRef.current?.setCourtRoi(
+                            nextCal.homography,
+                            nextCal.quad,
+                            nextCal.excludeBoxes
+                          );
                         }
                       }
                     }}

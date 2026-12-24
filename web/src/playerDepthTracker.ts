@@ -638,16 +638,16 @@ export class PlayerDepthTracker {
       const [x1, y1, x2, y2] = p.bbox;
       const bw = Math.max(24, x2 - x1);
       const bh = Math.max(40, y2 - y1);
-      // Allow racket reach extension horizontally (0.75 * body width) and overhead serve reach vertically
-      const inX = nx >= x1 - bw * 0.75 && nx <= x2 + bw * 0.75;
-      const inY = ny >= y1 - bh * 0.45 && ny <= y2 + 12;
+      // Tighter racket reach so diagonal ground bounces near players' silhouettes aren't canceled as racket hits
+      const inX = nx >= x1 - bw * 0.38 && nx <= x2 + bw * 0.38;
+      const inY = ny >= y1 - bh * 0.32 && ny <= y2 + 12;
       if (!inX || !inY) continue;
 
       const normYPerFt = Math.max(0.008, this.getNormYPerFoot(cal, p.u, p.v, aspectRatio));
       const heightNorm = Math.max(0, p.footY - ny / 1000);
       const heightFt = clamp(heightNorm / normYPerFt, 0, 14);
-      // Strictly above ankle/shin level (> 22% of player height above feet) => racket hit/volley, NOT ground bounce!
-      const isElevatedAboveFeet = ny < y2 - bh * 0.24 && heightFt >= 1.3;
+      // Strictly above knee/waist height (> 35% of player height above feet & >= 2.2 ft) => racket hit/volley, NOT ground bounce!
+      const isElevatedAboveFeet = ny < y2 - bh * 0.35 && heightFt >= 2.2;
       return { player: p, heightFt: Number(heightFt.toFixed(1)), isElevatedAboveFeet };
     }
     return null;
@@ -681,9 +681,9 @@ export class PlayerDepthTracker {
     const rawU = rawProj ? clamp(rawProj.u, -25, 125) : 50;
     const rawV = rawProj ? clamp(rawProj.v, -25, 125) : 50;
 
-    // 1. Check if ball is right at a player's hitting zone -> anchor depth directly to that player!
+    // 1. Check if ball is elevated in a player's hitting zone -> anchor depth directly to that player (never hijack low ground bounces!)
     const contact = this.findPlayerContact(fx * 1000, fy * 1000, cal, nowMs, aspectRatio);
-    if (contact && contact.heightFt >= 1.2) {
+    if (contact && contact.isElevatedAboveFeet) {
       const p = contact.player;
       const camDist = estimateCameraDistanceFt(cal, p.u, p.v, aspectRatio);
       return {
