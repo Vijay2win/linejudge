@@ -456,9 +456,101 @@ class LineJudgeWorker:
             {
                 "ok": True,
                 "recordings_dir": self.archives.host_recordings_dir,
-                "archives": self.archives.list_archives(limit=30),
+                "storage": self.archives.storage_stats(),
+                "archives": self.archives.list_archives(limit=50),
             }
         )
+
+    async def _handle_archive_delete(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        res = await self.archives.delete_archive(
+            recording_id=str(body.get("recording_id") or "").strip(),
+            session_id=str(body.get("session_id") or "").strip(),
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_archive_update(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        res = self.archives.update_archive(
+            recording_id=str(body.get("recording_id") or "").strip(),
+            session_id=str(body.get("session_id") or "").strip(),
+            title=body.get("title") if "title" in body else None,
+            starred=bool(body["starred"]) if "starred" in body and body["starred"] is not None else None,
+            notes=body.get("notes") if "notes" in body else None,
+            tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+            court_mode=body.get("court_mode") if "court_mode" in body else None,
+            highlights=body.get("highlights") if isinstance(body.get("highlights"), list) else None,
+            lowlights=body.get("lowlights") if isinstance(body.get("lowlights"), list) else None,
+            analyzed=bool(body["analyzed"]) if "analyzed" in body and body["analyzed"] is not None else None,
+            overall_grade=body.get("overall_grade") if "overall_grade" in body else None,
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_archive_analyze(self, req: web.Request) -> web.Response:
+        assert self._session is not None
+        body = await req.json()
+        recording_id = str(body.get("recording_id") or "").strip()
+        session_id = str(body.get("session_id") or "").strip()
+        player_focus = str(body.get("player_focus") or "").strip()
+        try:
+            frames, duration_sec, meta = await self.archives.extract_keyframes_for_analysis(
+                recording_id=recording_id,
+                session_id=session_id,
+                max_frames=12,
+            )
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except Exception as exc:
+            logger.warning("Archive keyframe extract failed: %s", exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+        if not frames:
+            return web.json_response({"ok": False, "error": "Could not extract keyframes from archive"}, status=422)
+
+        sid = str(meta.get("session_id") or session_id or meta.get("recording_id") or f"ts_{int(time.time())}")
+        rid = str(meta.get("recording_id") or recording_id)
+        thumbs_by_idx = {
+            idx: make_web_thumbnail_data_url(img_b, max_width=360)
+            for idx, (img_b, _ts, _tag) in enumerate(frames, 1)
+        }
+        report = await self.coach.analyze_session(
+            session=self._session,
+            session_id=sid,
+            frames=frames,
+            player_focus=player_focus,
+            duration_sec=duration_sec,
+            source=str(meta.get("source_kind") or "remote_stream"),
+            line_calls=meta.get("line_calls") if isinstance(meta.get("line_calls"), list) else [],
+        )
+        for grp in (report.highlights, report.lowlights):
+            for item in grp:
+                fi = int(item.get("frame_index", 1) or 1)
+                t_url = thumbs_by_idx.get(fi)
+                if t_url:
+                    item["thumbnail_data_url"] = t_url
+
+        self.store.append_session(report)
+        existing_title = str(meta.get("title") or "").strip()
+        auto_title = (
+            report.title
+            if not existing_title or existing_title in ("Remote Court Stream", "Live Camera Match", "Direct Court HLS Stream")
+            else None
+        )
+        self.archives.update_archive(
+            recording_id=rid,
+            session_id=sid,
+            title=auto_title,
+            analyzed=True,
+            overall_grade=report.overall_grade,
+            highlights=report.highlights,
+            lowlights=report.lowlights,
+        )
+        rep_dict = report.to_dict()
+        rep_dict["archive_recording_id"] = rid
+        rep_dict["archive_filename"] = str(meta.get("filename") or f"{rid}.mp4")
+        rep_dict["archive_host_path"] = str(meta.get("host_path") or "")
+        rep_dict["archive_size_bytes"] = int(meta.get("size_bytes", 0) or 0)
+        return web.json_response({"ok": True, "recording_id": rid, "session_id": sid, "report": rep_dict})
 
     async def _handle_archive_upload_chunk(self, req: web.Request) -> web.Response:
         body = await req.json()
@@ -681,6 +773,9 @@ class LineJudgeWorker:
         app.router.add_post("/tennis/archive/finalize-upload", self._handle_archive_finalize_upload)
         app.router.add_post("/tennis/archive/prepare-replay", self._handle_archive_prepare_replay)
         app.router.add_post("/tennis/archive/fetch-chunk", self._handle_archive_fetch_chunk)
+        app.router.add_post("/tennis/archive/delete", self._handle_archive_delete)
+        app.router.add_post("/tennis/archive/update", self._handle_archive_update)
+        app.router.add_post("/tennis/archive/analyze", self._handle_archive_analyze)
         app.router.add_get("/tennis/archive/list", self._handle_archive_list)
         app.router.add_post("/tennis/line-call", self._handle_line_call)
         app.router.add_post("/tennis/analyze-session", self._handle_analyze_session)

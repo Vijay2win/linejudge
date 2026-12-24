@@ -204,3 +204,57 @@ def test_stream_archive_prepare_and_fetch_chunks():
         temp_p = mgr._replays.get(prep["transfer_id"], {}).get("path")
         if temp_p and temp_p.exists():
             temp_p.unlink()
+
+
+def test_stream_archive_update_storage_and_delete():
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td)
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs")
+        mp4 = rec_dir / "20261224_140000_mgmt.mp4"
+        mp4.write_bytes(b"X" * 4096)
+        (rec_dir / "20261224_140000_mgmt.meta.json").write_text(
+            json.dumps(
+                {
+                    "recording_id": "20261224_140000_mgmt",
+                    "session_id": "mgmt_sess",
+                    "filename": mp4.name,
+                    "status": "saved",
+                    "source_kind": "remote_stream",
+                }
+            ),
+            encoding="utf-8",
+        )
+        stats = mgr.storage_stats()
+        assert stats["total_files"] == 1
+        assert stats["total_bytes"] == 4096
+        assert stats["disk_free_bytes"] > 0
+
+        upd = mgr.update_archive(
+            recording_id="20261224_140000_mgmt",
+            title="Club Doubles Final",
+            starred=True,
+            notes="Great cross-court backhands",
+            tags=["doubles", "night"],
+            highlights=[
+                {
+                    "timestamp_sec": 12.5,
+                    "title": "Passing shot",
+                    "note": "Clean winner",
+                    "thumbnail_data_url": "data:image/jpeg;base64,STRIP_ME",
+                }
+            ],
+        )
+        assert upd["ok"] is True
+        items = mgr.list_archives()
+        assert len(items) == 1
+        it = items[0]
+        assert it["title"] == "Club Doubles Final"
+        assert it["starred"] is True
+        assert it["tags"] == ["doubles", "night"]
+        assert it["highlight_count"] == 1
+        meta_raw = (rec_dir / "20261224_140000_mgmt.meta.json").read_text(encoding="utf-8")
+        assert "STRIP_ME" not in meta_raw
+
+        dele = asyncio.run(mgr.delete_archive(recording_id="20261224_140000_mgmt"))
+        assert dele["ok"] is True and dele["freed_bytes"] >= 4096
+        assert mgr.list_archives() == []

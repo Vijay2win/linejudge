@@ -129,6 +129,27 @@ service cloud.firestore {
             && request.resource.data.chunk_index is int
             && request.resource.data.chunk_index >= 0
           )
+          || (
+            request.resource.data.kind in ['delete_stream_archive', 'update_stream_archive', 'analyze_stream_archive']
+            && (
+              (
+                request.resource.data.recording_id is string
+                && request.resource.data.recording_id.size() > 0
+                && request.resource.data.recording_id.size() <= 200
+              )
+              || (
+                request.resource.data.session_id is string
+                && request.resource.data.session_id.size() > 0
+                && request.resource.data.session_id.size() <= 128
+              )
+            )
+          )
+          || (
+            request.resource.data.kind in ['delete_tennis_session', 'update_session_highlights']
+            && request.resource.data.session_id is string
+            && request.resource.data.session_id.size() > 0
+            && request.resource.data.session_id.size() <= 128
+          )
         );
       allow update, delete: if false;
     }

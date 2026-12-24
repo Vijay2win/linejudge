@@ -34,7 +34,13 @@ import {
 import { TrackNetClient } from './tracknetClient';
 import { PersonDetectorClient } from './personDetectorClient';
 import { classifyCourtBounce } from './physics';
-import { loadMatchVideo, saveMatchVideo } from './videoStore';
+import {
+  deleteMatchVideo,
+  listStoredMatchVideoIds,
+  loadMatchVideo,
+  saveMatchVideo,
+} from './videoStore';
+import ReplayLibrary from './ReplayLibrary';
 import OutCallStream from './OutCallStream';
 import TennisVideoStudio, {
   type LiveBallSample,
@@ -66,8 +72,10 @@ import {
 } from './tennisScore';
 import type { TennisPreferences, VideoSourceMode } from './settingsStore';
 import type {
+  ArchiveStorageStats,
   ResolvedStreamResult,
   StreamArchiveItem,
+  TennisHighlightItem,
   TennisLineCall,
   TennisSessionRecord,
   TennisShotPlacement,
@@ -391,10 +399,19 @@ export default function TennisCoach({
     host_path: string;
   } | null>(null);
   const [streamArchives, setStreamArchives] = useState<StreamArchiveItem[]>([]);
+  const [archiveStorage, setArchiveStorage] = useState<ArchiveStorageStats | null>(null);
+  const [cachedSessionIds, setCachedSessionIds] = useState<string[]>([]);
   const [loadingArchives, setLoadingArchives] = useState(false);
+  const [analyzingRecordingId, setAnalyzingRecordingId] = useState<string | null>(null);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const [showAddHighlightForm, setShowAddHighlightForm] = useState(false);
+  const [newHlTime, setNewHlTime] = useState('');
+  const [newHlTitle, setNewHlTitle] = useState('');
+  const [newHlNote, setNewHlNote] = useState('');
   const [loadingReplayFor, setLoadingReplayFor] = useState<{ key: string; label: string } | null>(null);
   const [archivePreviewUrl, setArchivePreviewUrl] = useState<{
     recording_id: string;
+    session_id?: string;
     filename: string;
     url: string;
     mode: string;
@@ -1942,6 +1959,7 @@ export default function TennisCoach({
   );
 
   const refreshSparkArchives = useCallback(async () => {
+    void listStoredMatchVideoIds().then(setCachedSessionIds);
     if (!bridgeOnline) return;
     setLoadingArchives(true);
     try {
@@ -1958,13 +1976,24 @@ export default function TennisCoach({
         }, 12_000);
         const unsub = onSnapshot(reqRef, (snap) => {
           const d = snap.data() as
-            | { status?: string; result?: { archives?: StreamArchiveItem[] } }
+            | {
+                status?: string;
+                result?: {
+                  archives?: StreamArchiveItem[];
+                  storage?: ArchiveStorageStats;
+                };
+              }
             | undefined;
           if (!d || d.status === 'pending' || d.status === 'processing') return;
           window.clearTimeout(timer);
           unsub();
-          if (d.status === 'done' && Array.isArray(d.result?.archives)) {
-            setStreamArchives(d.result.archives);
+          if (d.status === 'done') {
+            if (Array.isArray(d.result?.archives)) {
+              setStreamArchives(d.result.archives);
+            }
+            if (d.result?.storage) {
+              setArchiveStorage(d.result.storage);
+            }
           }
           resolve();
         });
@@ -1975,6 +2004,263 @@ export default function TennisCoach({
       setLoadingArchives(false);
     }
   }, [bridgeOnline, userEmail]);
+
+  const clearLocalVideoCache = useCallback(async () => {
+    const ids = await listStoredMatchVideoIds();
+    for (const id of ids) {
+      await deleteMatchVideo(id);
+    }
+    setCachedSessionIds([]);
+    setRecordedVideos((prev) => {
+      for (const u of Object.values(prev)) {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      }
+      return {};
+    });
+    recordedBlobsRef.current = {};
+    onNotify('success', `Cleared ${ids.length} cached replay${ids.length === 1 ? '' : 's'} from this browser (Spark MP4s untouched).`);
+  }, [onNotify]);
+
+  const updateSparkArchive = useCallback(
+    async (
+      arch: StreamArchiveItem,
+      patch: {
+        title?: string;
+        starred?: boolean;
+        notes?: string;
+        tags?: string[];
+        court_mode?: string;
+      }
+    ) => {
+      setStreamArchives((prev) =>
+        prev.map((a) => (a.recording_id === arch.recording_id ? { ...a, ...patch } : a))
+      );
+      if (!bridgeOnline) return;
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'update_stream_archive',
+          recording_id: arch.recording_id,
+          session_id: arch.session_id,
+          ...patch,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => {
+            unsub();
+            resolve();
+          }, 12_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as { status?: string; result?: { ok?: boolean } } | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok) {
+              if (patch.title !== undefined || patch.notes !== undefined || patch.tags !== undefined) {
+                onNotify('success', 'Recording details saved.');
+              }
+            }
+            resolve();
+          });
+        });
+      } catch {
+        // ignore
+      }
+    },
+    [bridgeOnline, userEmail, onNotify]
+  );
+
+  const deleteSparkArchive = useCallback(
+    async (arch: StreamArchiveItem, deleteSession: boolean) => {
+      await deleteMatchVideo(arch.session_id);
+      setCachedSessionIds((prev) => prev.filter((id) => id !== arch.session_id));
+      setRecordedVideos((prev) => {
+        if (!prev[arch.session_id]) return prev;
+        try {
+          URL.revokeObjectURL(prev[arch.session_id]);
+        } catch {
+          // ignore
+        }
+        const next = { ...prev };
+        delete next[arch.session_id];
+        return next;
+      });
+      delete recordedBlobsRef.current[arch.session_id];
+      if (archivePreviewUrl?.recording_id === arch.recording_id) {
+        URL.revokeObjectURL(archivePreviewUrl.url);
+        setArchivePreviewUrl(null);
+      }
+      if (!bridgeOnline) {
+        onNotify('info', 'Removed local cached video (connect Spark bridge to delete MP4 on Spark).');
+        return;
+      }
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'delete_stream_archive',
+          recording_id: arch.recording_id,
+          session_id: arch.session_id,
+          delete_session: deleteSession,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => {
+            unsub();
+            resolve();
+          }, 25_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | { status?: string; result?: { ok?: boolean; freed_bytes?: number }; error?: string }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok) {
+              const mb = ((d.result.freed_bytes || 0) / (1024 * 1024)).toFixed(1);
+              onNotify('success', `Deleted ${arch.filename} (freed ${mb} MB on Spark).`);
+              void refreshSparkArchives();
+            } else {
+              onNotify('error', d.error || 'Could not delete recording on Spark.');
+            }
+            resolve();
+          });
+        });
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Delete failed.');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify, refreshSparkArchives, archivePreviewUrl]
+  );
+
+  const analyzeSparkArchive = useCallback(
+    async (arch: StreamArchiveItem) => {
+      if (!bridgeOnline) {
+        onNotify('error', 'Spark bridge is offline — cannot analyze recording.');
+        return;
+      }
+      setAnalyzingRecordingId(arch.recording_id);
+      setAnalyzeStatus(`Analyzing "${arch.title || arch.filename}" on DGX Spark…`);
+      setAnalyzing(true);
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'analyze_stream_archive',
+          recording_id: arch.recording_id,
+          session_id: arch.session_id,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            unsub();
+            reject(new Error('Timed out analyzing recording on Spark.'));
+          }, 180_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | {
+                  status?: string;
+                  session_id?: string;
+                  result?: { ok?: boolean; session_id?: string; report?: TennisSessionRecord };
+                  error?: string;
+                }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok) {
+              const sid = d.result.session_id || d.session_id || arch.session_id;
+              setSelectedSessionId(sid);
+              setReplaySection('highlights');
+              void refreshSparkArchives();
+              onNotify('success', 'Replay analyzed — Highlights, Lowlights, Stats & Drills ready!');
+              resolve();
+            } else {
+              reject(new Error(d.error || 'Archive analysis failed on Spark.'));
+            }
+          });
+        });
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Analysis failed.');
+      } finally {
+        setAnalyzingRecordingId(null);
+        setAnalyzing(false);
+        setAnalyzeStatus('');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify, refreshSparkArchives]
+  );
+
+  const deleteMatchSession = useCallback(
+    async (session: TennisSessionRecord, deleteArchive = false) => {
+      await deleteMatchVideo(session.session_id);
+      setCachedSessionIds((prev) => prev.filter((id) => id !== session.session_id));
+      setRecordedVideos((prev) => {
+        if (!prev[session.session_id]) return prev;
+        try {
+          URL.revokeObjectURL(prev[session.session_id]);
+        } catch {
+          // ignore
+        }
+        const next = { ...prev };
+        delete next[session.session_id];
+        return next;
+      });
+      setConfirmDeleteSessionId(null);
+      if (!bridgeOnline) return;
+      try {
+        await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'delete_tennis_session',
+          session_id: session.session_id,
+          delete_archive: deleteArchive,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        onNotify('success', `Deleted match report "${session.title}".`);
+        if (deleteArchive) {
+          window.setTimeout(() => void refreshSparkArchives(), 1500);
+        }
+      } catch {
+        onNotify('error', 'Failed deleting match report.');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify, refreshSparkArchives]
+  );
+
+  const updateSessionMoments = useCallback(
+    async (
+      session: TennisSessionRecord,
+      highlights?: TennisHighlightItem[],
+      lowlights?: TennisHighlightItem[]
+    ) => {
+      if (!bridgeOnline) {
+        onNotify('error', 'Spark bridge is offline — cannot save highlight changes.');
+        return;
+      }
+      const payload: Record<string, unknown> = {
+        kind: 'update_session_highlights',
+        session_id: session.session_id,
+        status: 'pending',
+        requested_by: userEmail,
+        created_at: serverTimestamp(),
+      };
+      if (highlights !== undefined) payload.highlights = highlights;
+      if (lowlights !== undefined) payload.lowlights = lowlights;
+      try {
+        await addDoc(collection(db, 'tennis_requests'), payload);
+        onNotify('success', 'Highlights updated!');
+      } catch {
+        onNotify('error', 'Could not update highlights.');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify]
+  );
 
   const stopSparkStreamArchive = useCallback(
     async (sid: string, calls: TennisLineCall[]) => {
@@ -2175,6 +2461,7 @@ export default function TennisCoach({
             if (prev?.url) URL.revokeObjectURL(prev.url);
             return {
               recording_id: prep.recording_id || opts.recordingId || targetSid,
+              session_id: targetSid || undefined,
               filename: prep.filename || 'replay.mp4',
               url: blobUrl,
               mode: effMode,
@@ -4507,189 +4794,84 @@ export default function TennisCoach({
             </div>
           )}
 
-          {bridgeOnline && (streamArchives.length > 0 || loadingArchives) && (
-            <div className="tennis-trends-card">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  marginBottom: 8,
-                }}
-              >
-                <div className="section-label" style={{ margin: 0 }}>
-                  💾 Spark Training Recordings ({streamArchives.length})
-                </div>
-                <button
-                  type="button"
-                  className="tennis-mini-ctrl"
-                  disabled={loadingArchives}
-                  onClick={() => void refreshSparkArchives()}
-                >
-                  {loadingArchives ? 'Refreshing…' : '↻ Refresh'}
-                </button>
-              </div>
-              {streamArchives.length === 0 ? (
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Checking saved MP4 archives on vijay@spark…
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {streamArchives.slice(0, 8).map((arch) => {
-                    const mb = (arch.size_bytes / (1024 * 1024)).toFixed(1);
-                    const scpCmd = `scp vijay@spark:${arch.host_path} ~/Desktop/`;
-                    return (
-                      <div
-                        key={arch.recording_id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          padding: '6px 8px',
-                          borderRadius: 8,
-                          background: 'rgba(255,255,255,0.04)',
-                          fontSize: 12,
-                        }}
-                      >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            style={{
-                              fontWeight: 600,
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                            }}
-                          >
-                            {arch.active ? '🔴 LIVE • ' : 'SAVED • '}
-                            {arch.filename}
-                          </div>
-                          <div className="muted" style={{ fontSize: 11 }}>
-                            {arch.source_kind === 'live_camera' ? '📷 LIVE' : '🔗 LINK'} • {mb} MB
-                            {arch.duration_sec > 0 ? ` • ${formatDuration(arch.duration_sec)}` : ''}
-                            {arch.court_mode ? ` • ${arch.court_mode}` : ''}
-                            {typeof arch.line_call_count === 'number' && arch.line_call_count > 0
-                              ? ` • ${arch.line_call_count} calls`
-                              : ''}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                          {!arch.active && arch.size_bytes > 0 && (
-                            <button
-                              type="button"
-                              className="tennis-mini-ctrl"
-                              disabled={Boolean(loadingReplayFor)}
-                              onClick={() =>
-                                void loadReplayFromSpark({
-                                  sessionId: arch.session_id,
-                                  recordingId: arch.recording_id,
-                                  mode: 'full',
-                                  previewOnly: true,
-                                })
-                              }
-                            >
-                              ▶ Watch
-                            </button>
-                          )}
-                          {!arch.active &&
-                            arch.size_bytes > 0 &&
-                            typeof arch.line_call_count === 'number' &&
-                            arch.line_call_count > 0 && (
-                              <button
-                                type="button"
-                                className="tennis-mini-ctrl"
-                                disabled={Boolean(loadingReplayFor)}
-                                onClick={() =>
-                                  void loadReplayFromSpark({
-                                    sessionId: arch.session_id,
-                                    recordingId: arch.recording_id,
-                                    mode: 'highlights',
-                                    previewOnly: true,
-                                  })
-                                }
-                              >
-                                ✨ Highlights
-                              </button>
-                            )}
-                          <button
-                            type="button"
-                            className="tennis-mini-ctrl"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(scpCmd);
-                                onNotify('success', `Copied: ${scpCmd}`);
-                              } catch {
-                                onNotify('info', scpCmd);
-                              }
-                            }}
-                          >
-                            Copy scp
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {loadingReplayFor && (
-                    <div className="muted" style={{ fontSize: 12, padding: '4px 2px' }}>
-                      ⏳ {loadingReplayFor.label}
-                    </div>
-                  )}
-                  {archivePreviewUrl && (
-                    <div
-                      style={{
-                        marginTop: 8,
-                        padding: 8,
-                        borderRadius: 10,
-                        background: 'rgba(0,0,0,0.35)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          marginBottom: 6,
-                          fontSize: 12,
-                        }}
-                      >
-                        <strong>
-                          {archivePreviewUrl.mode === 'highlights' ? '✨ Highlight Reel: ' : '🎬 Replay: '}
-                          {archivePreviewUrl.filename}
-                        </strong>
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          <a
-                            href={archivePreviewUrl.url}
-                            download={archivePreviewUrl.filename}
-                            className="tennis-mini-ctrl"
-                          >
-                            ⬇ Save MP4
-                          </a>
-                          <button
-                            type="button"
-                            className="tennis-mini-ctrl"
-                            onClick={() => {
-                              URL.revokeObjectURL(archivePreviewUrl.url);
-                              setArchivePreviewUrl(null);
-                            }}
-                          >
-                            ✕ Close
-                          </button>
-                        </div>
-                      </div>
-                      <video
-                        src={archivePreviewUrl.url}
-                        controls
-                        playsInline
-                        style={{ width: '100%', borderRadius: 8, maxHeight: 340 }}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+          <ReplayLibrary
+            archives={streamArchives}
+            storage={archiveStorage}
+            loading={loadingArchives}
+            cachedSessionIds={cachedSessionIds}
+            loadingReplayFor={loadingReplayFor}
+            analyzingRecordingId={analyzingRecordingId}
+            preview={archivePreviewUrl}
+            onRefresh={() => void refreshSparkArchives()}
+            onClearCache={() => void clearLocalVideoCache()}
+            onWatch={(arch, mode) =>
+              void loadReplayFromSpark({
+                sessionId: arch.session_id,
+                recordingId: arch.recording_id,
+                mode,
+                previewOnly: true,
+              })
+            }
+            onAnalyze={(arch) => void analyzeSparkArchive(arch)}
+            onStopLive={(arch) => {
+              const matched = sessions.find((s) => s.session_id === arch.session_id);
+              void addDoc(collection(db, 'tennis_requests'), {
+                kind: 'stop_stream_archive',
+                recording_id: arch.recording_id,
+                session_id: arch.session_id,
+                line_calls: (matched?.line_calls || []).slice(0, 100).map((c) => ({
+                  verdict: c.verdict,
+                  timestamp_sec: c.timestamp_sec ?? 0,
+                  court_xy: c.court_xy ?? null,
+                })),
+                status: 'pending',
+                requested_by: userEmail,
+                created_at: serverTimestamp(),
+              }).then(() => {
+                onNotify('info', `Stopping ${arch.filename}…`);
+                window.setTimeout(() => void refreshSparkArchives(), 2500);
+              });
+            }}
+            onUpdate={(arch, patch) => void updateSparkArchive(arch, patch)}
+            onDelete={(arch, delSess) => void deleteSparkArchive(arch, delSess)}
+            onOpenReport={(sid) => {
+              setSelectedSessionId(sid);
+              setReplaySection('replay');
+            }}
+            onCopyScp={async (arch) => {
+              const cmd = `scp vijay@spark:${arch.host_path} ~/Desktop/`;
+              try {
+                await navigator.clipboard.writeText(cmd);
+                onNotify('success', `Copied: ${cmd}`);
+              } catch {
+                onNotify('info', cmd);
+              }
+            }}
+            onClosePreview={() => {
+              if (archivePreviewUrl?.url) URL.revokeObjectURL(archivePreviewUrl.url);
+              setArchivePreviewUrl(null);
+            }}
+            onBookmarkHighlight={(recordingId, tsSec, title) => {
+              const arch = streamArchives.find((a) => a.recording_id === recordingId);
+              if (!arch) return;
+              const sess = sessions.find((s) => s.session_id === arch.session_id);
+              const nextItem: TennisHighlightItem = {
+                timestamp_sec: tsSec,
+                title,
+                note: 'Bookmarked from replay player',
+              };
+              if (sess) {
+                void updateSessionMoments(sess, [...(sess.highlights || []), nextItem]);
+              } else {
+                void updateSparkArchive(arch, {
+                  tags: Array.from(new Set([...(arch.tags || []), 'highlighted'])),
+                  notes: arch.notes
+                    ? `${arch.notes} | ${title}`
+                    : `${title}`,
+                });
+              }
+            }}
+          />
 
           {sessionTrends && (
             <div className="tennis-trends-card">
@@ -4712,6 +4894,41 @@ export default function TennisCoach({
                   <strong>{sessionTrends.totalRallies}</strong>
                 </div>
               </div>
+              {(() => {
+                const ordered = [...sessions].reverse().slice(-10);
+                const cPts = ordered
+                  .map((s) => s.metrics?.consistency_score)
+                  .filter((v): v is number => typeof v === 'number');
+                const fPts = ordered
+                  .map((s) => s.metrics?.footwork_score)
+                  .filter((v): v is number => typeof v === 'number');
+                if (cPts.length < 2 && fPts.length < 2) return null;
+                const toPath = (arr: number[]) =>
+                  arr
+                    .map((v, i) => {
+                      const x = arr.length > 1 ? (i / (arr.length - 1)) * 280 : 140;
+                      const y = 44 - (Math.max(0, Math.min(100, v)) / 100) * 38;
+                      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+                    })
+                    .join(' ');
+                return (
+                  <div style={{ marginTop: 8 }}>
+                    <svg viewBox="0 0 280 48" style={{ width: '100%', height: 48, display: 'block' }}>
+                      <line x1="0" y1="44" x2="280" y2="44" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                      {cPts.length >= 2 && (
+                        <path d={toPath(cPts)} fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinecap="round" />
+                      )}
+                      {fPts.length >= 2 && (
+                        <path d={toPath(fPts)} fill="none" stroke="#3b82f6" strokeWidth="2" strokeDasharray="4 3" strokeLinecap="round" />
+                      )}
+                    </svg>
+                    <div className="muted" style={{ fontSize: 10, display: 'flex', gap: 12 }}>
+                      <span style={{ color: '#10b981' }}>● Consistency</span>
+                      <span style={{ color: '#60a5fa' }}>┄ Footwork</span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -4758,6 +4975,79 @@ export default function TennisCoach({
                     {activeSession.line_calls.filter((c) => c.verdict.toUpperCase() === 'OUT').length}{' '}
                     OUT
                   </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                <button
+                  type="button"
+                  className="tennis-mini-ctrl"
+                  onClick={async () => {
+                    const sb = activeSession.shot_breakdown;
+                    const lines = [
+                      `🎾 ${activeSession.title} — Grade ${activeSession.overall_grade}`,
+                      activeSession.match_score?.summary ? `Score: ${activeSession.match_score.summary}` : '',
+                      activeSession.summary,
+                      sb
+                        ? `Shots: ${sb.forehands ?? 0} FH / ${sb.backhands ?? 0} BH / ${sb.serves ?? 0} Serves / ${sb.volleys ?? 0} Volleys`
+                        : '',
+                      activeSession.highlights?.length
+                        ? `Top Highlight: ${activeSession.highlights[0].title} (${formatDuration(activeSession.highlights[0].timestamp_sec || 0)})`
+                        : '',
+                    ].filter(Boolean);
+                    const text = lines.join('\n');
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      onNotify('success', 'Match summary copied!');
+                    } catch {
+                      onNotify('info', text);
+                    }
+                  }}
+                >
+                  📋 Share Summary
+                </button>
+                {onOpenChat && (
+                  <button type="button" className="tennis-mini-ctrl" onClick={onOpenChat}>
+                    💬 Ask Coach
+                  </button>
+                )}
+                {confirmDeleteSessionId === activeSession.session_id ? (
+                  <>
+                    <button
+                      type="button"
+                      className="tennis-mini-ctrl"
+                      style={{ background: 'rgba(239,68,68,0.35)', borderColor: 'rgba(239,68,68,0.65)' }}
+                      onClick={() => void deleteMatchSession(activeSession, false)}
+                    >
+                      Confirm Delete Report
+                    </button>
+                    {activeSession.archive_host_path && (
+                      <button
+                        type="button"
+                        className="tennis-mini-ctrl"
+                        style={{ background: 'rgba(239,68,68,0.55)', borderColor: 'rgba(239,68,68,0.85)' }}
+                        onClick={() => void deleteMatchSession(activeSession, true)}
+                      >
+                        Delete Report + MP4
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="tennis-mini-ctrl"
+                      onClick={() => setConfirmDeleteSessionId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="tennis-mini-ctrl"
+                    style={{ color: '#fca5a5' }}
+                    onClick={() => setConfirmDeleteSessionId(activeSession.session_id)}
+                  >
+                    🗑 Delete Match
+                  </button>
                 )}
               </div>
 
@@ -4943,6 +5233,175 @@ export default function TennisCoach({
                         onPlay={() => setReplayPlaying(true)}
                         onPause={() => setReplayPlaying(false)}
                       />
+                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="tennis-mini-ctrl"
+                          onClick={() => seekReplayTo(Math.max(0, replayCurrentSec - 5) + 2)}
+                        >
+                          -5s
+                        </button>
+                        <button
+                          type="button"
+                          className="tennis-mini-ctrl"
+                          onClick={() => {
+                            const v = replayVideoRef.current;
+                            if (!v) return;
+                            v.pause();
+                            v.currentTime = Math.max(0, v.currentTime - 1 / 30);
+                          }}
+                        >
+                          ◀ -1f
+                        </button>
+                        <button
+                          type="button"
+                          className="tennis-mini-ctrl"
+                          onClick={() => {
+                            const v = replayVideoRef.current;
+                            if (!v) return;
+                            v.pause();
+                            v.currentTime = Math.min(v.duration || 1e6, v.currentTime + 1 / 30);
+                          }}
+                        >
+                          +1f ▶
+                        </button>
+                        <button
+                          type="button"
+                          className="tennis-mini-ctrl"
+                          onClick={() => seekReplayTo(replayCurrentSec + 5 + 2)}
+                        >
+                          +5s
+                        </button>
+                        {([0.25, 0.5, 1, 1.5] as const).map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            className="tennis-mini-ctrl"
+                            style={replayRate === r ? { background: 'rgba(59,130,246,0.35)' } : undefined}
+                            onClick={() => setReplayRate(r)}
+                          >
+                            {r}×
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="tennis-mini-ctrl"
+                          onClick={() => {
+                            const t = Number((replayVideoRef.current?.currentTime || 0).toFixed(1));
+                            void updateSessionMoments(activeSession, [
+                              ...(activeSession.highlights || []),
+                              { timestamp_sec: t, title: `Highlight @ ${formatDuration(t)}`, note: 'Bookmarked during replay' },
+                            ]);
+                          }}
+                        >
+                          ⭐ +Highlight
+                        </button>
+                        <button
+                          type="button"
+                          className="tennis-mini-ctrl"
+                          onClick={() => {
+                            const t = Number((replayVideoRef.current?.currentTime || 0).toFixed(1));
+                            void updateSessionMoments(activeSession, undefined, [
+                              ...(activeSession.lowlights || []),
+                              { timestamp_sec: t, title: `Review @ ${formatDuration(t)}`, note: 'Flagged during replay' },
+                            ]);
+                          }}
+                        >
+                          🎯 +Lowlight
+                        </button>
+                        {bridgeOnline &&
+                          (activeSession.archive_host_path ||
+                            streamArchives.some((a) => a.session_id === activeSession.session_id)) && (
+                            <button
+                              type="button"
+                              className="tennis-mini-ctrl"
+                              disabled={Boolean(loadingReplayFor)}
+                              onClick={() => {
+                                const ts = [
+                                  ...(activeSession.highlights || []).map((h) => Number(h.timestamp_sec || 0)),
+                                  ...(activeSession.line_calls || [])
+                                    .filter((c) => isFaultOrOut(c))
+                                    .map((c) => Number(c.timestamp_sec || 0)),
+                                ].filter((x) => Number.isFinite(x) && x >= 0);
+                                void loadReplayFromSpark({
+                                  sessionId: activeSession.session_id,
+                                  mode: 'highlights',
+                                  timestamps: ts,
+                                  previewOnly: true,
+                                });
+                              }}
+                            >
+                              ⬇ Export Reel MP4
+                            </button>
+                          )}
+                      </div>
+                      {(() => {
+                        const dur = Math.max(1, replayDurationSec || activeSession.duration_sec || 1);
+                        const markers: Array<{ t: number; color: string; label: string }> = [
+                          ...(activeSession.highlights || []).map((h) => ({
+                            t: Number(h.timestamp_sec || 0),
+                            color: '#facc15',
+                            label: `⭐ ${h.title}`,
+                          })),
+                          ...(activeSession.lowlights || []).map((l) => ({
+                            t: Number(l.timestamp_sec || 0),
+                            color: '#60a5fa',
+                            label: `🎯 ${l.title}`,
+                          })),
+                          ...(activeSession.line_calls || [])
+                            .filter((c) => isFaultOrOut(c))
+                            .map((c) => ({
+                              t: Number(c.timestamp_sec || 0),
+                              color: '#ef4444',
+                              label: `🚨 ${getCallLabel(c)}`,
+                            })),
+                        ].filter((m) => m.t >= 0 && m.t <= dur * 1.1);
+                        if (markers.length === 0) return null;
+                        return (
+                          <div
+                            style={{
+                              position: 'relative',
+                              height: 18,
+                              marginTop: 6,
+                              borderRadius: 9,
+                              background: 'rgba(255,255,255,0.08)',
+                              overflow: 'hidden',
+                            }}
+                            title="Interactive Highlight / Lowlight / Fault timeline"
+                          >
+                            <div
+                              style={{
+                                position: 'absolute',
+                                top: 0,
+                                bottom: 0,
+                                left: 0,
+                                width: `${Math.min(100, (replayCurrentSec / dur) * 100)}%`,
+                                background: 'rgba(255,255,255,0.14)',
+                              }}
+                            />
+                            {markers.map((m, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                title={`${m.label} (${formatDuration(m.t)})`}
+                                onClick={() => seekReplayTo(m.t)}
+                                style={{
+                                  position: 'absolute',
+                                  top: 2,
+                                  bottom: 2,
+                                  left: `calc(${Math.min(98, Math.max(1, (m.t / dur) * 100))}% - 4px)`,
+                                  width: 8,
+                                  borderRadius: 4,
+                                  border: 'none',
+                                  padding: 0,
+                                  cursor: 'pointer',
+                                  background: m.color,
+                                }}
+                              />
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <div className="studio-saved-keyframe-stage">
@@ -5107,24 +5566,73 @@ export default function TennisCoach({
               <div className="replay-panel-stack">
               {activeSession.metrics && (
                 <div className="tennis-metrics-row">
-                  <div className="tennis-metric-box">
-                    <span>Consistency</span>
-                    <strong>{activeSession.metrics.consistency_score ?? '--'}</strong>
-                  </div>
-                  <div className="tennis-metric-box">
-                    <span>Footwork</span>
-                    <strong>{activeSession.metrics.footwork_score ?? '--'}</strong>
-                  </div>
-                  <div className="tennis-metric-box">
-                    <span>Positioning</span>
-                    <strong>{activeSession.metrics.positioning_score ?? '--'}</strong>
-                  </div>
+                  {[
+                    ['Consistency', activeSession.metrics.consistency_score, '#10b981'],
+                    ['Footwork', activeSession.metrics.footwork_score, '#3b82f6'],
+                    ['Positioning', activeSession.metrics.positioning_score, '#a855f7'],
+                  ].map(([lbl, val, col]) => (
+                    <div key={String(lbl)} className="tennis-metric-box">
+                      <span>{String(lbl)}</span>
+                      <strong>{typeof val === 'number' ? val : '--'}</strong>
+                      {typeof val === 'number' && (
+                        <div style={{ height: 4, marginTop: 4, borderRadius: 2, background: 'rgba(255,255,255,0.1)' }}>
+                          <div
+                            style={{
+                              height: '100%',
+                              width: `${Math.max(0, Math.min(100, val))}%`,
+                              borderRadius: 2,
+                              background: String(col),
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
                   <div className="tennis-metric-box">
                     <span>Rallies</span>
                     <strong>{activeSession.metrics.estimated_rallies ?? '--'}</strong>
                   </div>
                 </div>
               )}
+
+              {activeSession.shot_breakdown && (() => {
+                const sb = activeSession.shot_breakdown;
+                const fh = sb.forehands ?? 0;
+                const bh = sb.backhands ?? 0;
+                const sv = sb.serves ?? 0;
+                const vl = sb.volleys ?? 0;
+                const tot = fh + bh + sv + vl;
+                if (tot <= 0) return null;
+                const segs = [
+                  ['FH', fh, '#10b981'],
+                  ['BH', bh, '#3b82f6'],
+                  ['Serve', sv, '#f59e0b'],
+                  ['Volley', vl, '#a855f7'],
+                ] as const;
+                return (
+                  <div className="tennis-drills-card">
+                    <div className="section-label">📊 Shot Mix Distribution</div>
+                    <div style={{ display: 'flex', height: 12, borderRadius: 6, overflow: 'hidden', gap: 1 }}>
+                      {segs.map(([lbl, n, col]) =>
+                        n > 0 ? (
+                          <div
+                            key={lbl}
+                            title={`${lbl}: ${n} (${Math.round((n / tot) * 100)}%)`}
+                            style={{ width: `${(n / tot) * 100}%`, background: col }}
+                          />
+                        ) : null
+                      )}
+                    </div>
+                    <div className="muted" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11, marginTop: 6 }}>
+                      {segs.map(([lbl, n, col]) => (
+                        <span key={lbl} style={{ color: col }}>
+                          ● {lbl} {Math.round((n / tot) * 100)}% ({n})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* SwingVision Shot Type, Speed & Serve Stats Breakdown */}
               {(activeSession.shot_breakdown || activeSession.live_stats) && (
@@ -5233,6 +5741,84 @@ export default function TennisCoach({
               {/* 4. Highlights, Lowlights & Coaching Drills */}
               {replaySection === 'highlights' && (
               <div className="replay-panel-stack">
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="tennis-mini-ctrl"
+                  onClick={() => setShowAddHighlightForm((v) => !v)}
+                >
+                  {showAddHighlightForm ? '✕ Cancel' : '+ Add Highlight'}
+                </button>
+                {bridgeOnline &&
+                  (activeSession.archive_host_path ||
+                    streamArchives.some((a) => a.session_id === activeSession.session_id)) && (
+                    <button
+                      type="button"
+                      className="tennis-mini-ctrl"
+                      disabled={Boolean(loadingReplayFor)}
+                      onClick={() => {
+                        const ts = [
+                          ...(activeSession.highlights || []).map((h) => Number(h.timestamp_sec || 0)),
+                          ...(activeSession.line_calls || [])
+                            .filter((c) => isFaultOrOut(c))
+                            .map((c) => Number(c.timestamp_sec || 0)),
+                        ].filter((x) => Number.isFinite(x) && x >= 0);
+                        void loadReplayFromSpark({
+                          sessionId: activeSession.session_id,
+                          mode: 'highlights',
+                          timestamps: ts,
+                          previewOnly: true,
+                        });
+                      }}
+                    >
+                      ✨ Cut Highlight Reel MP4
+                    </button>
+                  )}
+              </div>
+              {showAddHighlightForm && (
+                <div className="tennis-drills-card" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="mm:ss"
+                    value={newHlTime}
+                    onChange={(e) => setNewHlTime(e.target.value)}
+                    style={{ width: 72, padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: 'inherit', fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Highlight title"
+                    value={newHlTitle}
+                    onChange={(e) => setNewHlTitle(e.target.value)}
+                    style={{ flex: '1 1 140px', padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: 'inherit', fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Short note (optional)"
+                    value={newHlNote}
+                    onChange={(e) => setNewHlNote(e.target.value)}
+                    style={{ flex: '1 1 160px', padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: 'inherit', fontSize: 12 }}
+                  />
+                  <button
+                    type="button"
+                    className="tennis-mini-ctrl"
+                    onClick={() => {
+                      const title = newHlTitle.trim();
+                      if (!title) return;
+                      const ts = parseTimestampInput(newHlTime);
+                      void updateSessionMoments(activeSession, [
+                        ...(activeSession.highlights || []),
+                        { timestamp_sec: ts, title, note: newHlNote.trim() || 'Custom highlight' },
+                      ]);
+                      setNewHlTime('');
+                      setNewHlTitle('');
+                      setNewHlNote('');
+                      setShowAddHighlightForm(false);
+                    }}
+                  >
+                    Save
+                  </button>
+                </div>
+              )}
               <div className="tennis-hl-grid">
                 <section className="tennis-hl-col">
                   <div className="section-label">
@@ -5255,12 +5841,25 @@ export default function TennisCoach({
                       {h.thumbnail_data_url && (
                         <img src={h.thumbnail_data_url} alt={h.title} className="tennis-moment-img" />
                       )}
-                      <div>
+                      <div style={{ flex: 1 }}>
                         <div className="tennis-moment-head">
                           <strong>{h.title}</strong>
-                          <span>
+                          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
                             {h.speed_mph ? `~${h.speed_mph} mph • ` : ''}
                             {formatDuration(h.timestamp_sec || 0)}
+                            <button
+                              type="button"
+                              aria-label="Remove highlight"
+                              className="tennis-mini-ctrl"
+                              style={{ padding: '0 5px', fontSize: 10 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const next = (activeSession.highlights || []).filter((_, idx) => idx !== i);
+                                void updateSessionMoments(activeSession, next);
+                              }}
+                            >
+                              ✕
+                            </button>
                           </span>
                         </div>
                         <p>{h.note}</p>
@@ -5290,10 +5889,25 @@ export default function TennisCoach({
                       {l.thumbnail_data_url && (
                         <img src={l.thumbnail_data_url} alt={l.title} className="tennis-moment-img" />
                       )}
-                      <div>
+                      <div style={{ flex: 1 }}>
                         <div className="tennis-moment-head">
                           <strong>{l.title}</strong>
-                          <span>{formatDuration(l.timestamp_sec || 0)}</span>
+                          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                            {formatDuration(l.timestamp_sec || 0)}
+                            <button
+                              type="button"
+                              aria-label="Remove lowlight"
+                              className="tennis-mini-ctrl"
+                              style={{ padding: '0 5px', fontSize: 10 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const next = (activeSession.lowlights || []).filter((_, idx) => idx !== i);
+                                void updateSessionMoments(activeSession, undefined, next);
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </span>
                         </div>
                         <p>{l.note}</p>
                         {l.fix && <p className="tennis-fix-note">💡 Fix: {l.fix}</p>}

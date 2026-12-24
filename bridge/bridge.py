@@ -490,6 +490,119 @@ class LineJudgeFirestoreBridge:
                             "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
                         },
                     )
+                elif kind == "delete_stream_archive":
+                    sid = str(claimed.get("session_id") or "").strip()
+                    res = await self._worker_post(
+                        "/tennis/archive/delete",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": sid,
+                        },
+                        timeout_s=30.0,
+                    )
+                    if bool(claimed.get("delete_session")) and sid:
+                        try:
+                            await asyncio.to_thread(self.db.collection("tennis_sessions").document(sid).delete)
+                        except Exception as exc:
+                            logger.debug("Could not delete session %s: %s", sid, exc)
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "update_stream_archive":
+                    sid = str(claimed.get("session_id") or "").strip()
+                    patch: dict[str, Any] = {
+                        "recording_id": str(claimed.get("recording_id") or "").strip(),
+                        "session_id": sid,
+                    }
+                    for k in ("title", "starred", "notes", "tags", "court_mode", "highlights", "lowlights"):
+                        if k in claimed:
+                            patch[k] = claimed[k]
+                    res = await self._worker_post("/tennis/archive/update", patch, timeout_s=15.0)
+                    if sid:
+                        sess_patch = {k: claimed[k] for k in ("title", "starred", "notes") if k in claimed}
+                        if sess_patch:
+                            try:
+                                sref = self.db.collection("tennis_sessions").document(sid)
+                                snap = await asyncio.to_thread(sref.get)
+                                if snap.exists:
+                                    await asyncio.to_thread(sref.update, sess_patch)
+                            except Exception:
+                                pass
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "analyze_stream_archive":
+                    res = await self._worker_post(
+                        "/tennis/archive/analyze",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": str(claimed.get("session_id") or "").strip(),
+                            "player_focus": str(claimed.get("player_focus") or "").strip(),
+                        },
+                        timeout_s=185.0,
+                    )
+                    report = res.get("report") or {}
+                    sid = str(res.get("session_id") or claimed.get("session_id") or f"ts_{int(time.time())}")
+                    if report:
+                        await asyncio.to_thread(
+                            self.db.collection("tennis_sessions").document(sid).set,
+                            {
+                                **report,
+                                "session_id": sid,
+                                "owner": claimed.get("requested_by", "user"),
+                                "created_at": self._firestore_mod.SERVER_TIMESTAMP,
+                            },
+                            merge=True,
+                        )
+                        grade = str(report.get("overall_grade") or "Ready")
+                        summary = str(report.get("summary") or "Replay highlights & coaching report ready.")
+                        await self._send_ios_push(
+                            f"🎾 Replay Analyzed ({grade})", summary, tab="matches", extra={"session_id": sid}
+                        )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "session_id": sid, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "delete_tennis_session":
+                    sid = str(claimed.get("session_id") or "").strip()
+                    if sid:
+                        await asyncio.to_thread(self.db.collection("tennis_sessions").document(sid).delete)
+                        if bool(claimed.get("delete_archive")):
+                            try:
+                                await self._worker_post("/tennis/archive/delete", {"session_id": sid}, timeout_s=25.0)
+                            except Exception:
+                                pass
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": {"ok": True, "session_id": sid}, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "update_session_highlights":
+                    sid = str(claimed.get("session_id") or "").strip()
+                    s_patch: dict[str, Any] = {}
+                    if isinstance(claimed.get("highlights"), list):
+                        s_patch["highlights"] = claimed["highlights"]
+                    if isinstance(claimed.get("lowlights"), list):
+                        s_patch["lowlights"] = claimed["lowlights"]
+                    if sid and s_patch:
+                        sref = self.db.collection("tennis_sessions").document(sid)
+                        snap = await asyncio.to_thread(sref.get)
+                        if snap.exists:
+                            await asyncio.to_thread(sref.update, s_patch)
+                        try:
+                            await self._worker_post("/tennis/archive/update", {"session_id": sid, **s_patch}, timeout_s=15.0)
+                        except Exception:
+                            pass
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": {"ok": True, "session_id": sid}, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
                 else:
                     raise RuntimeError(f"Unsupported kind: {kind}")
             except Exception as exc:

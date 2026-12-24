@@ -803,9 +803,278 @@ class StreamArchiveManager:
                     "started_at": str(meta.get("started_at") or ""),
                     "ended_at": str(meta.get("ended_at") or ""),
                     "line_call_count": int(meta.get("line_call_count", len(meta.get("line_calls") or [])) or 0),
+                    "starred": bool(meta.get("starred", False)),
+                    "notes": str(meta.get("notes") or ""),
+                    "tags": list(meta.get("tags") or []) if isinstance(meta.get("tags"), list) else [],
+                    "analyzed": bool(meta.get("analyzed", False)),
+                    "overall_grade": str(meta.get("overall_grade") or ""),
+                    "highlight_count": int(meta.get("highlight_count", len(meta.get("highlights") or [])) or 0),
+                    "lowlight_count": int(meta.get("lowlight_count", len(meta.get("lowlights") or [])) or 0),
                 }
             )
         return items
+
+    def storage_stats(self) -> dict[str, Any]:
+        """Compute total archive count, bytes used on Spark, and host filesystem free space."""
+        self.recordings_dir.mkdir(parents=True, exist_ok=True)
+        total_files = 0
+        total_bytes = 0
+        for p in self.recordings_dir.glob("*.mp4"):
+            if ".raw." in p.name:
+                continue
+            try:
+                total_bytes += p.stat().st_size
+                total_files += 1
+            except OSError:
+                continue
+        disk_free = 0
+        disk_total = 0
+        try:
+            usage = shutil.disk_usage(self.recordings_dir)
+            disk_free = int(usage.free)
+            disk_total = int(usage.total)
+        except OSError:
+            pass
+        return {
+            "total_files": total_files,
+            "total_bytes": total_bytes,
+            "disk_free_bytes": disk_free,
+            "disk_total_bytes": disk_total,
+            "active_count": self.active_count,
+        }
+
+    def _resolve_meta_and_mp4(
+        self, recording_id: str = "", session_id: str = ""
+    ) -> tuple[str, Optional[Path], Optional[Path], dict[str, Any]]:
+        rid = _safe_slug(recording_id) if (recording_id or "").strip() else ""
+        if rid:
+            mp4_p = self.recordings_dir / f"{rid}.mp4"
+            meta_p = self.recordings_dir / f"{rid}.meta.json"
+            if mp4_p.exists() or meta_p.exists():
+                return rid, mp4_p, meta_p, self._read_meta(meta_p)
+        clean_sid = (session_id or "").strip()
+        if clean_sid:
+            found = self.find_for_session(clean_sid)
+            if found:
+                frid = str(found.get("recording_id") or "")
+                fname = str(found.get("filename") or f"{frid}.mp4")
+                mp4_p = self.recordings_dir / fname
+                meta_p = self.recordings_dir / f"{mp4_p.stem}.meta.json"
+                return frid, mp4_p, meta_p, self._read_meta(meta_p)
+        return "", None, None, {}
+
+    @staticmethod
+    def _strip_moment_list(items: Optional[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        if not isinstance(items, list):
+            return []
+        keep = ("timestamp_sec", "frame_index", "shot_type", "speed_mph", "title", "note", "fix")
+        out: list[dict[str, Any]] = []
+        for it in items[:100]:
+            if not isinstance(it, dict):
+                continue
+            slim = {k: it[k] for k in keep if k in it and it[k] is not None}
+            if slim:
+                out.append(slim)
+        return out
+
+    def update_archive(
+        self,
+        *,
+        recording_id: str = "",
+        session_id: str = "",
+        title: Optional[str] = None,
+        starred: Optional[bool] = None,
+        notes: Optional[str] = None,
+        tags: Optional[list[str]] = None,
+        court_mode: Optional[str] = None,
+        highlights: Optional[list[dict[str, Any]]] = None,
+        lowlights: Optional[list[dict[str, Any]]] = None,
+        analyzed: Optional[bool] = None,
+        overall_grade: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Update archive metadata sidecar (rename, star, notes, tags, highlights, analysis state)."""
+        rid, mp4_p, meta_p, meta = self._resolve_meta_and_mp4(recording_id, session_id)
+        if not rid or meta_p is None:
+            return {"ok": False, "error": "Recording not found"}
+
+        if title is not None:
+            meta["title"] = str(title).strip()[:120]
+        if starred is not None:
+            meta["starred"] = bool(starred)
+        if notes is not None:
+            meta["notes"] = str(notes).strip()[:1000]
+        if tags is not None and isinstance(tags, list):
+            meta["tags"] = [str(t).strip()[:32] for t in tags[:12] if str(t).strip()]
+        if court_mode is not None:
+            meta["court_mode"] = "singles" if str(court_mode).strip().lower() == "singles" else "doubles"
+        if highlights is not None:
+            slim_hi = self._strip_moment_list(highlights)
+            meta["highlights"] = slim_hi
+            meta["highlight_count"] = len(slim_hi)
+        if lowlights is not None:
+            slim_lo = self._strip_moment_list(lowlights)
+            meta["lowlights"] = slim_lo
+            meta["lowlight_count"] = len(slim_lo)
+        if analyzed is not None:
+            meta["analyzed"] = bool(analyzed)
+        if overall_grade is not None:
+            meta["overall_grade"] = str(overall_grade).strip()[:8]
+
+        meta.setdefault("recording_id", rid)
+        if mp4_p is not None:
+            meta.setdefault("filename", mp4_p.name)
+            meta.setdefault("host_path", self._host_path(mp4_p.name))
+        self._write_meta(meta_p, meta)
+
+        updated = next((a for a in self.list_archives(limit=100) if a["recording_id"] == rid), None)
+        return {"ok": True, "recording_id": rid, "archive": updated or meta}
+
+    async def delete_archive(
+        self,
+        *,
+        recording_id: str = "",
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        """Stop (if live) and permanently delete a recording MP4, sidecar, raw chunks, and temp replays."""
+        rid, mp4_p, meta_p, meta = self._resolve_meta_and_mp4(recording_id, session_id)
+        if not rid:
+            clean_rid = _safe_slug(recording_id) if (recording_id or "").strip() else ""
+            if clean_rid and clean_rid in self._active:
+                rid = clean_rid
+                mp4_p = self.recordings_dir / f"{rid}.mp4"
+                meta_p = self.recordings_dir / f"{rid}.meta.json"
+            else:
+                return {"ok": False, "error": "Recording not found"}
+
+        if rid in self._active:
+            await self.stop(recording_id=rid)
+        self._upload_active.discard(rid)
+
+        freed_bytes = 0
+        sid = str(meta.get("session_id") or session_id or rid)
+        targets: list[Path] = []
+        if mp4_p is not None:
+            targets.append(mp4_p)
+        if meta_p is not None:
+            targets.append(meta_p)
+        if self.recordings_dir.exists():
+            targets.extend(self.recordings_dir.glob(f"{rid}.raw.*"))
+        for p in targets:
+            try:
+                if p.exists():
+                    freed_bytes += p.stat().st_size
+                    p.unlink()
+            except OSError as exc:
+                logger.warning("Failed deleting %s: %s", p, exc)
+
+        # Clean up any prepared replay temp files referencing this recording
+        for tid, entry in list(self._replays.items()):
+            if entry.get("recording_id") == rid:
+                tp = entry.get("path")
+                if isinstance(tp, Path):
+                    try:
+                        if tp.exists():
+                            tp.unlink()
+                    except OSError:
+                        pass
+                self._replays.pop(tid, None)
+
+        logger.info("Deleted archive %s (freed %d bytes)", rid, freed_bytes)
+        return {"ok": True, "recording_id": rid, "session_id": sid, "freed_bytes": freed_bytes}
+
+    async def extract_keyframes_for_analysis(
+        self,
+        *,
+        recording_id: str = "",
+        session_id: str = "",
+        max_frames: int = 12,
+    ) -> tuple[list[tuple[bytes, float, str]], float, dict[str, Any]]:
+        """Extract chronological keyframes from an archived MP4 for on-demand Spark match analysis."""
+        rid, mp4_p, _meta_p, meta = self._resolve_meta_and_mp4(recording_id, session_id)
+        if not rid or mp4_p is None or not mp4_p.exists() or mp4_p.stat().st_size == 0:
+            raise ValueError("Saved MP4 archive not found on Spark")
+        if not has_ffmpeg():
+            raise RuntimeError("ffmpeg is not installed in linejudge-worker container")
+
+        dur = float(meta.get("duration_sec", 0.0) or 0.0)
+        if shutil.which("ffprobe"):
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(mp4_p),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out, _err = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                if proc.returncode == 0:
+                    probed = float((out or b"").decode("utf-8", "ignore").strip() or 0.0)
+                    if probed > 0.5:
+                        dur = probed
+            except Exception:
+                pass
+        if dur <= 0.5:
+            dur = 60.0
+
+        count = max(4, min(12, int(max_frames)))
+        # Prioritize up to 4 timestamps where live line calls fired, then spread evenly across match
+        picked: list[tuple[float, str]] = []
+        for c in (meta.get("line_calls") or [])[:200]:
+            if isinstance(c, dict):
+                t = c.get("timestamp_sec")
+                if isinstance(t, (int, float)) and 0.0 <= float(t) <= dur:
+                    tv = round(float(t), 1)
+                    if all(abs(tv - p[0]) >= 2.0 for p in picked):
+                        lbl = str(c.get("call_label") or c.get("verdict") or "CALL").upper()
+                        picked.append((tv, f"line_call:{lbl}"))
+            if len(picked) >= 4:
+                break
+
+        slots = max(0, count - len(picked))
+        if slots > 0:
+            lo = min(dur * 0.05, max(0.0, dur - 0.5))
+            hi = max(lo + 0.2, dur * 0.95)
+            for i in range(slots):
+                frac = i / max(1, slots - 1) if slots > 1 else 0.5
+                tv = round(lo + frac * (hi - lo), 1)
+                if all(abs(tv - p[0]) >= 0.8 for p in picked):
+                    picked.append((tv, f"t={tv:.1f}s"))
+        picked.sort(key=lambda x: x[0])
+
+        frames: list[tuple[bytes, float, str]] = []
+        with tempfile.TemporaryDirectory(prefix="lj_ana_") as td:
+            td_path = Path(td)
+            for idx, (tv, tag) in enumerate(picked[:count]):
+                jpg = td_path / f"kf_{idx:02d}.jpg"
+                rc, _err = await _run_ffmpeg(
+                    [
+                        "-y",
+                        "-ss",
+                        f"{tv:.2f}",
+                        "-i",
+                        str(mp4_p),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale='min(860,iw)':-2",
+                        "-q:v",
+                        "4",
+                        str(jpg),
+                    ],
+                    timeout_sec=20.0,
+                )
+                if rc == 0 and jpg.exists() and jpg.stat().st_size > 200:
+                    frames.append((jpg.read_bytes(), tv, tag))
+
+        meta.setdefault("recording_id", rid)
+        meta.setdefault("filename", mp4_p.name)
+        meta.setdefault("host_path", self._host_path(mp4_p.name))
+        return frames, round(dur, 1), meta
 
     def append_upload_chunk(
         self,
@@ -1080,6 +1349,12 @@ class StreamArchiveManager:
         clean_ts: list[float] = []
         if req_mode == "highlights":
             raw_list = list(timestamps) if isinstance(timestamps, list) else []
+            if not raw_list:
+                for h in meta.get("highlights") or []:
+                    if isinstance(h, dict):
+                        t = h.get("timestamp_sec")
+                        if isinstance(t, (int, float)) and t >= 0:
+                            raw_list.append(float(t))
             if not raw_list:
                 for c in meta.get("line_calls") or []:
                     if isinstance(c, dict):

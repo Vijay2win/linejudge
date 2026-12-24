@@ -69,6 +69,14 @@ export interface ResolvedStreamResult {
   single_court_note?: string;
 }
 
+export interface ArchiveStorageStats {
+  total_files: number;
+  total_bytes: number;
+  disk_free_bytes: number;
+  disk_total_bytes: number;
+  active_count: number;
+}
+
 export interface StreamArchiveItem {
   recording_id: string;
   session_id: string;
@@ -84,6 +92,13 @@ export interface StreamArchiveItem {
   started_at?: string;
   ended_at?: string;
   line_call_count?: number;
+  starred?: boolean;
+  notes?: string;
+  tags?: string[];
+  analyzed?: boolean;
+  overall_grade?: string;
+  highlight_count?: number;
+  lowlight_count?: number;
 }
 
 export interface TennisShotPlacement {
@@ -159,8 +174,11 @@ export interface TennisSessionRecord {
   };
   duration_sec?: number;
   source?: string;
+  archive_recording_id?: string;
   archive_filename?: string;
   archive_host_path?: string;
   archive_size_bytes?: number;
+  starred?: boolean;
+  notes?: string;
   created_at?: Timestamp | null;
 }
