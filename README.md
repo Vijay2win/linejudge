@@ -115,7 +115,7 @@ linejudge/
 ```bash
 cd web && npm install && cd ..
 cp web/.env.example web/.env          # Add your Firebase Web App config
-make test                             # 18 Python unit tests + TS/Vite build + secret scan
+make test                             # 26 Python unit tests + TS/Vite build + secret scan
 ```
 
 ### 2. Real-Video Ball Tracker & Qwen4 Regression Suite

@@ -1,6 +1,8 @@
 # AGENTS.md — LineJudge Architecture, Context & Engineering Guide
 
 > **Complete project handoff & workspace guide for starting new sessions directly in `/Users/vijay.parthasarathy/Documents/workspace/linejudge`.**
+>
+> **OpenCode / resuming sessions:** Read [`HANDOFF.md`](./HANDOFF.md) for the latest live session state, deployed versions, recent commits, scratch verification assets, and open debugging leads (`:50`–`:58` rally trace).
 
 **LineJudge** is a standalone, 100% local-AI-first SwingVision-style tennis line judge, live court scoreboard, and AI match coach extracted from SanaHome (`../home_automation`). All vision & coaching inference runs locally on **`vijay@spark`** (NVIDIA DGX Spark) with **zero cloud AI APIs** and **zero inbound router ports**.
 
@@ -10,35 +12,58 @@
 
 ```
 linejudge/
-├── AGENTS.md                       # This file (complete context, architecture, invariants, setup)
+├── AGENTS.md                       # This file (auto-loaded by OpenCode — architecture, invariants, rules)
+├── HANDOFF.md                      # Live session handoff (deployments, recent commits, scratch paths, open leads)
 ├── README.md                       # Quick-start & user operations guide
-├── Makefile                        # Unified test, E2E, caltennis benchmark, iOS build & deploy targets
+├── Makefile                        # Unified test, E2E, regression, caltennis benchmark, iOS build & deploy targets
 ├── firebase.json                   # Firebase Hosting (no-cache on / & /index.html) + Emulators + Firestore
 ├── firestore.rules                 # Strict Google OAuth allowlist for tennis_requests, sessions, chat, push
 ├── firestore.indexes.json          # Composite indexes for tennis_requests, tennis_live_commands, chat_messages
 ├── worker/                         # linejudge-worker (Docker on spark, 127.0.0.1:8096)
 │   ├── app.py                      # Async HTTP API (/tennis/line-call, /analyze-session, /chat, Telegram Watch)
 │   ├── tennis_coach.py             # CV bounce-frame picker, zoomed crop, Spark VLM prompts, history store
+│   ├── video_stream.py             # WebM->MP4 normalizer, 10fps 3-frame-diff bounce burst, HLS archiver
+│   ├── stream_resolver.py          # Public court stream / IPCamLive resolver + SSRF guard
 │   ├── imaging.py                  # DetectionBox, extract_json_object, Pillow bbox & thumbnail helpers
-│   ├── tests/test_tennis_coach.py  # Standalone Python unit tests
-│   ├── Dockerfile / docker-compose.yml / requirements.txt / .env.example
+│   ├── tests/                      # Standalone Python unit tests:
+│   │                               #   test_tennis_coach.py, test_video_stream.py, test_stream_resolver.py
+│   └── Dockerfile / docker-compose.yml / requirements.txt / .env.example
 ├── bridge/                         # linejudge-bridge (outbound Firestore <-> worker + Direct APNs HTTP/2)
 │   ├── bridge.py                   # Firestore snapshot listeners, worker relay, heartbeat, ephemeral cleanup
 │   ├── apns.py                     # Direct outbound APNs HTTP/2 ES256 client (sandbox & production)
 │   ├── tests/test_apns.py          # APNs client unit tests
-│   ├── Dockerfile / docker-compose.yml / requirements.txt / .env.example
+│   └── Dockerfile / docker-compose.yml / requirements.txt / .env.example
 ├── web/                            # Mobile-first React + TypeScript + Vite PWA
-│   ├── src/App.tsx                 # 4-tab shell: Court | Matches | Coach | Settings (keeps recorder mounted!)
-│   ├── src/TennisCoach.tsx         # Live Court recording, Giant IN/OUT board, scoreboard, Offline Analysis
-│   ├── src/tennisScore.ts          # Full tennis scoring engine (formats, Ad/No-Ad, tiebreaks, serve/point stats)
-│   ├── src/ChallengeReplay.tsx     # Slow-mo (0.25x/0.5x/1x) frame-by-frame scrubber over last 10 frames
-│   ├── src/CourtHeatmap.tsx        # Interactive SVG top-down shot placement & bounce map with filters
-│   ├── src/CoachChat.tsx           # Dedicated Tennis AI Coach chat (synced with Watch/Telegram)
-│   ├── src/SettingsView.tsx        # Centralized configuration (lens, format, scoring, callouts, push, account)
-│   ├── src/settingsStore.ts        # Persistent localStorage preferences
-│   ├── src/nativeBridge.ts         # WKWebView <-> Swift native bridge (Haptics, WakeLock, AVSpeech, Photos, APNs)
-│   ├── src/firebase.ts             # Firebase Auth/Firestore init + dev-only Emulator wiring
-│   └── public/sw.js & manifest.webmanifest
+│   ├── tests/
+│   │   └── physics-point-engine.test.mjs  # 25 physics, point-engine & live-wiring unit tests
+│   ├── src/
+│   │   ├── App.tsx                 # 4-tab shell: Court | Matches | Coach | Settings (keeps recorder mounted!)
+│   │   ├── TennisCoach.tsx         # Live Court recording, Split Watch, Giant IN/OUT board, Qwen4 clips
+│   │   ├── TennisVideoStudio.tsx   # Camera-aligned 2D Court Map (CourtMap2D) & studio shell
+│   │   ├── LiveVideoBallOverlay.tsx # 60fps canvas overlay, 9-line court quad & draggable corner editor
+│   │   ├── MatchHub.tsx            # SwingVision-style hub (replaces removed ReplayLibrary.tsx)
+│   │   ├── OutCallStream.tsx       # Fault & Out key-frame evidence review feed
+│   │   ├── onDeviceJudge.ts        # 9-line single-court homography, excludeBoxes, 3-way impact detector
+│   │   ├── physics.ts              # v3 metric 3D fit (gravity + drag + Magnus) & image-space trajectory fit
+│   │   ├── pointEngine.ts          # Point/game segmentation, dead-ball hysteresis, serve box & rally recovery
+│   │   ├── liveTrajectory.ts       # Per-frame (~15 Hz) live trajectory wiring into PointEngine
+│   │   ├── matchTurnTracker.ts     # Legacy-API adapter over PointEngine
+│   │   ├── tracknet.worker.ts      # TrackNet FP16 ONNX WebGPU/WASM worker + 3D ROI & excludeBoxes gate
+│   │   ├── tracknetClient.ts       # Zero-copy ArrayBuffer worker client
+│   │   ├── person.worker.ts        # On-device person detection worker
+│   │   ├── personDetectorClient.ts # Person detector worker client
+│   │   ├── playerDepthTracker.ts   # Player court-depth & position tracking
+│   │   ├── umpireAudio.ts          # Loud OUT / FAULT / NET audio callouts (silent on IN)
+│   │   ├── videoStore.ts           # Local video storage helper
+│   │   ├── tennisScore.ts          # Full tennis scoring engine (formats, Ad/No-Ad, tiebreaks, serve/point stats)
+│   │   ├── ChallengeReplay.tsx     # Slow-mo (0.25x/0.5x/1x) frame-by-frame scrubber over last 10 frames
+│   │   ├── CourtHeatmap.tsx        # Interactive SVG top-down shot placement & bounce map with filters
+│   │   ├── CoachChat.tsx           # Dedicated Tennis AI Coach chat (synced with Watch/Telegram)
+│   │   ├── SettingsView.tsx        # Centralized configuration (lens, format, scoring, callouts, push, account)
+│   │   ├── settingsStore.ts        # Persistent localStorage preferences
+│   │   ├── nativeBridge.ts         # WKWebView <-> Swift native bridge (Haptics, WakeLock, AVSpeech, Photos, APNs)
+│   │   └── firebase.ts             # Firebase Auth/Firestore init + dev-only Emulator wiring
+│   └── public/sw.js & manifest.webmanifest & models/ & ort/
 ├── ios/                            # Native SwiftUI iPhone App (com.linejudge.app)
 │   ├── project.yml                 # XcodeGen project spec (pure Apple frameworks — zero third-party pods)
 │   ├── LocalConfig.xcconfig.example
@@ -48,6 +73,7 @@ linejudge/
 │                                   # LineJudge.entitlements, Assets.xcassets/
 └── scripts/
     ├── run-tests.sh                # Runs Python unit tests + TypeScript/Vite build + secret-leak scan
+    ├── regression-video-tracker.mjs # Real-video Playwright Chrome + WebGPU + Spark regression suite
     ├── validate-caltennis.py       # Live Spark VLM benchmark on Hugging Face demalenk/caltennis (5/5 = 100%)
     ├── e2e-web-test.mjs            # Playwright + Google Chrome E2E test piping real caltennis.y4m webcam video
     ├── e2e-bridge-relay.py         # Local Firestore Emulator <-> live DGX Spark SSH-tunneled relay for E2E
@@ -60,7 +86,7 @@ linejudge/
 ## Physics & point segmentation (do not regress)
 
 - `web/src/physics.ts` v3: metric 3D fit (gravity + drag k=0.021/m + fitted constant Magnus), bounce/net prediction with uncertainty, court-geometry bounce classification (serve = diagonal box only). Court metres: origin net centre, +y near baseline, +x near player's right.
-- `web/src/pointEngine.ts`: point/game segmentation with dead-ball hysteresis. Between points, bounces and OUT/FAULT verdicts are ignored; points start on serve-pattern launches or confirmed two-crossing rally recovery. First/second serve, fault/let/double-fault, double bounce, no-return winner. `matchTurnTracker.ts` is a legacy-API adapter over it.
+- `web/src/pointEngine.ts`: point/game segmentation with dead-ball hysteresis. Between points, bounces and OUT/FAULT verdicts are ignored; points start on serve-pattern launches or confirmed rally recovery (`candidateCrossings >= 1 && candidateBounceIn`). When no live scoreboard is attached (`!this.score`), `serveBox` inference uses a center deadzone (`Math.abs(u - 50) >= 8`) so near-center serves don't flip `'deuce'` ↔ `'ad'`. Supports `PointEngine.setCourtMode()` (singles/doubles) and `onRacketHit()`. First/second serve, fault/let/double-fault, double bounce, no-return winner. `matchTurnTracker.ts` is a legacy-API adapter over it.
 - Qwen4 is confirmatory; physics is the primary realtime caller. Close calls (margin within uncertainty) defer to Qwen4/replay.
 - `web/src/liveTrajectory.ts`: realtime wiring — per-frame samples (court uv + calibrated `heightM` from `OnDeviceLineJudge`, only when calibration locked) are buffered every frame via `MatchTurnTracker.onBallSample` and fitted at most every 66 ms (~15 Hz) while a point is in play; predicted bounce/uncertainty/net clearance arm `PointEngine.onPrediction` for close-call deferral, net warning, and decisive-only missed-bounce recovery. Between points nothing is fitted/armed (dead balls cannot produce prediction-driven calls); no height = no metric prediction. Diagnostics: `window.__lineJudgePerf.prediction{,Stats}`.
 - Tests: `node --test web/tests/physics-point-engine.test.mjs`, wired into `scripts/run-tests.sh`.
@@ -83,6 +109,20 @@ linejudge/
    - All configuration (Camera Lens, Court Mode, Match Format, Deuce Scoring, Auto Line Calling, Voice Callouts, Player Names, Notifications, Spark Status, Sign Out) lives cleanly in **Settings** (`SettingsView.tsx` + `settingsStore.ts`), with a compact summary chip + `⚙️ Configure` jump button on the idle Court screen.
 5. **Keep Recorder Mounted Across Tab Switches**:
    - `App.tsx` keeps `<TennisCoach>` mounted with `display: none` whenever `tennisRec.active` is true so switching to `Coach` or `Settings` mid-match NEVER drops the camera `MediaStream` or `MediaRecorder`.
+6. **9-Line Court Overlay ON, Ball Trajectory/Shot Arrows OFF by Default**:
+   - Keep the 9-line single-court homography overlay drawn on video (`detectCourtQuadFromRgba`, `LiveVideoBallOverlay.tsx`) — the user explicitly approved court lines on video.
+   - Keep ball trajectory / shot arrows **OFF by default** (`ballTrailEnabled` default `false`, `showShotArrow={false}`).
+7. **Neighboring-Court Rejection (`excludeBoxes` + 2-Tier Active-Court Volume)**:
+   - Both `isPointInActiveCourtVolume` (`web/src/onDeviceJudge.ts`) and `isInActiveCourtVolume` (`web/src/tracknet.worker.ts`) mirror the same `excludeBoxes` + Tier-1 airspace drops (`[0.03, 0.07, 0.11, 0.15]`, `ny01 >= farTopY - 0.18`).
+   - Do **NOT** clip `excludeBoxes` with `ownEdgeLimit` in `detectCourtQuadFromRgba` (uncovers adjacent courts) and do **NOT** add an `allowLowOwnAir` override inside `excludeBoxes` (causes neighbor-court regressions).
+8. **Always Plot Non-Duplicate Bounces on the 2D Court Map**:
+   - Dead-ball gating suppresses **audio shouts and scoring only** — it must NOT hide bounces on the 2D map. Keep unified numbered `mergedBounces` with `IN` / `OUT` / `FAULT` / `NET` pills and live header breakdown counts.
+9. **3-Way Impact Separation (Ground Bounce vs Racket Hit vs Net Hit)**:
+   - Never call a net hit `OUT`. Route net events via `ev.is_net` (NOT `ev.line_name === 'net'`) in `TennisCoach.tsx` so `OWN_SIDE` serve faults aren't misrouted to `onNetContact`.
+   - Preserve tightened racket-hit detection (`allInsideDepth` for `isDepthReversal`, plus `isVecReversalAccel`) and dual `isFarApex` check (`p2.v < 52 || p2Ground.v < 52`) in `onDeviceJudge.ts`.
+10. **Video Archiving Policy & `MatchHub.tsx`**:
+    - Archive **live camera** and **shared court stream links** only — do **NOT** archive uploaded local video files.
+    - Keep HD replay quality (`36 MB` cap, `1280px` CRF 19/20/22 without forced `-r 24`; live recording `1080p` / `4 Mbps`), JPEG poster thumbnails, delete/replay/analyze, rally-trimmed playback (`mode="rallies"`), and `MatchHub.tsx` (old `ReplayLibrary.tsx` was intentionally removed).
 
 ---
 
@@ -92,13 +132,19 @@ linejudge/
 
 | Port | Owner | Notes |
 |---|---|---|
-| `8000` (TCP) | `qwen` (`lmsysorg/sglang:inkling-2-mini`) | Shared local multimodal VLM (`thinkingmachines/Inkling-2-Mini`, `--reasoning-parser inkling --enable-multimodal`) |
+| `8000` (TCP) | `qwen` (local SGLang VLM) | Shared local multimodal VLM (`nvidia/Qwen4-35B-A3B-NVFP4` active) |
 | `4000` (TCP) | LiteLLM | Existing LLM proxy — do not disturb |
 | `8888`, `8889` (TCP) | `trading_agent` (`uvicorn`) | **NEVER bind TCP 8888 or 8889!** |
 | `8123` (TCP) | `homeassistant` | SanaHome Home Assistant |
 | `5080`, `1984`, `8554` (TCP) | `wyze-bridge-v2` | SanaHome Wyze camera bridge |
 | `8095` (TCP, `127.0.0.1`) | `wyze-vision-worker` | SanaHome security worker |
 | **`8096` (TCP, `127.0.0.1`)** | **`linejudge-worker`** | **Dedicated LineJudge local API & Spark VLM worker** |
+
+**Protected user recordings on `vijay@spark` (`/app/data/recordings/` inside `linejudge-worker`):**
+- **DO NOT DELETE OR MODIFY** these 3 real match recordings:
+  - `20261224_164722_tennis_1798130841553.mp4`
+  - `20261224_165114_tennis_1798131074116.mp4` (source of `:50`–`:58` rally trace clip)
+  - `20261224_193909_tennis_1798141149062.mp4`
 
 ---
 
@@ -114,11 +160,14 @@ linejudge/
 5. **No Stale Web Caching on iOS WKWebView**:
    - Preserve `Cache-Control: no-cache, no-store, must-revalidate` on BOTH `/` and `/index.html` in `firebase.json`, `cache: 'no-store'` on navigations in `web/public/sw.js`, and `.reloadIgnoringLocalCacheData` in `LineJudgeWebView.swift`.
 6. **Local Mac Development Environment**:
-   - **Node**: `v18.18.2` (`npm 10.2.5`) — keep `playwright-core` pinned to `1.49.1` (last Node 18 LTS release; `1.50+` requires Node 20+).
+   - **Node**: `v18.18.2` (`npm 10.2.5`) — keep `playwright-core` pinned to `1.49.1` (last Node 18 LTS release; `1.50+` requires Node 20+). Note that `make test` skips native TS type-stripping on Node < 22, so run the 25 physics/point-engine tests manually via `esbuild`:
+     ```bash
+     node -e "const esbuild = require('./web/node_modules/esbuild'); esbuild.buildSync({ entryPoints: ['./web/tests/physics-point-engine.test.mjs'], bundle: true, format: 'esm', platform: 'node', outfile: '/tmp/physics_test_bundle.mjs', external: ['node:*'], logLevel: 'silent' });" && node --test /tmp/physics_test_bundle.mjs
+     ```
    - **Java**: Default `java` is JDK 15, while OpenJDK 21 & 23 are installed — Firebase Emulators require JDK 21 (`JAVA_HOME=$(/usr/libexec/java_home -v 21)`, handled automatically in `scripts/e2e-web-test.mjs`).
    - **Browser & Video**: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` + `/usr/local/bin/ffmpeg` are installed; `make test-e2e` pipes a 20s `demalenk/caltennis` clip (`caltennis.y4m`) into Chrome's webcam and runs against Firebase Auth/Firestore Emulators + SSH-tunneled live Spark VLM.
    - **Python**: Mac host `python3` does NOT have `PIL`, `httpx`, `PyJWT`, or `cryptography` installed (only Docker containers on `spark` do). Keep unit tests runnable on Mac host Python without optional deps. Avoid backslashes inside f-strings when writing ad-hoc SSH one-liners to `vijay@spark`.
-   - **Git**: Global git config has `commit.gpgsign = true`; use `git commit --no-gpg-sign` when GPG signing agent is unavailable.
+   - **Git / SSH**: Global git config has `commit.gpgsign = true`; use `git commit --no-gpg-sign` when GPG signing agent is unavailable. The `/bin/bash: /usr/local/bin/sft: No such file or directory` warning during SSH / `git push` is benign.
 7. **iOS Signing & Push Notifications (`ios/`)**:
    - Xcode 27.2 + `/usr/local/bin/xcodegen` installed.
    - Local signing identity: `"Apple Development: vijay2win@me.com (BCXH2M6SUP)"`, Team ID: **`7W8H9626ZT`**.
@@ -126,28 +175,19 @@ linejudge/
 
 ---
 
-## 5. Current Status & Next Steps to Go Live
+## 5. Current Status & Live Deployment
 
-**Completed & verified in this repo (`a85dd39`):**
-- `make test`: **13/13** Python unit tests + TypeScript/Vite build + secret scan PASS.
-- `make ios-build`: `LineJudge.xcodeproj` (`com.linejudge.app`) Simulator build PASS.
-- Standalone worker (`8096`), bridge, Firestore rules/indexes, web PWA, native iPhone app, `caltennis` benchmark, and piped-video Chrome E2E suite are all in place and committed locally.
+**Live production state (see [`HANDOFF.md`](./HANDOFF.md) for commit-by-commit context & open debugging leads):**
+- **Firebase project**: `vijay-linejudge`
+- **Live Web PWA**: `https://lj-tennis.web.app` and `https://vijay-linejudge.web.app` (deployed at **`3462822`**)
+- **`linejudge-worker` (`vijay@spark`, `127.0.0.1:8096`)**: deployed at **`c2a2963`** (`nvidia/Qwen4-35B-A3B-NVFP4` healthy)
+- **`linejudge-bridge` (`vijay@spark`)**: deployed at **`ba02865`**
+- **Verified checks at `3462822`**:
+  - `make test`: **26/26** Python unit tests + `tsc && vite build` + secret scan **PASS**
+  - `physics-point-engine.test.mjs` (bundled via `esbuild` + `node --test`): **25/25 PASS**
+  - `verify_neighbor_filter.mjs` (on `uploaded_media_1798148018530.jpg`): **8/8 PASS** (`ALL_PASS: true`, score `0.8502`)
+- **Open work**: See [`HANDOFF.md`](./HANDOFF.md) for the active `:50`–`:58` rally trace debugging leads on `20261224_165114_tennis_1798131074116.mp4` (`10 fps` HLS).
 
-**Remaining setup when ready to connect your own Firebase project & deploy live:**
-1. **Create a new Firebase project** (e.g., `linejudge-app`) in [Firebase Console](https://console.firebase.google.com):
-   - Enable **Authentication → Google**, **Cloud Firestore**, and **Firebase Hosting**.
-   - Register a **Web App** (copy config into gitignored `web/.env` from `web/.env.example`).
-   - Register an **iOS App** (`com.linejudge.app`), download `GoogleService-Info.plist` into `ios/LineJudge/`, and update `ios/LocalConfig.xcconfig` (`DEVELOPMENT_TEAM = 7W8H9626ZT`, `LINEJUDGE_APP_URL`, `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_REVERSED_CLIENT_ID`).
-   - Download a **Service Account JSON** into `bridge/secrets/service-account.json` (`chmod 600`).
-   - Run `firebase use --add` inside this directory to bind `.firebaserc`.
-2. **Deploy Spark services**:
-   - Copy `worker/.env.example` → `worker/.env` (optionally add a dedicated Telegram bot token for Apple Watch).
-   - Copy `bridge/.env.example` → `bridge/.env`.
-   - Run `make deploy-worker && make deploy-bridge`.
-3. **Deploy Web & Rules, then verify**:
-   - Run `make deploy-web`
-   - Run `make validate-caltennis` (verifies 5/5 on live `linejudge-worker` port `8096`)
-   - Run `make test-e2e` (verifies full Chrome piped-video E2E flow)
-   - Run `make ios-open` and hit ▶ Run to install `LineJudge` onto your iPhone.
-4. **Create GitHub remote (optional)**:
-   - `git remote add origin git@github.com:Vijay2win/LineJudge.git && git push -u origin main`
+**Remaining optional setup (paid Apple push / simulator):**
+- `7W8H9626ZT` is a free Personal Team; once enrolled in the paid Apple Developer Program, add `bridge/secrets/apns_key.p8` and uncomment `LINEJUDGE_ENTITLEMENTS = LineJudge/LineJudge.entitlements` in gitignored `ios/LocalConfig.xcconfig`.
+- Run `make ios-open` and hit ▶ Run to install `LineJudge` onto a physical iPhone.
