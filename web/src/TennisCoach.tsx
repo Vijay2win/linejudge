@@ -1233,7 +1233,7 @@ export default function TennisCoach({
         lastBounceDetectedAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
 
-        if (ev.line_name === 'net' || ev.is_net) {
+        if (ev.is_net) {
           const isLet = ev.verdict === 'LET';
           const { state: nextTurn } = turnTrackerRef.current.onNetContact(isLet, wallNow);
           setMatchTurnState(nextTurn);

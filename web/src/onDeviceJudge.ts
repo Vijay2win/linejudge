@@ -673,12 +673,12 @@ export function isPointInActiveCourtVolume(
   const farTopY = Math.min(cal.quad.fl[1], cal.quad.fr[1]);
 
   // 3. Tier 1: low/mid-height flight directly above our court (allowed for seeding)
-  if (ny01 >= farTopY - 0.16) {
-    for (const drop of [0.03, 0.06, 0.09, 0.12]) {
+  if (ny01 >= farTopY - 0.18) {
+    for (const drop of [0.03, 0.07, 0.11, 0.15]) {
       const gy = ny01 + drop;
       if (gy > 0.995) break;
       const p = applyHomography(H, nx01, gy);
-      if (p && p.u >= -6 && p.u <= 106 && p.v >= -6 && p.v <= 106) {
+      if (p && p.u >= -4 && p.u <= 104 && p.v >= -4 && p.v <= 104) {
         return true;
       }
     }
@@ -1228,11 +1228,10 @@ export function detectCourtQuadFromRgba(
   for (const c of comps) {
     if (winningCompSet.has(c.id)) continue;
     if (c.rawArea < minNeighborArea) continue;
-    const x1 = Math.max(0, (c.minX * ccStride) / w - 0.03);
-    const y1 = Math.max(0, (c.minY * ccStride) / h - 0.16);
-    const x2 = Math.min(1, (c.maxX * ccStride) / w + 0.03);
-    const y2 = Math.min(1, (c.maxY * ccStride) / h + 0.02);
-    // Do not exclude boxes that overlap the core center of our winning court
+    const x1 = Math.max(0, (c.minX * ccStride) / w - 0.02);
+    const y1 = Math.max(0, (c.minY * ccStride) / h - 0.14);
+    const x2 = Math.min(1, (c.maxX * ccStride) / w + 0.02);
+    const y2 = Math.min(1, (c.maxY * ccStride) / h + 0.01);
     if (x2 - x1 > 0.04 && y2 - y1 > 0.04) {
       excludeBoxes.push([
         Number(x1.toFixed(4)),
@@ -3245,9 +3244,9 @@ export class OnDeviceLineJudge {
 
     const dtSec = lastPt ? Math.max(0.02, (now - lastPt.ts) / 1000) : 0.033;
     const jumpDist = lastPt ? Math.hypot(detX - lastPt.x, detY - lastPt.y) : 0;
-    const dtScale = clamp(dtSec / 0.033, 1, 3.0);
-    const maxJump = Math.round(160 * Math.sqrt(dtScale));
-    const maxPredOutlier = Math.round(135 * Math.sqrt(dtScale));
+    const dtScale = clamp(dtSec / 0.033, 1, 5.5);
+    const maxJump = Math.round(clamp(160 * Math.pow(dtScale, 0.68), 160, 420));
+    const maxPredOutlier = Math.round(clamp(135 * Math.pow(dtScale, 0.65), 135, 340));
 
     // Constant-velocity prediction outlier gate (scales with dtSec so 10fps club streams don't drop fast serves!)
     let predOutlier = false;
@@ -3417,14 +3416,23 @@ export class OnDeviceLineJudge {
         }
       }
 
-      // (2) Physics-based RACKET HIT check (depth reversal away from net OR sharp speed acceleration)
+      // (2) Physics-based RACKET HIT check:
+      // - Never fire on clamped airborne far-court projections (v <= 2 or >= 98)
+      // - Require genuine vector-direction reversal when accelerating (never fire on falling gravity arcs!)
+      const allInsideDepth =
+        g1.v >= 2 && g1.v <= 98 && g2.v >= 2 && g2.v <= 98 && g3.v >= 2 && g3.v <= 98;
       const isDepthReversal =
-        Math.abs(dvIn) >= 3.0 &&
-        Math.abs(dvOut) >= 3.0 &&
+        allInsideDepth &&
+        Math.abs(dvIn) >= 5.0 &&
+        Math.abs(dvOut) >= 5.0 &&
         dvIn * dvOut < 0 &&
-        (g2.v < 40 || g2.v > 60);
-      const isSharpAccel = spdIn >= 8 && spdOut > spdIn * 1.45 && spdOut >= 22;
-      if (isDepthReversal || isSharpAccel) {
+        (g2.v < 38 || g2.v > 62);
+      const isVecReversalAccel =
+        t3.y < t2.y - 6 &&
+        (t2.x - t1.x) * (t3.x - t2.x) < -250 &&
+        spdOut >= 24 &&
+        spdOut > spdIn * 1.35;
+      if (isDepthReversal || isVecReversalAccel) {
         racketHit = {
           u: Math.round(clamp(g2.u, -10, 110) * 10) / 10,
           v: Math.round(clamp(g2.v, -10, 110) * 10) / 10,
@@ -3453,9 +3461,9 @@ export class OnDeviceLineJudge {
       let isValidBounce = false;
 
       // Case A: 3-point V-apex (p1 -> p2 descending, p2 -> p3 ascending)
-      // Project p2 onto calibrated ground plane so diagonal cameras classify far vs near half accurately!
+      // Use both 3D-unprojected depth p2.v and ground projection so diagonal far-court bounces stay sensitive!
       const p2Ground = projectFrameToCourt(p2.x / 1000, p2.y / 1000, this.calibration);
-      const isFarApex = p2Ground.v < 52;
+      const isFarApex = p2.v < 52 || p2Ground.v < 52;
       const minFallA = isFarApex ? 1.2 : 5.5;
       const minRiseA = isFarApex ? -1.2 : -4.5;
       const dyInA = p2.y - p1.y;

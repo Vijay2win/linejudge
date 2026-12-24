@@ -147,12 +147,12 @@ function isInActiveCourtVolume(nx01: number, ny01: number, nowMs: number): boole
   const farTopY = Math.min(activeQuad.fl[1], activeQuad.fr[1]);
 
   // 3. Tier 1: low/mid-height flight directly above our court (allowed for seeding)
-  if (ny01 >= farTopY - 0.16) {
-    for (const drop of [0.03, 0.06, 0.09, 0.12]) {
+  if (ny01 >= farTopY - 0.18) {
+    for (const drop of [0.03, 0.07, 0.11, 0.15]) {
       const gy = ny01 + drop;
       if (gy > 0.995) break;
       const p = project(nx01, gy);
-      if (p && p[0] >= -6 && p[0] <= 106 && p[1] >= -6 && p[1] <= 106) {
+      if (p && p[0] >= -4 && p[0] <= 104 && p[1] >= -4 && p[1] <= 104) {
         return true;
       }
     }

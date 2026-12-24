@@ -451,6 +451,19 @@ export class PointEngine {
       const highContact = (obs.zM ?? 0) >= 1.35;
       if (nearBaseline && towardNet && speed >= SERVE_MIN_SPEED_MPS && (highContact || speed >= 13.5)) {
         this.serverSide = side;
+        // When no live scoreboard dictates deuce/ad, infer the serve box from the server's side of the court!
+        if (!this.score) {
+          const launchU =
+            Math.abs(obs.u - 50) >= 8
+              ? obs.u
+              : prevObs && Math.abs(prevObs.u - 50) >= 8
+                ? prevObs.u
+                : null;
+          if (launchU !== null) {
+            this.serveBox =
+              side === 'near' ? (launchU >= 50 ? 'deuce' : 'ad') : launchU < 50 ? 'deuce' : 'ad';
+          }
+        }
         this.phase = 'serve_flight';
         this.rallyShots = 1;
         this.lastHitterSide = side;
@@ -477,7 +490,7 @@ export class PointEngine {
             this.candidateSinceMs = obs.ts;
           }
           this.candidateCrossings += 1;
-          if (this.candidateCrossings >= 2 && this.candidateBounceIn) {
+          if (this.candidateCrossings >= 1 && this.candidateBounceIn) {
             this.phase = 'rally';
             this.rallyShots = 3;
             this.lastHitterSide = side === 'near' ? 'far' : 'near';
