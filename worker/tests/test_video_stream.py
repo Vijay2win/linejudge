@@ -258,3 +258,33 @@ def test_stream_archive_update_storage_and_delete():
         dele = asyncio.run(mgr.delete_archive(recording_id="20261224_140000_mgmt"))
         assert dele["ok"] is True and dele["freed_bytes"] >= 4096
         assert mgr.list_archives() == []
+
+
+def test_stream_archive_thumbnail_data_url_and_cleanup():
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td)
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs")
+        mp4 = rec_dir / "20261224_150000_thumb.mp4"
+        mp4.write_bytes(b"M" * 2048)
+        thumb = mp4.with_suffix(".thumb.jpg")
+        jpeg_bytes = b"\xff\xd8\xff\xe0" + b"J" * 128 + b"\xff\xd9"
+        thumb.write_bytes(jpeg_bytes)
+        (rec_dir / "20261224_150000_thumb.meta.json").write_text(
+            json.dumps(
+                {
+                    "recording_id": "20261224_150000_thumb",
+                    "session_id": "thumb_sess",
+                    "filename": mp4.name,
+                    "status": "saved",
+                }
+            ),
+            encoding="utf-8",
+        )
+        items = mgr.list_archives()
+        assert len(items) == 1
+        expected = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode("ascii")
+        assert items[0]["thumbnail_data_url"] == expected
+
+        dele = asyncio.run(mgr.delete_archive(recording_id="20261224_150000_thumb"))
+        assert dele["ok"] is True
+        assert not thumb.exists()

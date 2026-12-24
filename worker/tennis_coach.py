@@ -110,7 +110,8 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     '  "shot_placements": [{"x": 0-100, "y": 0-100, "shot_type": "forehand"|"backhand"|"serve"|"volley", "outcome": "in"|"out"|"winner"|"error", "speed_mph": int}],\n'
     '  "highlights": [{"timestamp_sec": number, "frame_index": 1-based int, "shot_type": "string", "speed_mph": int, "title": "short title", "note": "why this moment was great"}],\n'
     '  "lowlights": [{"timestamp_sec": number, "frame_index": 1-based int, "shot_type": "string", "title": "short title", "note": "what went wrong", "fix": "concrete mechanical cue to fix it"}],\n'
-    '  "drills": ["actionable drill 1", "actionable drill 2", "actionable drill 3"]\n'
+    '  "drills": ["actionable drill 1", "actionable drill 2", "actionable drill 3"],\n'
+    '  "strategy_insights": {"winning_patterns": ["..."], "losing_patterns": ["..."], "estimated_level": "e.g. NTRP 4.0 Club", "play_style": "e.g. Aggressive Baseliner"}\n'
     "}\n"
     "Rules:\n"
     "- Include 2-4 concrete highlights and 2-4 concrete lowlights grounded in actual frame timestamps.\n"
@@ -739,6 +740,7 @@ class TennisSessionReport:
     highlights: list[dict[str, Any]] = field(default_factory=list)
     lowlights: list[dict[str, Any]] = field(default_factory=list)
     drills: list[str] = field(default_factory=list)
+    strategy_insights: dict[str, Any] = field(default_factory=dict)
     line_calls: list[dict[str, Any]] = field(default_factory=list)
     match_score: Optional[dict[str, Any]] = None
     live_stats: Optional[dict[str, Any]] = None
@@ -764,6 +766,20 @@ class TennisSessionReport:
         highlights = data.get("highlights") if isinstance(data.get("highlights"), list) else []
         lowlights = data.get("lowlights") if isinstance(data.get("lowlights"), list) else []
         drills = [str(d) for d in (data.get("drills") or []) if str(d).strip()]
+        raw_si = data.get("strategy_insights")
+        strategy_insights: dict[str, Any] = {}
+        if isinstance(raw_si, dict):
+            win = [str(x).strip()[:160] for x in (raw_si.get("winning_patterns") or []) if str(x).strip()][:4]
+            lose = [str(x).strip()[:160] for x in (raw_si.get("losing_patterns") or []) if str(x).strip()][:4]
+            est_lvl = str(raw_si.get("estimated_level") or "").strip()[:64]
+            style = str(raw_si.get("play_style") or "").strip()[:64]
+            if win or lose or est_lvl or style:
+                strategy_insights = {
+                    "winning_patterns": win,
+                    "losing_patterns": lose,
+                    "estimated_level": est_lvl,
+                    "play_style": style,
+                }
         return cls(
             session_id=session_id,
             created_at=datetime.now(timezone.utc).isoformat(),
@@ -776,6 +792,7 @@ class TennisSessionReport:
             highlights=[h for h in highlights if isinstance(h, dict)][:8],
             lowlights=[l for l in lowlights if isinstance(l, dict)][:8],
             drills=drills[:6],
+            strategy_insights=strategy_insights,
             line_calls=list(line_calls or []),
             match_score=match_score if isinstance(match_score, dict) else None,
             live_stats=live_stats if isinstance(live_stats, dict) else None,
@@ -796,6 +813,7 @@ class TennisSessionReport:
             "highlights": self.highlights,
             "lowlights": self.lowlights,
             "drills": self.drills,
+            "strategy_insights": self.strategy_insights,
             "line_calls": self.line_calls,
             "duration_sec": round(self.duration_sec, 1),
             "source": self.source,

@@ -99,6 +99,7 @@ export interface StreamArchiveItem {
   overall_grade?: string;
   highlight_count?: number;
   lowlight_count?: number;
+  thumbnail_data_url?: string;
 }
 
 export interface TennisShotPlacement {
@@ -150,6 +151,12 @@ export interface TennisSessionRecord {
   highlights?: TennisHighlightItem[];
   lowlights?: TennisHighlightItem[];
   drills?: string[];
+  strategy_insights?: {
+    winning_patterns?: string[];
+    losing_patterns?: string[];
+    estimated_level?: string;
+    play_style?: string;
+  };
   line_calls?: TennisLineCall[];
   match_score?: {
     summary: string;

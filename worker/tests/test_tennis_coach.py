@@ -378,3 +378,32 @@ def test_verify_out_ball_in_frames_rejects_empty_surround_and_accepts_real_ball(
     assert verify_out_ball_in_frames(frames, 1, (545, 590, 580, 635)) is True
     # Empty green surround far from ball -> rejected
     assert verify_out_ball_in_frames(frames, 1, (100, 750, 125, 785)) is False
+
+
+def test_session_report_strategy_insights_roundtrip_and_default():
+    rep_empty = TennisSessionReport.from_model_dict(
+        session_id="si_empty",
+        data={"title": "Quick Hit", "overall_grade": "B", "summary": "Good session."},
+    )
+    assert rep_empty.strategy_insights == {}
+    assert rep_empty.to_dict()["strategy_insights"] == {}
+
+    rep_full = TennisSessionReport.from_model_dict(
+        session_id="si_full",
+        data={
+            "title": "Club Match",
+            "overall_grade": "A-",
+            "summary": "Strong serve-plus-one.",
+            "strategy_insights": {
+                "winning_patterns": ["p1", "p2", "p3", "p4", "p5"],
+                "losing_patterns": ["l1", " ", "l2"],
+                "estimated_level": "NTRP 4.0 Club",
+                "play_style": "Aggressive Baseliner",
+            },
+        },
+    )
+    d = rep_full.to_dict()["strategy_insights"]
+    assert d["winning_patterns"] == ["p1", "p2", "p3", "p4"]
+    assert d["losing_patterns"] == ["l1", "l2"]
+    assert d["estimated_level"] == "NTRP 4.0 Club"
+    assert d["play_style"] == "Aggressive Baseliner"

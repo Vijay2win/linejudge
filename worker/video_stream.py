@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import tempfile
 import time
 from typing import Any, Optional
@@ -766,6 +767,83 @@ class StreamArchiveManager:
                 return item
         return None
 
+    def _ensure_thumbnail_bytes(self, mp4_path: Path) -> Optional[bytes]:
+        """Return a compact JPEG poster (<= 24 KB) cached alongside the MP4."""
+        if not mp4_path.exists():
+            return None
+        thumb_path = mp4_path.with_suffix(".thumb.jpg")
+        try:
+            if thumb_path.exists() and 0 < thumb_path.stat().st_size <= 24_000:
+                return thumb_path.read_bytes()
+        except OSError:
+            pass
+        if not has_ffmpeg():
+            return None
+        try:
+            if mp4_path.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+
+        for ss in ("2", "0"):
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        ss,
+                        "-i",
+                        str(mp4_path),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=320:-2",
+                        "-q:v",
+                        "6",
+                        str(thumb_path),
+                    ],
+                    timeout=8,
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if thumb_path.exists() and 0 < thumb_path.stat().st_size <= 24_000:
+                    return thumb_path.read_bytes()
+                if thumb_path.exists() and thumb_path.stat().st_size > 24_000:
+                    subprocess.run(
+                        [
+                            "ffmpeg",
+                            "-y",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-ss",
+                            ss,
+                            "-i",
+                            str(mp4_path),
+                            "-frames:v",
+                            "1",
+                            "-vf",
+                            "scale=240:-2",
+                            "-q:v",
+                            "9",
+                            str(thumb_path),
+                        ],
+                        timeout=8,
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if thumb_path.exists() and 0 < thumb_path.stat().st_size <= 24_000:
+                        return thumb_path.read_bytes()
+            except Exception:
+                continue
+        return None
+
     def list_archives(self, limit: int = 30) -> list[dict[str, Any]]:
         if not self.recordings_dir.exists():
             return []
@@ -775,6 +853,7 @@ class StreamArchiveManager:
             reverse=True,
         )
         items: list[dict[str, Any]] = []
+        thumb_count = 0
         for mp4_path in mp4_files[: max(1, min(200, int(limit)))]:
             if ".raw." in mp4_path.name:
                 continue
@@ -787,31 +866,36 @@ class StreamArchiveManager:
                 size_bytes = int(meta.get("size_bytes", 0) or 0)
             rec_id = str(meta.get("recording_id") or stem)
             is_active = rec_id in self._active or rec_id in self._upload_active
-            items.append(
-                {
-                    "recording_id": rec_id,
-                    "session_id": str(meta.get("session_id") or stem),
-                    "filename": mp4_path.name,
-                    "host_path": str(meta.get("host_path") or self._host_path(mp4_path.name)),
-                    "size_bytes": size_bytes,
-                    "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
-                    "status": "recording" if is_active else str(meta.get("status") or ("saved" if size_bytes > 0 else "error")),
-                    "active": is_active,
-                    "source_kind": str(meta.get("source_kind") or "remote_stream"),
-                    "court_mode": str(meta.get("court_mode") or ""),
-                    "title": str(meta.get("title") or ""),
-                    "started_at": str(meta.get("started_at") or ""),
-                    "ended_at": str(meta.get("ended_at") or ""),
-                    "line_call_count": int(meta.get("line_call_count", len(meta.get("line_calls") or [])) or 0),
-                    "starred": bool(meta.get("starred", False)),
-                    "notes": str(meta.get("notes") or ""),
-                    "tags": list(meta.get("tags") or []) if isinstance(meta.get("tags"), list) else [],
-                    "analyzed": bool(meta.get("analyzed", False)),
-                    "overall_grade": str(meta.get("overall_grade") or ""),
-                    "highlight_count": int(meta.get("highlight_count", len(meta.get("highlights") or [])) or 0),
-                    "lowlight_count": int(meta.get("lowlight_count", len(meta.get("lowlights") or [])) or 0),
-                }
-            )
+            entry: dict[str, Any] = {
+                "recording_id": rec_id,
+                "session_id": str(meta.get("session_id") or stem),
+                "filename": mp4_path.name,
+                "host_path": str(meta.get("host_path") or self._host_path(mp4_path.name)),
+                "size_bytes": size_bytes,
+                "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
+                "status": "recording" if is_active else str(meta.get("status") or ("saved" if size_bytes > 0 else "error")),
+                "active": is_active,
+                "source_kind": str(meta.get("source_kind") or "remote_stream"),
+                "court_mode": str(meta.get("court_mode") or ""),
+                "title": str(meta.get("title") or ""),
+                "started_at": str(meta.get("started_at") or ""),
+                "ended_at": str(meta.get("ended_at") or ""),
+                "line_call_count": int(meta.get("line_call_count", len(meta.get("line_calls") or [])) or 0),
+                "starred": bool(meta.get("starred", False)),
+                "notes": str(meta.get("notes") or ""),
+                "tags": list(meta.get("tags") or []) if isinstance(meta.get("tags"), list) else [],
+                "analyzed": bool(meta.get("analyzed", False)),
+                "overall_grade": str(meta.get("overall_grade") or ""),
+                "highlight_count": int(meta.get("highlight_count", len(meta.get("highlights") or [])) or 0),
+                "lowlight_count": int(meta.get("lowlight_count", len(meta.get("lowlights") or [])) or 0),
+            }
+            if not is_active and thumb_count < 16:
+                thumb_bytes = self._ensure_thumbnail_bytes(mp4_path)
+                if thumb_bytes:
+                    b64 = base64.b64encode(thumb_bytes).decode("ascii")
+                    entry["thumbnail_data_url"] = f"data:image/jpeg;base64,{b64}"
+                    thumb_count += 1
+            items.append(entry)
         return items
 
     def storage_stats(self) -> dict[str, Any]:
@@ -955,6 +1039,7 @@ class StreamArchiveManager:
         targets: list[Path] = []
         if mp4_p is not None:
             targets.append(mp4_p)
+            targets.append(mp4_p.with_suffix(".thumb.jpg"))
         if meta_p is not None:
             targets.append(meta_p)
         if self.recordings_dir.exists():
@@ -1343,8 +1428,10 @@ class StreamArchiveManager:
         transfer_id = f"rp_{int(time.time() * 1000)}_{_safe_slug(rid)[:24]}"
         out_path = self._replay_dir / f"{transfer_id}.mp4"
         effective_mode = "full"
+        segments_count = 0
+        trimmed_pct = 0.0
 
-        # Gather valid highlight timestamps from caller or metadata sidecar
+        # Gather valid highlight or rally timestamps from caller or metadata sidecar
         req_mode = str(mode or "full").strip().lower()
         clean_ts: list[float] = []
         if req_mode == "highlights":
@@ -1370,10 +1457,175 @@ class StreamArchiveManager:
                 if len(clean_ts) >= 10:
                     break
 
+        if req_mode == "rallies" and has_ffmpeg():
+            src_dur = float(meta.get("duration_sec", 0.0) or 0.0)
+            if src_dur <= 0.5 and shutil.which("ffprobe"):
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "format=duration",
+                        "-of",
+                        "default=noprint_wrappers=1:nokey=1",
+                        str(mp4_path),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    out_d, _err_d = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                    if proc.returncode == 0:
+                        probed = float((out_d or b"").decode("utf-8", "ignore").strip() or 0.0)
+                        if probed > 0.5:
+                            src_dur = probed
+                except Exception:
+                    pass
+
+            if src_dur <= 0.0 or src_dur > 30.0:
+                raw_rally_ts: list[float] = []
+                if isinstance(timestamps, list):
+                    for t in timestamps:
+                        if isinstance(t, (int, float)) and t >= 0:
+                            raw_rally_ts.append(float(t))
+                for key in ("highlights", "lowlights", "line_calls"):
+                    for item in meta.get(key) or []:
+                        if isinstance(item, dict):
+                            t = item.get("timestamp_sec")
+                            if isinstance(t, (int, float)) and t >= 0:
+                                raw_rally_ts.append(float(t))
+
+                if len(raw_rally_ts) < 4:
+                    try:
+                        proc = await asyncio.create_subprocess_exec(
+                            "ffmpeg",
+                            "-hide_banner",
+                            "-i",
+                            str(mp4_path),
+                            "-vf",
+                            "fps=1,scale=160:-2,select='gt(scene,0.035)',showinfo",
+                            "-f",
+                            "null",
+                            "-",
+                            stdout=asyncio.subprocess.DEVNULL,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        try:
+                            _o, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=35.0)
+                        except asyncio.TimeoutError:
+                            proc.kill()
+                            _o, stderr_b = await proc.communicate()
+                        stderr_txt = (stderr_b or b"").decode("utf-8", "ignore")
+                        for m in re.findall(r"pts_time:([0-9]+(?:\.[0-9]+)?)", stderr_txt):
+                            try:
+                                raw_rally_ts.append(float(m))
+                            except ValueError:
+                                continue
+                    except Exception as exc:
+                        logger.warning("Scene scan for rallies failed on %s: %s", mp4_path.name, exc)
+
+                intervals: list[list[float]] = []
+                for tv in sorted(raw_rally_ts):
+                    if src_dur > 0.0 and tv > src_dur:
+                        continue
+                    s0 = max(0.0, tv - 3.5)
+                    s1 = min(src_dur, tv + 4.0) if src_dur > 0.0 else tv + 4.0
+                    if s1 - s0 < 0.8:
+                        continue
+                    if intervals and s0 - intervals[-1][1] < 2.5:
+                        intervals[-1][1] = max(intervals[-1][1], s1)
+                    else:
+                        intervals.append([s0, s1])
+                    if len(intervals) >= 14 and intervals[-1][1] - intervals[-1][0] > 0:
+                        continue
+
+                # Cap to 14 intervals and ~180s total
+                capped_intervals: list[tuple[float, float]] = []
+                kept_dur = 0.0
+                for s0, s1 in intervals[:14]:
+                    dur_seg = s1 - s0
+                    if kept_dur >= 180.0:
+                        break
+                    if kept_dur + dur_seg > 180.0:
+                        dur_seg = 180.0 - kept_dur
+                        if dur_seg < 1.5:
+                            break
+                        s1 = s0 + dur_seg
+                    capped_intervals.append((s0, s1))
+                    kept_dur += dur_seg
+
+                if capped_intervals:
+                    seg_dir = self._replay_dir / f"{transfer_id}_rallies"
+                    seg_dir.mkdir(parents=True, exist_ok=True)
+                    seg_paths: list[Path] = []
+                    actual_kept = 0.0
+                    try:
+                        for idx, (s0, s1) in enumerate(capped_intervals):
+                            seg_p = seg_dir / f"seg_{idx:02d}.mp4"
+                            seg_dur = max(1.0, s1 - s0)
+                            rc, _err = await _run_ffmpeg(
+                                [
+                                    "-y",
+                                    "-ss",
+                                    f"{s0:.2f}",
+                                    "-i",
+                                    str(mp4_path),
+                                    "-t",
+                                    f"{seg_dur:.2f}",
+                                    "-vf",
+                                    "scale='min(640,iw)':-2",
+                                    "-c:v",
+                                    "libx264",
+                                    "-preset",
+                                    "veryfast",
+                                    "-crf",
+                                    "25",
+                                    "-pix_fmt",
+                                    "yuv420p",
+                                    "-movflags",
+                                    "+faststart",
+                                    "-an",
+                                    str(seg_p),
+                                ],
+                                timeout_sec=45.0,
+                            )
+                            if rc == 0 and seg_p.exists() and seg_p.stat().st_size > 1000:
+                                seg_paths.append(seg_p)
+                                actual_kept += seg_dur
+                        if seg_paths:
+                            list_file = seg_dir / "concat.txt"
+                            list_file.write_text(
+                                "\n".join(f"file '{p}'" for p in seg_paths) + "\n",
+                                encoding="utf-8",
+                            )
+                            rc, _err = await _run_ffmpeg(
+                                [
+                                    "-y",
+                                    "-f",
+                                    "concat",
+                                    "-safe",
+                                    "0",
+                                    "-i",
+                                    str(list_file),
+                                    "-c",
+                                    "copy",
+                                    "-movflags",
+                                    "+faststart",
+                                    str(out_path),
+                                ],
+                                timeout_sec=45.0,
+                            )
+                            if rc == 0 and out_path.exists() and out_path.stat().st_size > 1000:
+                                effective_mode = "rallies"
+                                segments_count = len(seg_paths)
+                                if src_dur > 0.0:
+                                    trimmed_pct = round(max(0.0, min(99.0, (1.0 - actual_kept / src_dur) * 100.0)), 1)
+                    finally:
+                        shutil.rmtree(seg_dir, ignore_errors=True)
+
         if req_mode == "highlights" and clean_ts and has_ffmpeg():
             seg_dir = self._replay_dir / f"{transfer_id}_segs"
             seg_dir.mkdir(parents=True, exist_ok=True)
-            seg_paths: list[Path] = []
+            seg_paths = []
             try:
                 for idx, tv in enumerate(clean_ts):
                     seg_p = seg_dir / f"seg_{idx:02d}.mp4"
@@ -1431,6 +1683,7 @@ class StreamArchiveManager:
                     )
                     if rc == 0 and out_path.exists() and out_path.stat().st_size > 1000:
                         effective_mode = "highlights"
+                        segments_count = len(seg_paths)
             finally:
                 shutil.rmtree(seg_dir, ignore_errors=True)
 
@@ -1495,10 +1748,16 @@ class StreamArchiveManager:
             "recording_id": rid,
             "session_id": sid,
             "mode": effective_mode,
-            "filename": mp4_path.name if effective_mode == "full" else f"{mp4_path.stem}_highlights.mp4",
+            "filename": (
+                mp4_path.name
+                if effective_mode == "full"
+                else f"{mp4_path.stem}_{effective_mode}.mp4"
+            ),
             "total_bytes": total_bytes,
             "chunk_size": chunk_size,
             "total_chunks": total_chunks,
+            "segments_count": segments_count,
+            "trimmed_pct": trimmed_pct,
         }
 
     def fetch_replay_chunk(self, *, transfer_id: str, chunk_index: int) -> dict[str, Any]:

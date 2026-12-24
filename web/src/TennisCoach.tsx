@@ -40,7 +40,7 @@ import {
   loadMatchVideo,
   saveMatchVideo,
 } from './videoStore';
-import ReplayLibrary from './ReplayLibrary';
+import MatchHub, { type DetailTab, type ReplayCacheEntry, type ReplayMode } from './MatchHub';
 import OutCallStream from './OutCallStream';
 import TennisVideoStudio, {
   type LiveBallSample,
@@ -281,7 +281,8 @@ export default function TennisCoach({
   const [simpleCourtScreen, setSimpleCourtScreen] = useState(false);
   const [showPipPreview, setShowPipPreview] = useState(false);
   const [livePreviewMode, setLivePreviewMode] = useState<VideoPreviewMode>('thumbnail');
-  const [replaySection, setReplaySection] = useState<ReplaySection>('replay');
+  const [hubDetailTab, setHubDetailTab] = useState<DetailTab>('video');
+  const [modeReplays, setModeReplays] = useState<Record<string, ReplayCacheEntry>>({});
   const [autoCallEnabled, setAutoCallEnabled] = useState(
     tennisSettings?.autoCallEnabled ?? true
   );
@@ -403,19 +404,7 @@ export default function TennisCoach({
   const [cachedSessionIds, setCachedSessionIds] = useState<string[]>([]);
   const [loadingArchives, setLoadingArchives] = useState(false);
   const [analyzingRecordingId, setAnalyzingRecordingId] = useState<string | null>(null);
-  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
-  const [showAddHighlightForm, setShowAddHighlightForm] = useState(false);
-  const [newHlTime, setNewHlTime] = useState('');
-  const [newHlTitle, setNewHlTitle] = useState('');
-  const [newHlNote, setNewHlNote] = useState('');
   const [loadingReplayFor, setLoadingReplayFor] = useState<{ key: string; label: string } | null>(null);
-  const [archivePreviewUrl, setArchivePreviewUrl] = useState<{
-    recording_id: string;
-    session_id?: string;
-    filename: string;
-    url: string;
-    mode: string;
-  } | null>(null);
   const liveUploadQueueRef = useRef<
     Array<{
       recording_id: string;
@@ -2091,10 +2080,20 @@ export default function TennisCoach({
         return next;
       });
       delete recordedBlobsRef.current[arch.session_id];
-      if (archivePreviewUrl?.recording_id === arch.recording_id) {
-        URL.revokeObjectURL(archivePreviewUrl.url);
-        setArchivePreviewUrl(null);
-      }
+      setModeReplays((prev) => {
+        const next = { ...prev };
+        for (const k of Object.keys(next)) {
+          if (k.startsWith(`${arch.recording_id}:`) || k.startsWith(`${arch.session_id}:`)) {
+            try {
+              URL.revokeObjectURL(next[k].url);
+            } catch {
+              // ignore
+            }
+            delete next[k];
+          }
+        }
+        return next;
+      });
       if (!bridgeOnline) {
         onNotify('info', 'Removed local cached video (connect Spark bridge to delete MP4 on Spark).');
         return;
@@ -2135,7 +2134,7 @@ export default function TennisCoach({
         onNotify('error', err instanceof Error ? err.message : 'Delete failed.');
       }
     },
-    [bridgeOnline, userEmail, onNotify, refreshSparkArchives, archivePreviewUrl]
+    [bridgeOnline, userEmail, onNotify, refreshSparkArchives]
   );
 
   const analyzeSparkArchive = useCallback(
@@ -2176,7 +2175,7 @@ export default function TennisCoach({
             if (d.status === 'done' && d.result?.ok) {
               const sid = d.result.session_id || d.session_id || arch.session_id;
               setSelectedSessionId(sid);
-              setReplaySection('highlights');
+              setHubDetailTab('video');
               void refreshSparkArchives();
               onNotify('success', 'Replay analyzed — Highlights, Lowlights, Stats & Drills ready!');
               resolve();
@@ -2211,7 +2210,6 @@ export default function TennisCoach({
         delete next[session.session_id];
         return next;
       });
-      setConfirmDeleteSessionId(null);
       if (!bridgeOnline) return;
       try {
         await addDoc(collection(db, 'tennis_requests'), {
@@ -2333,9 +2331,8 @@ export default function TennisCoach({
     async (opts: {
       sessionId?: string;
       recordingId?: string;
-      mode: 'full' | 'highlights';
+      mode: ReplayMode;
       timestamps?: number[];
-      previewOnly?: boolean;
     }) => {
       if (!bridgeOnline) {
         onNotify('error', 'Spark bridge is offline — cannot stream replay right now.');
@@ -2344,7 +2341,12 @@ export default function TennisCoach({
       const key = `${opts.recordingId || opts.sessionId || 'replay'}:${opts.mode}`;
       setLoadingReplayFor({
         key,
-        label: opts.mode === 'highlights' ? 'Cutting highlight reel on Spark…' : 'Preparing replay on Spark…',
+        label:
+          opts.mode === 'highlights'
+            ? 'Cutting highlight reel on Spark…'
+            : opts.mode === 'rallies'
+              ? 'Removing dead time on Spark…'
+              : 'Preparing replay on Spark…',
       });
       try {
         const prepPayload: Record<string, unknown> = {
@@ -2368,6 +2370,8 @@ export default function TennisCoach({
           filename?: string;
           total_chunks?: number;
           total_bytes?: number;
+          segments_count?: number;
+          trimmed_pct?: number;
           error?: string;
         }>((resolve, reject) => {
           const timer = window.setTimeout(() => {
@@ -2391,6 +2395,8 @@ export default function TennisCoach({
                 filename?: string;
                 total_chunks?: number;
                 total_bytes?: number;
+                segments_count?: number;
+                trimmed_pct?: number;
               });
             } else {
               reject(new Error(String(d.result?.error || d.error || 'Replay unavailable on Spark.')));
@@ -2411,7 +2417,9 @@ export default function TennisCoach({
             label:
               opts.mode === 'highlights'
                 ? `Loading highlights… ${idx + 1}/${totalChunks}`
-                : `Loading replay… ${idx + 1}/${totalChunks}`,
+                : opts.mode === 'rallies'
+                  ? `Loading rallies… ${idx + 1}/${totalChunks}`
+                  : `Loading replay… ${idx + 1}/${totalChunks}`,
           });
           const chRef = await addDoc(collection(db, 'tennis_requests'), {
             kind: 'fetch_archive_chunk',
@@ -2448,31 +2456,46 @@ export default function TennisCoach({
 
         const blob = new Blob(parts as BlobPart[], { type: 'video/mp4' });
         const blobUrl = URL.createObjectURL(blob);
-        const effMode = prep.mode || opts.mode;
+        const effMode: ReplayMode =
+          prep.mode === 'highlights' || prep.mode === 'rallies' ? prep.mode : 'full';
         const targetSid = opts.sessionId || prep.session_id || '';
+        const cacheKey = `${opts.recordingId || prep.recording_id || targetSid}:${opts.mode}`;
+
+        setModeReplays((prev) => {
+          const old = prev[cacheKey];
+          if (old?.url && old.url !== blobUrl) {
+            try {
+              URL.revokeObjectURL(old.url);
+            } catch {
+              // ignore
+            }
+          }
+          return {
+            ...prev,
+            [cacheKey]: {
+              url: blobUrl,
+              blob,
+              filename: prep.filename || `${opts.mode}.mp4`,
+              mode: effMode,
+              segmentsCount: prep.segments_count,
+              trimmedPct: prep.trimmed_pct,
+            },
+          };
+        });
 
         if (effMode === 'full' && targetSid) {
           recordedBlobsRef.current[targetSid] = blob;
           setRecordedVideos((prev) => ({ ...prev, [targetSid]: blobUrl }));
           void saveMatchVideo(targetSid, blob, 'spark_archive');
         }
-        if (opts.previewOnly || effMode === 'highlights' || !targetSid) {
-          setArchivePreviewUrl((prev) => {
-            if (prev?.url) URL.revokeObjectURL(prev.url);
-            return {
-              recording_id: prep.recording_id || opts.recordingId || targetSid,
-              session_id: targetSid || undefined,
-              filename: prep.filename || 'replay.mp4',
-              url: blobUrl,
-              mode: effMode,
-            };
-          });
-        }
+        const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
         onNotify(
           'success',
           effMode === 'highlights'
-            ? `Highlight reel ready (${(blob.size / (1024 * 1024)).toFixed(1)} MB)!`
-            : `Replay loaded (${(blob.size / (1024 * 1024)).toFixed(1)} MB) — saved for instant playback!`
+            ? `Highlight reel ready (${sizeMb} MB)!`
+            : effMode === 'rallies'
+              ? `Rallies ready${prep.trimmed_pct ? ` — skipped ${Math.round(prep.trimmed_pct)}% dead time` : ''} (${sizeMb} MB)!`
+              : `Replay loaded (${sizeMb} MB)!`
         );
       } catch (err) {
         onNotify('error', err instanceof Error ? err.message : 'Failed loading replay from Spark.');
@@ -3843,18 +3866,21 @@ export default function TennisCoach({
                           ? 'is-tracking'
                           : ''
                     }`}
+                    title={
+                      trackerBackend === 'loading'
+                        ? 'Loading TrackNet model…'
+                        : `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}×${onDeviceFps ? ` • ${onDeviceFps}fps` : ''}`
+                    }
                   >
                     {checkingLine || autoChecking
-                      ? 'Qwen4 Video…'
+                      ? 'Checking Call…'
                       : trackerBackend === 'loading'
-                        ? 'Loading TrackNet…'
+                        ? 'Starting…'
                         : ballLiveActive
-                          ? `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}× • ${onDeviceFps || 20}fps`
-                          : onDeviceFps
-                            ? `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}×`
-                            : activeStreamMeta && corsBlockedRef.current
-                              ? 'Spark Stream'
-                              : 'TrackNet Ready'}
+                          ? 'Tracking'
+                          : activeStreamMeta && corsBlockedRef.current
+                            ? 'Spark Stream'
+                            : 'Ready'}
                   </span>
                   <button
                     type="button"
@@ -3879,9 +3905,9 @@ export default function TennisCoach({
                   {activeArchive && (
                     <span
                       className="live-hud-pill is-static is-tracking"
-                      title={`Archiving full MP4 to ${activeArchive.host_path}`}
+                      title={`Saving full MP4 to ${activeArchive.host_path}`}
                     >
-                      💾 Saving MP4
+                      Saving Video
                     </span>
                   )}
                   {outCount > 0 && (
@@ -3889,7 +3915,7 @@ export default function TennisCoach({
                       type="button"
                       className="live-hud-pill is-danger"
                       onClick={() => {
-                        setReplaySection('faults');
+                        setHubDetailTab('calls');
                         setSubView('sessions');
                       }}
                       title="Review Faults, Outs & Net calls"
@@ -4063,7 +4089,7 @@ export default function TennisCoach({
                     type="button"
                     className="live-hud-pill"
                     onClick={() => {
-                      setReplaySection('faults');
+                      setHubDetailTab('calls');
                       setSubView('sessions');
                     }}
                   >
@@ -4125,7 +4151,7 @@ export default function TennisCoach({
                       if (isUploadedPlayback && typeof lastVerdict.call.timestamp_sec === 'number') {
                         seekUploadedVideo(Math.max(0, lastVerdict.call.timestamp_sec - 0.8));
                       } else {
-                        setReplaySection('faults');
+                        setHubDetailTab('calls');
                         setSubView('sessions');
                       }
                     }}
@@ -4786,1168 +4812,62 @@ export default function TennisCoach({
       )}
 
       {subView === 'sessions' && (
-        <div className="tennis-offline-stage">
-          {analyzing && (
-            <div className="tennis-analyzing-bar">
-              <div className="spinner-sm" />
-              <span>{analyzeStatus || 'Analyzing your recorded match on DGX Spark...'}</span>
-            </div>
-          )}
-
-          <ReplayLibrary
-            archives={streamArchives}
-            storage={archiveStorage}
-            loading={loadingArchives}
-            cachedSessionIds={cachedSessionIds}
-            loadingReplayFor={loadingReplayFor}
-            analyzingRecordingId={analyzingRecordingId}
-            preview={archivePreviewUrl}
-            onRefresh={() => void refreshSparkArchives()}
-            onClearCache={() => void clearLocalVideoCache()}
-            onWatch={(arch, mode) =>
-              void loadReplayFromSpark({
-                sessionId: arch.session_id,
-                recordingId: arch.recording_id,
-                mode,
-                previewOnly: true,
-              })
+        <MatchHub
+          sessions={sessions}
+          archives={streamArchives}
+          storage={archiveStorage}
+          loadingArchives={loadingArchives}
+          bridgeOnline={bridgeOnline}
+          analyzing={analyzing}
+          analyzeStatus={analyzeStatus}
+          analyzingRecordingId={analyzingRecordingId}
+          cachedSessionIds={cachedSessionIds}
+          recordedVideos={recordedVideos}
+          recordedBlobsRef={recordedBlobsRef}
+          modeReplays={modeReplays}
+          loadingReplayFor={loadingReplayFor}
+          initialSelectedSessionId={selectedSessionId}
+          initialDetailTab={hubDetailTab}
+          onRefreshArchives={() => void refreshSparkArchives()}
+          onClearDeviceCache={() => void clearLocalVideoCache()}
+          onLoadReplay={(opts) => void loadReplayFromSpark(opts)}
+          onAnalyzeArchive={(arch) => void analyzeSparkArchive(arch)}
+          onStopLiveArchive={(arch) => {
+            const matched = sessions.find((s) => s.session_id === arch.session_id);
+            void addDoc(collection(db, 'tennis_requests'), {
+              kind: 'stop_stream_archive',
+              recording_id: arch.recording_id,
+              session_id: arch.session_id,
+              line_calls: (matched?.line_calls || []).slice(0, 100).map((c) => ({
+                verdict: c.verdict,
+                timestamp_sec: c.timestamp_sec ?? 0,
+                court_xy: c.court_xy ?? null,
+              })),
+              status: 'pending',
+              requested_by: userEmail,
+              created_at: serverTimestamp(),
+            }).then(() => {
+              onNotify('info', `Stopping ${arch.filename}…`);
+              window.setTimeout(() => void refreshSparkArchives(), 2500);
+            });
+          }}
+          onUpdateArchive={(arch, patch) => void updateSparkArchive(arch, patch)}
+          onDeleteArchive={(arch, delSess) => void deleteSparkArchive(arch, delSess)}
+          onDeleteSession={(sess, delArch) => void deleteMatchSession(sess, delArch)}
+          onUpdateSessionMoments={(sess, hi, lo) => void updateSessionMoments(sess, hi, lo)}
+          onCopyScp={async (hostPath) => {
+            const cmd = `scp vijay@spark:${hostPath} ~/Desktop/`;
+            try {
+              await navigator.clipboard.writeText(cmd);
+              onNotify('success', `Copied: ${cmd}`);
+            } catch {
+              onNotify('info', cmd);
             }
-            onAnalyze={(arch) => void analyzeSparkArchive(arch)}
-            onStopLive={(arch) => {
-              const matched = sessions.find((s) => s.session_id === arch.session_id);
-              void addDoc(collection(db, 'tennis_requests'), {
-                kind: 'stop_stream_archive',
-                recording_id: arch.recording_id,
-                session_id: arch.session_id,
-                line_calls: (matched?.line_calls || []).slice(0, 100).map((c) => ({
-                  verdict: c.verdict,
-                  timestamp_sec: c.timestamp_sec ?? 0,
-                  court_xy: c.court_xy ?? null,
-                })),
-                status: 'pending',
-                requested_by: userEmail,
-                created_at: serverTimestamp(),
-              }).then(() => {
-                onNotify('info', `Stopping ${arch.filename}…`);
-                window.setTimeout(() => void refreshSparkArchives(), 2500);
-              });
-            }}
-            onUpdate={(arch, patch) => void updateSparkArchive(arch, patch)}
-            onDelete={(arch, delSess) => void deleteSparkArchive(arch, delSess)}
-            onOpenReport={(sid) => {
-              setSelectedSessionId(sid);
-              setReplaySection('replay');
-            }}
-            onCopyScp={async (arch) => {
-              const cmd = `scp vijay@spark:${arch.host_path} ~/Desktop/`;
-              try {
-                await navigator.clipboard.writeText(cmd);
-                onNotify('success', `Copied: ${cmd}`);
-              } catch {
-                onNotify('info', cmd);
-              }
-            }}
-            onClosePreview={() => {
-              if (archivePreviewUrl?.url) URL.revokeObjectURL(archivePreviewUrl.url);
-              setArchivePreviewUrl(null);
-            }}
-            onBookmarkHighlight={(recordingId, tsSec, title) => {
-              const arch = streamArchives.find((a) => a.recording_id === recordingId);
-              if (!arch) return;
-              const sess = sessions.find((s) => s.session_id === arch.session_id);
-              const nextItem: TennisHighlightItem = {
-                timestamp_sec: tsSec,
-                title,
-                note: 'Bookmarked from replay player',
-              };
-              if (sess) {
-                void updateSessionMoments(sess, [...(sess.highlights || []), nextItem]);
-              } else {
-                void updateSparkArchive(arch, {
-                  tags: Array.from(new Set([...(arch.tags || []), 'highlighted'])),
-                  notes: arch.notes
-                    ? `${arch.notes} | ${title}`
-                    : `${title}`,
-                });
-              }
-            }}
-          />
-
-          {sessionTrends && (
-            <div className="tennis-trends-card">
-              <div className="section-label">📈 Progress Trends ({sessionTrends.count} Matches)</div>
-              <div className="tennis-metrics-row">
-                <div className="tennis-metric-box">
-                  <span>Latest Grade</span>
-                  <strong>{sessionTrends.latestGrade}</strong>
-                </div>
-                <div className="tennis-metric-box">
-                  <span>Avg Consistency</span>
-                  <strong>{sessionTrends.avgConsistency ?? '--'}</strong>
-                </div>
-                <div className="tennis-metric-box">
-                  <span>Avg Footwork</span>
-                  <strong>{sessionTrends.avgFootwork ?? '--'}</strong>
-                </div>
-                <div className="tennis-metric-box">
-                  <span>Total Rallies</span>
-                  <strong>{sessionTrends.totalRallies}</strong>
-                </div>
-              </div>
-              {(() => {
-                const ordered = [...sessions].reverse().slice(-10);
-                const cPts = ordered
-                  .map((s) => s.metrics?.consistency_score)
-                  .filter((v): v is number => typeof v === 'number');
-                const fPts = ordered
-                  .map((s) => s.metrics?.footwork_score)
-                  .filter((v): v is number => typeof v === 'number');
-                if (cPts.length < 2 && fPts.length < 2) return null;
-                const toPath = (arr: number[]) =>
-                  arr
-                    .map((v, i) => {
-                      const x = arr.length > 1 ? (i / (arr.length - 1)) * 280 : 140;
-                      const y = 44 - (Math.max(0, Math.min(100, v)) / 100) * 38;
-                      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-                    })
-                    .join(' ');
-                return (
-                  <div style={{ marginTop: 8 }}>
-                    <svg viewBox="0 0 280 48" style={{ width: '100%', height: 48, display: 'block' }}>
-                      <line x1="0" y1="44" x2="280" y2="44" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
-                      {cPts.length >= 2 && (
-                        <path d={toPath(cPts)} fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinecap="round" />
-                      )}
-                      {fPts.length >= 2 && (
-                        <path d={toPath(fPts)} fill="none" stroke="#3b82f6" strokeWidth="2" strokeDasharray="4 3" strokeLinecap="round" />
-                      )}
-                    </svg>
-                    <div className="muted" style={{ fontSize: 10, display: 'flex', gap: 12 }}>
-                      <span style={{ color: '#10b981' }}>● Consistency</span>
-                      <span style={{ color: '#60a5fa' }}>┄ Footwork</span>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          )}
-
-          {sessions.length > 0 && (
-            <div className="cam-filter-row">
-              {sessions.map((s) => (
-                <button
-                  key={s.session_id}
-                  type="button"
-                  className={`cam-filter-chip ${
-                    activeSession?.session_id === s.session_id ? 'is-active' : ''
-                  }`}
-                  onClick={() => setSelectedSessionId(s.session_id)}
-                >
-                  {s.title} ({s.overall_grade})
-                  {s.duration_sec ? ` • ${formatDuration(s.duration_sec)}` : ''}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {activeSession ? (
-            <div className="tennis-report">
-              <div className="tennis-report-head">
-                <div>
-                  <h2>{activeSession.title}</h2>
-                  <p className="muted">{activeSession.summary}</p>
-                </div>
-                <div className="tennis-grade-badge">{activeSession.overall_grade}</div>
-              </div>
-
-              <div className="tennis-match-summary-pills">
-                {activeSession.match_score?.summary && (
-                  <span className="chat-action-pill">🏆 {activeSession.match_score.summary}</span>
-                )}
-                {typeof activeSession.duration_sec === 'number' && activeSession.duration_sec > 0 && (
-                  <span className="chat-action-pill">⏱ {formatDuration(activeSession.duration_sec)} played</span>
-                )}
-                {activeSession.line_calls && activeSession.line_calls.length > 0 && (
-                  <span className="chat-action-pill">
-                    ⚖️{' '}
-                    {activeSession.line_calls.filter((c) => c.verdict.toUpperCase() === 'IN').length}{' '}
-                    IN /{' '}
-                    {activeSession.line_calls.filter((c) => c.verdict.toUpperCase() === 'OUT').length}{' '}
-                    OUT
-                  </span>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-                <button
-                  type="button"
-                  className="tennis-mini-ctrl"
-                  onClick={async () => {
-                    const sb = activeSession.shot_breakdown;
-                    const lines = [
-                      `🎾 ${activeSession.title} — Grade ${activeSession.overall_grade}`,
-                      activeSession.match_score?.summary ? `Score: ${activeSession.match_score.summary}` : '',
-                      activeSession.summary,
-                      sb
-                        ? `Shots: ${sb.forehands ?? 0} FH / ${sb.backhands ?? 0} BH / ${sb.serves ?? 0} Serves / ${sb.volleys ?? 0} Volleys`
-                        : '',
-                      activeSession.highlights?.length
-                        ? `Top Highlight: ${activeSession.highlights[0].title} (${formatDuration(activeSession.highlights[0].timestamp_sec || 0)})`
-                        : '',
-                    ].filter(Boolean);
-                    const text = lines.join('\n');
-                    try {
-                      await navigator.clipboard.writeText(text);
-                      onNotify('success', 'Match summary copied!');
-                    } catch {
-                      onNotify('info', text);
-                    }
-                  }}
-                >
-                  📋 Share Summary
-                </button>
-                {onOpenChat && (
-                  <button type="button" className="tennis-mini-ctrl" onClick={onOpenChat}>
-                    💬 Ask Coach
-                  </button>
-                )}
-                {confirmDeleteSessionId === activeSession.session_id ? (
-                  <>
-                    <button
-                      type="button"
-                      className="tennis-mini-ctrl"
-                      style={{ background: 'rgba(239,68,68,0.35)', borderColor: 'rgba(239,68,68,0.65)' }}
-                      onClick={() => void deleteMatchSession(activeSession, false)}
-                    >
-                      Confirm Delete Report
-                    </button>
-                    {activeSession.archive_host_path && (
-                      <button
-                        type="button"
-                        className="tennis-mini-ctrl"
-                        style={{ background: 'rgba(239,68,68,0.55)', borderColor: 'rgba(239,68,68,0.85)' }}
-                        onClick={() => void deleteMatchSession(activeSession, true)}
-                      >
-                        Delete Report + MP4
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="tennis-mini-ctrl"
-                      onClick={() => setConfirmDeleteSessionId(null)}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="tennis-mini-ctrl"
-                    style={{ color: '#fca5a5' }}
-                    onClick={() => setConfirmDeleteSessionId(activeSession.session_id)}
-                  >
-                    🗑 Delete Match
-                  </button>
-                )}
-              </div>
-
-              {/* Clean Mobile-First Section Tabs inside Match Replay */}
-              <div className="replay-section-tabs" role="tablist" aria-label="Match sections">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={replaySection === 'replay'}
-                  className={`replay-sec-tab ${replaySection === 'replay' ? 'is-active' : ''}`}
-                  onClick={() => setReplaySection('replay')}
-                >
-                  🎬 Replay
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={replaySection === 'faults'}
-                  className={`replay-sec-tab ${replaySection === 'faults' ? 'is-active' : ''}`}
-                  onClick={() => setReplaySection('faults')}
-                >
-                  🚨 Faults ({(activeSession.line_calls || []).filter((c) => isFaultOrOut(c)).length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={replaySection === 'highlights'}
-                  className={`replay-sec-tab ${replaySection === 'highlights' ? 'is-active' : ''}`}
-                  onClick={() => setReplaySection('highlights')}
-                >
-                  ⭐ Highlights ({(activeSession.highlights || []).length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={replaySection === 'stats'}
-                  className={`replay-sec-tab ${replaySection === 'stats' ? 'is-active' : ''}`}
-                  onClick={() => setReplaySection('stats')}
-                >
-                  📈 Stats
-                </button>
-              </div>
-
-              {/* 1. Replay & Bounces Studio */}
-              {replaySection === 'replay' && (
-              <TennisVideoStudio
-                mode="replay"
-                active={Boolean(recordedVideos[activeSession.session_id])}
-                elapsedSec={replayCurrentSec}
-                durationSec={replayDurationSec || activeSession.duration_sec || 30}
-                playing={replayPlaying}
-                playbackRate={replayRate}
-                onChangePlaybackRate={(sp) => setReplayRate(sp)}
-                onTogglePlayPause={() => {
-                  const v = replayVideoRef.current;
-                  if (!v) return;
-                  if (v.paused) {
-                    void v.play().catch(() => {});
-                  } else {
-                    v.pause();
-                  }
-                }}
-                onSeekTo={
-                  recordedVideos[activeSession.session_id]
-                    ? (sec) => seekReplayTo(sec)
-                    : undefined
-                }
-                voiceEnabled={voiceEnabled}
-                onToggleVoice={() => {
-                  const next = !voiceEnabled;
-                  setVoiceEnabled(next);
-                  onUpdateTennisSettings?.({ voiceEnabled: next });
-                }}
-                showBoxes={showBoxes}
-                onToggleBoxes={() => setShowBoxes((v) => !v)}
-                ballTrailEnabled={ballTrailEnabled}
-                onToggleBallTrail={() => setBallTrailEnabled((v) => !v)}
-                waveformBars={Array.from({ length: 68 }, (_, i) =>
-                  22 + Math.round(Math.abs(Math.sin(i * 0.47 + 0.8) * 58 + Math.cos(i * 1.3) * 18))
-                )}
-                lineCalls={activeSession.line_calls || []}
-                placements={activeSessionPlacements}
-                highlights={activeSession.highlights || []}
-                lowlights={activeSession.lowlights || []}
-                sampledFrames={[
-                  ...(activeSession.highlights || [])
-                    .filter((h) => Boolean(h.thumbnail_data_url))
-                    .map((h) => ({
-                      data_url: h.thumbnail_data_url || '',
-                      timestamp_sec: Number(h.timestamp_sec || 0),
-                      label: h.title || `t=${formatDuration(h.timestamp_sec || 0)}`,
-                    })),
-                  ...(activeSession.lowlights || [])
-                    .filter((l) => Boolean(l.thumbnail_data_url))
-                    .map((l) => ({
-                      data_url: l.thumbnail_data_url || '',
-                      timestamp_sec: Number(l.timestamp_sec || 0),
-                      label: l.title || `t=${formatDuration(l.timestamp_sec || 0)}`,
-                    })),
-                  ...(activeSession.line_calls || [])
-                    .filter((c) => Boolean(c.key_frame_data_url || c.snapshot_data_url))
-                    .map((c) => ({
-                      data_url: c.key_frame_data_url || c.snapshot_data_url || '',
-                      timestamp_sec: Number(c.timestamp_sec || 0),
-                      label: `${getCallLabel(c)} (${Math.round((c.confidence || 0) * 100)}%)`,
-                      is_bounce: true,
-                      verdict: getCallLabel(c),
-                    })),
-                ].slice(0, 12)}
-                onInspectCall={() => setReplaySection('faults')}
-                onInspectFrame={(fr) => {
-                  if (recordedVideos[activeSession.session_id]) {
-                    seekReplayTo(fr.timestamp_sec);
-                  }
-                }}
-                footerNote="Synchronized Spark match analysis: click any bounce dot, sound tick, Jump-to moment, or sampled key frame to review."
-                videoSlot={
-                  recordedVideos[activeSession.session_id] ? (
-                    <div className="studio-replay-video-wrap">
-                      <div className="tennis-replay-head" style={{ marginBottom: 6 }}>
-                        <span className="section-label">🎬 Recorded Match Video</span>
-                        <div className="tennis-replay-tools">
-                          {reelClips.length > 0 && (
-                            <button
-                              type="button"
-                              className={`btn-alert-watch ${reelActive ? 'is-reel-playing' : ''}`}
-                              onClick={() => {
-                                if (reelActive) {
-                                  setReelActive(false);
-                                  replayVideoRef.current?.pause();
-                                } else {
-                                  setReelIndex(0);
-                                  setReelActive(true);
-                                }
-                              }}
-                            >
-                              {reelActive
-                                ? `⏹ Stop Reel (${reelIndex + 1}/${reelClips.length})`
-                                : `✨ Highlight Reel (${reelClips.length})`}
-                            </button>
-                          )}
-                          {isNativeIOS() && recordedBlobsRef.current[activeSession.session_id] ? (
-                            <button
-                              type="button"
-                              className="tennis-mini-ctrl"
-                              onClick={async () => {
-                                const b = recordedBlobsRef.current[activeSession.session_id];
-                                if (!b) return;
-                                const ok = await nativeSaveVideoBlob(b, `${activeSession.session_id}.mp4`);
-                                onNotify(
-                                  ok ? 'success' : 'error',
-                                  ok ? 'Saved match video to iPhone Photos!' : 'Could not save to Photos'
-                                );
-                              }}
-                            >
-                              ⬇ Save to Photos
-                            </button>
-                          ) : (
-                            <a
-                              href={recordedVideos[activeSession.session_id]}
-                              download={`${activeSession.session_id}.mp4`}
-                              className="tennis-mini-ctrl"
-                            >
-                              ⬇ Save
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                      {reelActive && reelClips[reelIndex] && (
-                        <div className="tennis-reel-banner">
-                          ✨ Auto-Cut Highlight {reelIndex + 1}/{reelClips.length}:{' '}
-                          <strong>{reelClips[reelIndex].title}</strong> (dead time skipped)
-                        </div>
-                      )}
-                      <video
-                        ref={replayVideoRef}
-                        src={recordedVideos[activeSession.session_id]}
-                        controls
-                        playsInline
-                        className="tennis-replay-video"
-                        onTimeUpdate={(e) => setReplayCurrentSec(e.currentTarget.currentTime)}
-                        onLoadedMetadata={(e) => setReplayDurationSec(e.currentTarget.duration || 0)}
-                        onPlay={() => setReplayPlaying(true)}
-                        onPause={() => setReplayPlaying(false)}
-                      />
-                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6 }}>
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={() => seekReplayTo(Math.max(0, replayCurrentSec - 5) + 2)}
-                        >
-                          -5s
-                        </button>
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={() => {
-                            const v = replayVideoRef.current;
-                            if (!v) return;
-                            v.pause();
-                            v.currentTime = Math.max(0, v.currentTime - 1 / 30);
-                          }}
-                        >
-                          ◀ -1f
-                        </button>
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={() => {
-                            const v = replayVideoRef.current;
-                            if (!v) return;
-                            v.pause();
-                            v.currentTime = Math.min(v.duration || 1e6, v.currentTime + 1 / 30);
-                          }}
-                        >
-                          +1f ▶
-                        </button>
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={() => seekReplayTo(replayCurrentSec + 5 + 2)}
-                        >
-                          +5s
-                        </button>
-                        {([0.25, 0.5, 1, 1.5] as const).map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            className="tennis-mini-ctrl"
-                            style={replayRate === r ? { background: 'rgba(59,130,246,0.35)' } : undefined}
-                            onClick={() => setReplayRate(r)}
-                          >
-                            {r}×
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={() => {
-                            const t = Number((replayVideoRef.current?.currentTime || 0).toFixed(1));
-                            void updateSessionMoments(activeSession, [
-                              ...(activeSession.highlights || []),
-                              { timestamp_sec: t, title: `Highlight @ ${formatDuration(t)}`, note: 'Bookmarked during replay' },
-                            ]);
-                          }}
-                        >
-                          ⭐ +Highlight
-                        </button>
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={() => {
-                            const t = Number((replayVideoRef.current?.currentTime || 0).toFixed(1));
-                            void updateSessionMoments(activeSession, undefined, [
-                              ...(activeSession.lowlights || []),
-                              { timestamp_sec: t, title: `Review @ ${formatDuration(t)}`, note: 'Flagged during replay' },
-                            ]);
-                          }}
-                        >
-                          🎯 +Lowlight
-                        </button>
-                        {bridgeOnline &&
-                          (activeSession.archive_host_path ||
-                            streamArchives.some((a) => a.session_id === activeSession.session_id)) && (
-                            <button
-                              type="button"
-                              className="tennis-mini-ctrl"
-                              disabled={Boolean(loadingReplayFor)}
-                              onClick={() => {
-                                const ts = [
-                                  ...(activeSession.highlights || []).map((h) => Number(h.timestamp_sec || 0)),
-                                  ...(activeSession.line_calls || [])
-                                    .filter((c) => isFaultOrOut(c))
-                                    .map((c) => Number(c.timestamp_sec || 0)),
-                                ].filter((x) => Number.isFinite(x) && x >= 0);
-                                void loadReplayFromSpark({
-                                  sessionId: activeSession.session_id,
-                                  mode: 'highlights',
-                                  timestamps: ts,
-                                  previewOnly: true,
-                                });
-                              }}
-                            >
-                              ⬇ Export Reel MP4
-                            </button>
-                          )}
-                      </div>
-                      {(() => {
-                        const dur = Math.max(1, replayDurationSec || activeSession.duration_sec || 1);
-                        const markers: Array<{ t: number; color: string; label: string }> = [
-                          ...(activeSession.highlights || []).map((h) => ({
-                            t: Number(h.timestamp_sec || 0),
-                            color: '#facc15',
-                            label: `⭐ ${h.title}`,
-                          })),
-                          ...(activeSession.lowlights || []).map((l) => ({
-                            t: Number(l.timestamp_sec || 0),
-                            color: '#60a5fa',
-                            label: `🎯 ${l.title}`,
-                          })),
-                          ...(activeSession.line_calls || [])
-                            .filter((c) => isFaultOrOut(c))
-                            .map((c) => ({
-                              t: Number(c.timestamp_sec || 0),
-                              color: '#ef4444',
-                              label: `🚨 ${getCallLabel(c)}`,
-                            })),
-                        ].filter((m) => m.t >= 0 && m.t <= dur * 1.1);
-                        if (markers.length === 0) return null;
-                        return (
-                          <div
-                            style={{
-                              position: 'relative',
-                              height: 18,
-                              marginTop: 6,
-                              borderRadius: 9,
-                              background: 'rgba(255,255,255,0.08)',
-                              overflow: 'hidden',
-                            }}
-                            title="Interactive Highlight / Lowlight / Fault timeline"
-                          >
-                            <div
-                              style={{
-                                position: 'absolute',
-                                top: 0,
-                                bottom: 0,
-                                left: 0,
-                                width: `${Math.min(100, (replayCurrentSec / dur) * 100)}%`,
-                                background: 'rgba(255,255,255,0.14)',
-                              }}
-                            />
-                            {markers.map((m, idx) => (
-                              <button
-                                key={idx}
-                                type="button"
-                                title={`${m.label} (${formatDuration(m.t)})`}
-                                onClick={() => seekReplayTo(m.t)}
-                                style={{
-                                  position: 'absolute',
-                                  top: 2,
-                                  bottom: 2,
-                                  left: `calc(${Math.min(98, Math.max(1, (m.t / dur) * 100))}% - 4px)`,
-                                  width: 8,
-                                  borderRadius: 4,
-                                  border: 'none',
-                                  padding: 0,
-                                  cursor: 'pointer',
-                                  background: m.color,
-                                }}
-                              />
-                            ))}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  ) : (
-                    <div className="studio-saved-keyframe-stage">
-                      {(() => {
-                        const matchedArch =
-                          streamArchives.find((a) => a.session_id === activeSession.session_id) || null;
-                        const hasSparkArchive = Boolean(activeSession.archive_host_path || matchedArch);
-                        if (!hasSparkArchive) return null;
-                        const hlTimestamps = [
-                          ...(activeSession.highlights || []).map((h) => Number(h.timestamp_sec || 0)),
-                          ...(activeSession.line_calls || [])
-                            .filter((c) => isFaultOrOut(c))
-                            .map((c) => Number(c.timestamp_sec || 0)),
-                        ].filter((t) => Number.isFinite(t) && t >= 0);
-                        return (
-                          <div
-                            style={{
-                              padding: '8px 10px',
-                              marginBottom: 8,
-                              borderRadius: 8,
-                              background: 'rgba(16,185,129,0.14)',
-                              fontSize: 12,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              flexWrap: 'wrap',
-                              gap: 8,
-                            }}
-                          >
-                            <span>
-                              💾 Full MP4 saved on Spark:{' '}
-                              <strong>
-                                {activeSession.archive_filename ||
-                                  matchedArch?.filename ||
-                                  activeSession.archive_host_path}
-                              </strong>
-                            </span>
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                              {bridgeOnline && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="tennis-mini-ctrl"
-                                    disabled={Boolean(loadingReplayFor)}
-                                    onClick={() =>
-                                      void loadReplayFromSpark({
-                                        sessionId: activeSession.session_id,
-                                        recordingId: matchedArch?.recording_id,
-                                        mode: 'full',
-                                      })
-                                    }
-                                  >
-                                    {loadingReplayFor ? '⏳ Loading…' : '▶ Load Full Replay'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="tennis-mini-ctrl"
-                                    disabled={Boolean(loadingReplayFor)}
-                                    onClick={() =>
-                                      void loadReplayFromSpark({
-                                        sessionId: activeSession.session_id,
-                                        recordingId: matchedArch?.recording_id,
-                                        mode: 'highlights',
-                                        timestamps: hlTimestamps,
-                                        previewOnly: true,
-                                      })
-                                    }
-                                  >
-                                    ✨ Watch Highlight Reel
-                                  </button>
-                                </>
-                              )}
-                              {activeSession.archive_host_path && (
-                                <button
-                                  type="button"
-                                  className="tennis-mini-ctrl"
-                                  onClick={async () => {
-                                    const cmd = `scp vijay@spark:${activeSession.archive_host_path} ~/Desktop/`;
-                                    try {
-                                      await navigator.clipboard.writeText(cmd);
-                                      onNotify('success', `Copied: ${cmd}`);
-                                    } catch {
-                                      onNotify('info', cmd);
-                                    }
-                                  }}
-                                >
-                                  Copy scp
-                                </button>
-                              )}
-                            </div>
-                            {loadingReplayFor && (
-                              <div className="muted" style={{ width: '100%', fontSize: 11 }}>
-                                {loadingReplayFor.label}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                      {(activeSession.highlights?.[0]?.thumbnail_data_url ||
-                        activeSession.line_calls?.find((c) => c.key_frame_data_url || c.snapshot_data_url)
-                          ?.snapshot_data_url) ? (
-                        <img
-                          src={
-                            activeSession.highlights?.[0]?.thumbnail_data_url ||
-                            activeSession.line_calls?.find(
-                              (c) => c.key_frame_data_url || c.snapshot_data_url
-                            )?.snapshot_data_url
-                          }
-                          alt={activeSession.title}
-                          className="studio-saved-poster"
-                        />
-                      ) : (
-                        <div className="out-stream-empty">
-                          Saved Spark match report — inspect the 3D Ball path, Bounces &amp; Sounds on the right.
-                        </div>
-                      )}
-                    </div>
-                  )
-                }
-              />
-              )}
-
-              {/* 2. Match Fault & Out Review Feed */}
-              {replaySection === 'faults' && (
-                <div className="replay-panel-stack">
-                  <OutCallStream
-                    calls={activeSession.line_calls || []}
-                    title="🚨 Match Fault & Out Review Feed"
-                    sectionId="match-fault-review-feed"
-                  />
-                  {(!activeSession.line_calls ||
-                    !activeSession.line_calls.some((c) => isFaultOrOut(c))) && (
-                    <div className="out-stream-empty">
-                      No FAULT or OUT calls were recorded during this match.
-                    </div>
-                  )}
-                  {activeSession.line_calls && activeSession.line_calls.length > 0 && (
-                    <div className="tennis-drills-card">
-                      <div className="section-label">⚖️ All Line Calls in This Match</div>
-                      <div className="tennis-report-calls">
-                        {activeSession.line_calls.slice(0, 20).map((lc, i) => (
-                          <div
-                            key={i}
-                            className={`tennis-report-call-row verdict-${(lc.verdict || '').toLowerCase()}`}
-                          >
-                            <strong>{getCallLabel(lc)}</strong>
-                            <span>
-                              {Math.round((lc.confidence || 0) * 100)}%
-                              {lc.line_name ? ` • ${lc.line_name.replace('_', ' ')}` : ''}
-                            </span>
-                            <p>{lc.margin || lc.explanation}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 3. Stats & Heatmap */}
-              {replaySection === 'stats' && (
-              <div className="replay-panel-stack">
-              {activeSession.metrics && (
-                <div className="tennis-metrics-row">
-                  {[
-                    ['Consistency', activeSession.metrics.consistency_score, '#10b981'],
-                    ['Footwork', activeSession.metrics.footwork_score, '#3b82f6'],
-                    ['Positioning', activeSession.metrics.positioning_score, '#a855f7'],
-                  ].map(([lbl, val, col]) => (
-                    <div key={String(lbl)} className="tennis-metric-box">
-                      <span>{String(lbl)}</span>
-                      <strong>{typeof val === 'number' ? val : '--'}</strong>
-                      {typeof val === 'number' && (
-                        <div style={{ height: 4, marginTop: 4, borderRadius: 2, background: 'rgba(255,255,255,0.1)' }}>
-                          <div
-                            style={{
-                              height: '100%',
-                              width: `${Math.max(0, Math.min(100, val))}%`,
-                              borderRadius: 2,
-                              background: String(col),
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                  <div className="tennis-metric-box">
-                    <span>Rallies</span>
-                    <strong>{activeSession.metrics.estimated_rallies ?? '--'}</strong>
-                  </div>
-                </div>
-              )}
-
-              {activeSession.shot_breakdown && (() => {
-                const sb = activeSession.shot_breakdown;
-                const fh = sb.forehands ?? 0;
-                const bh = sb.backhands ?? 0;
-                const sv = sb.serves ?? 0;
-                const vl = sb.volleys ?? 0;
-                const tot = fh + bh + sv + vl;
-                if (tot <= 0) return null;
-                const segs = [
-                  ['FH', fh, '#10b981'],
-                  ['BH', bh, '#3b82f6'],
-                  ['Serve', sv, '#f59e0b'],
-                  ['Volley', vl, '#a855f7'],
-                ] as const;
-                return (
-                  <div className="tennis-drills-card">
-                    <div className="section-label">📊 Shot Mix Distribution</div>
-                    <div style={{ display: 'flex', height: 12, borderRadius: 6, overflow: 'hidden', gap: 1 }}>
-                      {segs.map(([lbl, n, col]) =>
-                        n > 0 ? (
-                          <div
-                            key={lbl}
-                            title={`${lbl}: ${n} (${Math.round((n / tot) * 100)}%)`}
-                            style={{ width: `${(n / tot) * 100}%`, background: col }}
-                          />
-                        ) : null
-                      )}
-                    </div>
-                    <div className="muted" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11, marginTop: 6 }}>
-                      {segs.map(([lbl, n, col]) => (
-                        <span key={lbl} style={{ color: col }}>
-                          ● {lbl} {Math.round((n / tot) * 100)}% ({n})
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* SwingVision Shot Type, Speed & Serve Stats Breakdown */}
-              {(activeSession.shot_breakdown || activeSession.live_stats) && (
-                <div className="tennis-swing-grid">
-                  {activeSession.shot_breakdown && (
-                    <div className="tennis-drills-card">
-                      <div className="section-label">⚡ Shot Speed &amp; Breakdown (Spark AI)</div>
-                      <div className="tennis-shot-bars">
-                        <div className="tennis-shot-stat">
-                          <span>Forehands</span>
-                          <strong>
-                            {activeSession.shot_breakdown.forehands ?? 0}
-                            {activeSession.shot_breakdown.avg_forehand_mph
-                              ? ` • ~${activeSession.shot_breakdown.avg_forehand_mph} mph`
-                              : ''}
-                          </strong>
-                        </div>
-                        <div className="tennis-shot-stat">
-                          <span>Backhands</span>
-                          <strong>
-                            {activeSession.shot_breakdown.backhands ?? 0}
-                            {activeSession.shot_breakdown.avg_backhand_mph
-                              ? ` • ~${activeSession.shot_breakdown.avg_backhand_mph} mph`
-                              : ''}
-                          </strong>
-                        </div>
-                        <div className="tennis-shot-stat">
-                          <span>Serves</span>
-                          <strong>
-                            {activeSession.shot_breakdown.serves ?? 0}
-                            {activeSession.shot_breakdown.max_serve_mph
-                              ? ` • max ~${activeSession.shot_breakdown.max_serve_mph} mph`
-                              : ''}
-                          </strong>
-                        </div>
-                        <div className="tennis-shot-stat">
-                          <span>Volleys / Net</span>
-                          <strong>
-                            {activeSession.shot_breakdown.volleys ?? 0} volleys •{' '}
-                            {activeSession.shot_breakdown.net_approaches ?? 0} net runs
-                          </strong>
-                        </div>
-                        {typeof activeSession.shot_breakdown.deep_shot_pct === 'number' && (
-                          <div className="tennis-shot-stat">
-                            <span>Deep Shot %</span>
-                            <strong>{activeSession.shot_breakdown.deep_shot_pct}%</strong>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {activeSession.live_stats && (activeSession.live_stats.pointsPlayed || 0) > 0 && (
-                    <div className="tennis-drills-card">
-                      <div className="section-label">📊 Match Serve &amp; Point Stats</div>
-                      <div className="tennis-shot-bars">
-                        <div className="tennis-shot-stat">
-                          <span>1st Serve %</span>
-                          <strong>
-                            {activeSession.live_stats.firstServesTotal
-                              ? `${Math.round(
-                                  ((activeSession.live_stats.firstServesIn || 0) /
-                                    activeSession.live_stats.firstServesTotal) *
-                                    100
-                                )}%`
-                              : '--'}
-                          </strong>
-                        </div>
-                        <div className="tennis-shot-stat">
-                          <span>Aces / Double Faults</span>
-                          <strong>
-                            {activeSession.live_stats.aces || 0} /{' '}
-                            {activeSession.live_stats.doubleFaults || 0}
-                          </strong>
-                        </div>
-                        <div className="tennis-shot-stat">
-                          <span>Winners (Me / Opp)</span>
-                          <strong>
-                            {activeSession.live_stats.winnersMe || 0} /{' '}
-                            {activeSession.live_stats.winnersOpp || 0}
-                          </strong>
-                        </div>
-                        <div className="tennis-shot-stat">
-                          <span>Unforced Errors (Me / Opp)</span>
-                          <strong>
-                            {activeSession.live_stats.unforcedErrorsMe || 0} /{' '}
-                            {activeSession.live_stats.unforcedErrorsOpp || 0}
-                          </strong>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 2D Top-Down Court Shot Placement Heatmap */}
-              {activeSessionPlacements.length > 0 && (
-                <CourtHeatmap
-                  placements={activeSessionPlacements}
-                  title="Match Shot Placement & Bounce Heatmap"
-                />
-              )}
-              </div>
-              )}
-
-              {/* 4. Highlights, Lowlights & Coaching Drills */}
-              {replaySection === 'highlights' && (
-              <div className="replay-panel-stack">
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  className="tennis-mini-ctrl"
-                  onClick={() => setShowAddHighlightForm((v) => !v)}
-                >
-                  {showAddHighlightForm ? '✕ Cancel' : '+ Add Highlight'}
-                </button>
-                {bridgeOnline &&
-                  (activeSession.archive_host_path ||
-                    streamArchives.some((a) => a.session_id === activeSession.session_id)) && (
-                    <button
-                      type="button"
-                      className="tennis-mini-ctrl"
-                      disabled={Boolean(loadingReplayFor)}
-                      onClick={() => {
-                        const ts = [
-                          ...(activeSession.highlights || []).map((h) => Number(h.timestamp_sec || 0)),
-                          ...(activeSession.line_calls || [])
-                            .filter((c) => isFaultOrOut(c))
-                            .map((c) => Number(c.timestamp_sec || 0)),
-                        ].filter((x) => Number.isFinite(x) && x >= 0);
-                        void loadReplayFromSpark({
-                          sessionId: activeSession.session_id,
-                          mode: 'highlights',
-                          timestamps: ts,
-                          previewOnly: true,
-                        });
-                      }}
-                    >
-                      ✨ Cut Highlight Reel MP4
-                    </button>
-                  )}
-              </div>
-              {showAddHighlightForm && (
-                <div className="tennis-drills-card" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    placeholder="mm:ss"
-                    value={newHlTime}
-                    onChange={(e) => setNewHlTime(e.target.value)}
-                    style={{ width: 72, padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: 'inherit', fontSize: 12 }}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Highlight title"
-                    value={newHlTitle}
-                    onChange={(e) => setNewHlTitle(e.target.value)}
-                    style={{ flex: '1 1 140px', padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: 'inherit', fontSize: 12 }}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Short note (optional)"
-                    value={newHlNote}
-                    onChange={(e) => setNewHlNote(e.target.value)}
-                    style={{ flex: '1 1 160px', padding: '5px 8px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(0,0,0,0.3)', color: 'inherit', fontSize: 12 }}
-                  />
-                  <button
-                    type="button"
-                    className="tennis-mini-ctrl"
-                    onClick={() => {
-                      const title = newHlTitle.trim();
-                      if (!title) return;
-                      const ts = parseTimestampInput(newHlTime);
-                      void updateSessionMoments(activeSession, [
-                        ...(activeSession.highlights || []),
-                        { timestamp_sec: ts, title, note: newHlNote.trim() || 'Custom highlight' },
-                      ]);
-                      setNewHlTime('');
-                      setNewHlTitle('');
-                      setNewHlNote('');
-                      setShowAddHighlightForm(false);
-                    }}
-                  >
-                    Save
-                  </button>
-                </div>
-              )}
-              <div className="tennis-hl-grid">
-                <section className="tennis-hl-col">
-                  <div className="section-label">
-                    ⭐ Highlights from this Match
-                    {recordedVideos[activeSession.session_id] ? ' (Tap to Jump)' : ''}
-                  </div>
-                  {(activeSession.highlights || []).map((h, i) => (
-                    <div
-                      key={i}
-                      className={`tennis-moment-card is-hi ${
-                        recordedVideos[activeSession.session_id] ? 'is-clickable' : ''
-                      }`}
-                      onClick={() => {
-                        if (recordedVideos[activeSession.session_id]) {
-                          setReplaySection('replay');
-                          window.setTimeout(() => seekReplayTo(h.timestamp_sec || 0), 60);
-                        }
-                      }}
-                    >
-                      {h.thumbnail_data_url && (
-                        <img src={h.thumbnail_data_url} alt={h.title} className="tennis-moment-img" />
-                      )}
-                      <div style={{ flex: 1 }}>
-                        <div className="tennis-moment-head">
-                          <strong>{h.title}</strong>
-                          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-                            {h.speed_mph ? `~${h.speed_mph} mph • ` : ''}
-                            {formatDuration(h.timestamp_sec || 0)}
-                            <button
-                              type="button"
-                              aria-label="Remove highlight"
-                              className="tennis-mini-ctrl"
-                              style={{ padding: '0 5px', fontSize: 10 }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const next = (activeSession.highlights || []).filter((_, idx) => idx !== i);
-                                void updateSessionMoments(activeSession, next);
-                              }}
-                            >
-                              ✕
-                            </button>
-                          </span>
-                        </div>
-                        <p>{h.note}</p>
-                      </div>
-                    </div>
-                  ))}
-                </section>
-
-                <section className="tennis-hl-col">
-                  <div className="section-label">
-                    🎯 Lowlights &amp; Fixes
-                    {recordedVideos[activeSession.session_id] ? ' (Tap to Jump)' : ''}
-                  </div>
-                  {(activeSession.lowlights || []).map((l, i) => (
-                    <div
-                      key={i}
-                      className={`tennis-moment-card is-lo ${
-                        recordedVideos[activeSession.session_id] ? 'is-clickable' : ''
-                      }`}
-                      onClick={() => {
-                        if (recordedVideos[activeSession.session_id]) {
-                          setReplaySection('replay');
-                          window.setTimeout(() => seekReplayTo(l.timestamp_sec || 0), 60);
-                        }
-                      }}
-                    >
-                      {l.thumbnail_data_url && (
-                        <img src={l.thumbnail_data_url} alt={l.title} className="tennis-moment-img" />
-                      )}
-                      <div style={{ flex: 1 }}>
-                        <div className="tennis-moment-head">
-                          <strong>{l.title}</strong>
-                          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-                            {formatDuration(l.timestamp_sec || 0)}
-                            <button
-                              type="button"
-                              aria-label="Remove lowlight"
-                              className="tennis-mini-ctrl"
-                              style={{ padding: '0 5px', fontSize: 10 }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const next = (activeSession.lowlights || []).filter((_, idx) => idx !== i);
-                                void updateSessionMoments(activeSession, undefined, next);
-                              }}
-                            >
-                              ✕
-                            </button>
-                          </span>
-                        </div>
-                        <p>{l.note}</p>
-                        {l.fix && <p className="tennis-fix-note">💡 Fix: {l.fix}</p>}
-                      </div>
-                    </div>
-                  ))}
-                </section>
-              </div>
-
-              {activeSession.drills && activeSession.drills.length > 0 && (
-                <div className="tennis-drills-card">
-                  <div className="section-label">🏋️ Next-Session Drills</div>
-                  <ul>
-                    {activeSession.drills.map((d, i) => (
-                      <li key={i}>{d}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              </div>
-              )}
-            </div>
-          ) : (
-            <div className="empty-state tennis-empty-sessions">
-              <div className="tennis-idle-title">🎾 No Recorded Matches Yet</div>
-              <p className="muted">
-                Record your match on <strong>Live Court</strong> and tap{' '}
-                <strong>Stop &amp; Analyze</strong> — your match video, score, line calls,
-                highlights, lowlights &amp; drills will automatically appear here.
-              </p>
-              <button
-                type="button"
-                className="btn-tennis-rec"
-                onClick={() => setSubView('record')}
-              >
-                ● Go to Live Court
-              </button>
-            </div>
-          )}
-        </div>
+          }}
+          onNotify={onNotify}
+          onOpenChat={onOpenChat}
+          onGoToLiveCourt={() => setSubView('record')}
+        />
       )}
     </main>
   );
