@@ -1399,7 +1399,7 @@ class StreamArchiveManager:
         session_id: str = "",
         mode: str = "full",
         timestamps: Optional[list[float]] = None,
-        max_bytes: int = 14_000_000,
+        max_bytes: int = 36_000_000,
     ) -> dict[str, Any]:
         """Prepare a compact full-match replay MP4 or highlight-reel MP4 for chunked Firestore streaming."""
         self._cleanup_expired_replays()
@@ -1572,13 +1572,13 @@ class StreamArchiveManager:
                                     "-t",
                                     f"{seg_dur:.2f}",
                                     "-vf",
-                                    "scale='min(640,iw)':-2",
+                                    "scale='min(1280,iw)':-2",
                                     "-c:v",
                                     "libx264",
                                     "-preset",
                                     "veryfast",
                                     "-crf",
-                                    "25",
+                                    "20",
                                     "-pix_fmt",
                                     "yuv420p",
                                     "-movflags",
@@ -1640,13 +1640,13 @@ class StreamArchiveManager:
                             "-t",
                             "5.5",
                             "-vf",
-                            "scale='min(720,iw)':-2",
+                            "scale='min(1280,iw)':-2",
                             "-c:v",
                             "libx264",
                             "-preset",
                             "veryfast",
                             "-crf",
-                            "24",
+                            "19",
                             "-pix_fmt",
                             "yuv420p",
                             "-movflags",
@@ -1692,25 +1692,48 @@ class StreamArchiveManager:
             if src_size <= max_bytes:
                 shutil.copy2(mp4_path, out_path)
             elif has_ffmpeg():
+                src_dur = float(meta.get("duration_sec", 0.0) or 0.0)
+                if src_dur <= 0.5 and shutil.which("ffprobe"):
+                    try:
+                        proc = await asyncio.create_subprocess_exec(
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-show_entries",
+                            "format=duration",
+                            "-of",
+                            "default=noprint_wrappers=1:nokey=1",
+                            str(mp4_path),
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        out_d, _err_d = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                        if proc.returncode == 0:
+                            probed = float((out_d or b"").decode("utf-8", "ignore").strip() or 0.0)
+                            if probed > 0.5:
+                                src_dur = probed
+                    except Exception:
+                        pass
+                target_kbps = int(
+                    max(900, min(2600, (max_bytes * 8 * 0.90) / max(10.0, src_dur) / 1000.0))
+                )
                 rc, _err = await _run_ffmpeg(
                     [
                         "-y",
                         "-i",
                         str(mp4_path),
                         "-vf",
-                        "scale='min(640,iw)':-2",
-                        "-r",
-                        "24",
+                        "scale='min(1280,iw)':-2",
                         "-c:v",
                         "libx264",
                         "-preset",
                         "veryfast",
                         "-crf",
-                        "27",
+                        "22",
                         "-maxrate",
-                        "450k",
+                        f"{target_kbps}k",
                         "-bufsize",
-                        "900k",
+                        f"{target_kbps * 2}k",
                         "-pix_fmt",
                         "yuv420p",
                         "-movflags",

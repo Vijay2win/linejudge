@@ -1039,7 +1039,30 @@ export default function TennisCoach({
     }
     const judge = onDeviceJudgeRef.current;
     judge.reset();
-    setHasManualCorners(false);
+    // Restore saved manual court quad per camera/stream source (never for ephemeral uploaded files)
+    let restoredQuad: CourtQuad | null = null;
+    if (!isUploadedPlaybackRef.current) {
+      const sourceKey = activeStreamMeta?.source_url || 'live_camera';
+      try {
+        const rawMap = window.localStorage.getItem('linejudge_manual_quad_v1');
+        if (rawMap) {
+          const parsed = JSON.parse(rawMap) as Record<string, CourtQuad>;
+          const saved = parsed?.[sourceKey];
+          if (saved && saved.fl && saved.fr && saved.nr && saved.nl) {
+            restoredQuad = saved;
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (restoredQuad) {
+      const cal = judge.setManualQuad(restoredQuad);
+      setHasManualCorners(true);
+      setCourtCalib(cal);
+    } else {
+      setHasManualCorners(false);
+    }
     setEditingCorners(false);
     lastRoiSigRef.current = '';
     lastAutoCallDedupRef.current = null;
@@ -1549,8 +1572,8 @@ export default function TennisCoach({
         : Number(Math.max(0, (clipWallStartMs - startedAtRef.current) / 1000).toFixed(2));
       try {
         const rec = mimeType
-          ? new MediaRecorder(canvasStream, { mimeType, videoBitsPerSecond: 750_000 })
-          : new MediaRecorder(canvasStream, { videoBitsPerSecond: 750_000 });
+          ? new MediaRecorder(canvasStream, { mimeType, videoBitsPerSecond: 2_000_000 })
+          : new MediaRecorder(canvasStream, { videoBitsPerSecond: 2_000_000 });
         activeRecs[lane] = rec;
         clipRecorderRef.current = rec;
         rec.ondataavailable = (ev) => {
@@ -2824,7 +2847,9 @@ export default function TennisCoach({
             : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
               ? 'video/webm;codecs=vp8'
               : '';
-          const mr = mimeType ? new MediaRecorder(cap, { mimeType }) : new MediaRecorder(cap);
+          const mr = mimeType
+            ? new MediaRecorder(cap, { mimeType, videoBitsPerSecond: 4_000_000 })
+            : new MediaRecorder(cap, { videoBitsPerSecond: 4_000_000 });
           mr.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
           };
@@ -2871,8 +2896,8 @@ export default function TennisCoach({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: facing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
           frameRate: { ideal: 30 },
         },
         audio: true,
@@ -2912,8 +2937,8 @@ export default function TennisCoach({
         setActiveArchive(info);
       }
       const mr = mimeType
-        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_000_000 })
-        : new MediaRecorder(stream, { videoBitsPerSecond: 1_000_000 });
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 })
+        : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
       mr.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           recordedChunksRef.current.push(ev.data);
@@ -3929,6 +3954,41 @@ export default function TennisCoach({
                 <>
                   <button
                     type="button"
+                    className={`live-hud-pill ${editingCorners || hasManualCorners ? 'is-tracking' : ''}`}
+                    onClick={() => setEditingCorners((v) => !v)}
+                    title="Drag the 4 court corners (FL, FR, NR, NL) onto the painted white doubles lines"
+                  >
+                    {editingCorners ? 'Done Corners' : hasManualCorners ? 'Corners ✓' : 'Corners'}
+                  </button>
+                  {hasManualCorners && (
+                    <button
+                      type="button"
+                      className="live-hud-pill"
+                      onClick={() => {
+                        const nextCal = onDeviceJudgeRef.current?.setManualQuad(null);
+                        setHasManualCorners(false);
+                        setEditingCorners(false);
+                        lastRoiSigRef.current = '';
+                        if (nextCal) setCourtCalib(nextCal);
+                        if (!isUploadedPlayback) {
+                          const sourceKey = activeStreamMeta?.source_url || 'live_camera';
+                          try {
+                            const rawMap = window.localStorage.getItem('linejudge_manual_quad_v1');
+                            const parsed = rawMap ? (JSON.parse(rawMap) as Record<string, CourtQuad>) : {};
+                            delete parsed[sourceKey];
+                            window.localStorage.setItem('linejudge_manual_quad_v1', JSON.stringify(parsed));
+                          } catch {
+                            // ignore
+                          }
+                        }
+                      }}
+                      title="Reset court corners back to automatic detection"
+                    >
+                      Auto Quad
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     className={`live-hud-pill ${splitWatchLive ? 'is-on' : ''}`}
                     onClick={() => setSplitWatchLive((v) => !v)}
                     title={splitWatchLive ? 'Switch to Full-Screen Court' : 'Watch Video + Ball Tracker Side-by-Side'}
@@ -4269,6 +4329,17 @@ export default function TennisCoach({
                     onChangeQuad={(nextQuad: CourtQuad) => {
                       const nextCal = onDeviceJudgeRef.current?.setManualQuad(nextQuad);
                       setHasManualCorners(true);
+                      if (!isUploadedPlayback) {
+                        const sourceKey = activeStreamMeta?.source_url || 'live_camera';
+                        try {
+                          const rawMap = window.localStorage.getItem('linejudge_manual_quad_v1');
+                          const parsed = rawMap ? (JSON.parse(rawMap) as Record<string, CourtQuad>) : {};
+                          parsed[sourceKey] = nextQuad;
+                          window.localStorage.setItem('linejudge_manual_quad_v1', JSON.stringify(parsed));
+                        } catch {
+                          // ignore
+                        }
+                      }
                       if (nextCal) {
                         setCourtCalib(nextCal);
                         if (nextCal.homography && nextCal.quad) {

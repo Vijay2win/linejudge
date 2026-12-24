@@ -524,71 +524,679 @@ function fitQuadFromHullEdges(hull: Array<[number, number]>): Array<[number, num
 }
 
 /**
- * Label the 4 cyclic court quad vertices as { fl, fr, nr, nl } (Far-Left, Far-Right, Near-Right, Near-Left)
- * cleanly for straight behind-baseline, diagonal corner, and elevated cameras.
+ * Returns BOTH opposite-edge pairings labeled as { fl, fr, nr, nl } (Far-Left, Far-Right, Near-Right, Near-Left)
+ * so the 9-line homography court scorer can pick the true baseline/sideline orientation even on steep diagonal
+ * corner cameras where opposite edge lengths & midpoints are ambiguous.
  */
-function orderCourtQuad(rawPts: Array<[number, number]>): CourtQuad | null {
-  if (rawPts.length !== 4) return null;
-  // Sort cyclically clockwise in screen space (y-down) around centroid
+export function orderCourtQuadCandidates(rawPts: Array<[number, number]>): CourtQuad[] {
+  if (rawPts.length !== 4) return [];
   const cx = (rawPts[0][0] + rawPts[1][0] + rawPts[2][0] + rawPts[3][0]) / 4;
   const cy = (rawPts[0][1] + rawPts[1][1] + rawPts[2][1] + rawPts[3][1]) / 4;
   const pts = rawPts
     .slice()
     .sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
 
-  // Compare the two opposite edge pairs:
-  // Pair A: (0-1) vs (2-3); Pair B: (1-2) vs (3-0).
-  // The baseline pair has larger vertical separation between its edge midpoints AND stronger foreshortening ratio.
   const mid = (p: [number, number], q: [number, number]): [number, number] => [
     (p[0] + q[0]) / 2,
     (p[1] + q[1]) / 2,
   ];
   const dist = (p: [number, number], q: [number, number]) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 
+  const makeCandidate = (
+    edge1: readonly [[number, number], [number, number]],
+    edge2: readonly [[number, number], [number, number]],
+    preferScore: number
+  ): { quad: CourtQuad; score: number } | null => {
+    const avgY1 = (edge1[0][1] + edge1[1][1]) / 2;
+    const avgY2 = (edge2[0][1] + edge2[1][1]) / 2;
+    const farEdge = avgY1 <= avgY2 ? edge1 : edge2;
+    const nearEdge = avgY1 <= avgY2 ? edge2 : edge1;
+    const [fl, fr] = farEdge[0][0] <= farEdge[1][0] ? [farEdge[0], farEdge[1]] : [farEdge[1], farEdge[0]];
+    const [nl, nr] = nearEdge[0][0] <= nearEdge[1][0] ? [nearEdge[0], nearEdge[1]] : [nearEdge[1], nearEdge[0]];
+    if (fr[0] - fl[0] < 0.06 || nr[0] - nl[0] < 0.1) return null;
+    if ((nl[1] + nr[1]) / 2 - (fl[1] + fr[1]) / 2 < 0.08) return null;
+    // Check clockwise cyclic order without self-intersection
+    const q4 = [fl, fr, nr, nl];
+    let sign = 0;
+    for (let i = 0; i < 4; i += 1) {
+      const a = q4[i];
+      const b = q4[(i + 1) % 4];
+      const c = q4[(i + 2) % 4];
+      const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+      if (Math.abs(cross) < 1e-6) return null;
+      const s = cross > 0 ? 1 : -1;
+      if (sign === 0) sign = s;
+      else if (sign !== s) return null;
+    }
+    return { quad: { fl, fr, nr, nl }, score: preferScore };
+  };
+
   const mA1 = mid(pts[0], pts[1]);
   const mA2 = mid(pts[2], pts[3]);
   const lA1 = Math.max(1e-4, dist(pts[0], pts[1]));
   const lA2 = Math.max(1e-4, dist(pts[2], pts[3]));
-  const dyA = Math.abs(mA1[1] - mA2[1]);
-  const dxA = Math.abs(mA1[0] - mA2[0]);
-  const ratioA = Math.max(lA1 / lA2, lA2 / lA1);
+  const scoreA =
+    Math.abs(mA1[1] - mA2[1]) * 1.9 -
+    Math.abs(mA1[0] - mA2[0]) * 0.45 +
+    Math.min(3.0, Math.max(lA1 / lA2, lA2 / lA1) - 1) * 0.14;
 
   const mB1 = mid(pts[1], pts[2]);
   const mB2 = mid(pts[3], pts[0]);
   const lB1 = Math.max(1e-4, dist(pts[1], pts[2]));
   const lB2 = Math.max(1e-4, dist(pts[3], pts[0]));
-  const dyB = Math.abs(mB1[1] - mB2[1]);
-  const dxB = Math.abs(mB1[0] - mB2[0]);
-  const ratioB = Math.max(lB1 / lB2, lB2 / lB1);
+  const scoreB =
+    Math.abs(mB1[1] - mB2[1]) * 1.9 -
+    Math.abs(mB1[0] - mB2[0]) * 0.45 +
+    Math.min(3.0, Math.max(lB1 / lB2, lB2 / lB1) - 1) * 0.14;
 
-  // Score how "baseline-like" each opposite edge pair is (vertical midpoint separation + perspective length ratio)
-  const scoreA = dyA * 1.9 - dxA * 0.45 + Math.min(3.0, ratioA - 1) * 0.14;
-  const scoreB = dyB * 1.9 - dxB * 0.45 + Math.min(3.0, ratioB - 1) * 0.14;
+  const candA = makeCandidate(
+    [pts[0], pts[1]],
+    [pts[2], pts[3]],
+    scoreA
+  );
+  const candB = makeCandidate(
+    [pts[1], pts[2]],
+    [pts[3], pts[0]],
+    scoreB
+  );
 
-  const [edge1, edge2] =
-    scoreA >= scoreB
-      ? ([
-          [pts[0], pts[1]],
-          [pts[2], pts[3]],
-        ] as const)
-      : ([
-          [pts[1], pts[2]],
-          [pts[3], pts[0]],
-        ] as const);
+  const out = [candA, candB]
+    .filter((x): x is { quad: CourtQuad; score: number } => x !== null)
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.quad);
+  return out;
+}
 
-  // Higher edge on screen (smaller average y) is FAR baseline; lower edge is NEAR baseline
-  const avgY1 = (edge1[0][1] + edge1[1][1]) / 2;
-  const avgY2 = (edge2[0][1] + edge2[1][1]) / 2;
-  const farEdge = avgY1 <= avgY2 ? edge1 : edge2;
-  const nearEdge = avgY1 <= avgY2 ? edge2 : edge1;
+/**
+ * Label the 4 cyclic court quad vertices as { fl, fr, nr, nl } (Far-Left, Far-Right, Near-Right, Near-Left)
+ * cleanly for straight behind-baseline, diagonal corner, and elevated cameras.
+ */
+function orderCourtQuad(rawPts: Array<[number, number]>): CourtQuad | null {
+  return orderCourtQuadCandidates(rawPts)[0] || null;
+}
 
-  const [fl, fr] = farEdge[0][0] <= farEdge[1][0] ? [farEdge[0], farEdge[1]] : [farEdge[1], farEdge[0]];
-  const [nl, nr] = nearEdge[0][0] <= nearEdge[1][0] ? [nearEdge[0], nearEdge[1]] : [nearEdge[1], nearEdge[0]];
+export interface DetectedCourtQuadResult {
+  quad: CourtQuad;
+  homography: number[];
+  score: number;
+  innerFill: number;
+  whiteLineScore: number;
+  outerContrast: number;
+  innerRgb?: [number, number, number];
+  outerRgb?: [number, number, number];
+  surfaceContrast: number;
+}
 
-  // Sanity check: court shouldn't be inverted or degenerate
-  if (fr[0] - fl[0] < 0.08 || nr[0] - nl[0] < 0.14) return null;
-  if ((nl[1] + nr[1]) / 2 - (fl[1] + fr[1]) / 2 < 0.1) return null;
-  return { fl, fr, nr, nl };
+const CANONICAL_COURT_LINES: ReadonlyArray<{
+  u0: number;
+  v0: number;
+  u1: number;
+  v1: number;
+  weight: number;
+}> = [
+  // Outer 4 doubles boundary lines (higher weight)
+  { u0: 0, v0: 0, u1: 100, v1: 0, weight: 1.4 },
+  { u0: 0, v0: 100, u1: 100, v1: 100, weight: 1.4 },
+  { u0: 0, v0: 0, u1: 0, v1: 100, weight: 1.4 },
+  { u0: 100, v0: 0, u1: 100, v1: 100, weight: 1.4 },
+  // Interior 5 lines: singles sidelines, far/near service lines, center service line
+  { u0: 12.5, v0: 0, u1: 12.5, v1: 100, weight: 1.0 },
+  { u0: 87.5, v0: 0, u1: 87.5, v1: 100, weight: 1.0 },
+  { u0: 12.5, v0: 23.08, u1: 87.5, v1: 23.08, weight: 1.0 },
+  { u0: 12.5, v0: 76.92, u1: 87.5, v1: 76.92, weight: 1.0 },
+  { u0: 50, v0: 23.08, u1: 50, v1: 76.92, weight: 1.0 },
+];
+
+const COURT_CORNERS_UV: ReadonlyArray<[number, number]> = [
+  [0, 0],
+  [100, 0],
+  [100, 100],
+  [0, 100],
+];
+
+function isValidCourtQuadGeometry(quad: CourtQuad): boolean {
+  const pts: Array<[number, number]> = [quad.fl, quad.fr, quad.nr, quad.nl];
+  for (const [x, y] of pts) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (x < -0.08 || x > 1.08 || y < 0.12 || y > 1.08) return false;
+  }
+  let area2 = 0;
+  let sign = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const a = pts[i];
+    const b = pts[(i + 1) % 4];
+    const c = pts[(i + 2) % 4];
+    area2 += a[0] * b[1] - b[0] * a[1];
+    const cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cross) < 1e-5) return false;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+  const area = Math.abs(area2) * 0.5;
+  return area >= 0.05 && area <= 0.85;
+}
+
+/**
+ * Pure, testable single-court detector & 9-line homography refiner operating directly on RGBA pixels.
+ * Prevents multi-court / canopy fusion on diagonal club cameras and locks all 9 white painted lines.
+ */
+export function detectCourtQuadFromRgba(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  prevInnerRgb?: [number, number, number]
+): DetectedCourtQuadResult | null {
+  if (w < 64 || h < 48 || data.length < w * h * 4) return null;
+  const yMin = Math.floor(h * 0.16);
+  const yMax = h - 1;
+
+  // 1. Dominant inner-court RGB mode inside lower-middle playing zone
+  const bucketCounts = new Map<number, { cnt: number; rs: number; gs: number; bs: number }>();
+  const sx0 = Math.floor(w * 0.24);
+  const sx1 = Math.floor(w * 0.76);
+  const sy0 = Math.floor(h * 0.56);
+  const sy1 = Math.floor(h * 0.84);
+  const stepSample = Math.max(2, Math.round(w / 160));
+  for (let y = sy0; y < sy1; y += stepSample) {
+    const rowOff = y * w;
+    for (let x = sx0; x < sx1; x += stepSample) {
+      const p = (rowOff + x) * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      if (minC > 185 || maxC < 52 || (minC > 165 && maxC - minC < 26)) continue;
+      if (maxC - minC < 12) continue;
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      const cur = bucketCounts.get(key);
+      if (cur) {
+        cur.cnt += 1;
+        cur.rs += r;
+        cur.gs += g;
+        cur.bs += b;
+      } else {
+        bucketCounts.set(key, { cnt: 1, rs: r, gs: g, bs: b });
+      }
+    }
+  }
+
+  let bestBucket: { cnt: number; rs: number; gs: number; bs: number } | null = null;
+  for (const b of bucketCounts.values()) {
+    if (!bestBucket || b.cnt > bestBucket.cnt) bestBucket = b;
+  }
+  const innerRgb: [number, number, number] | undefined =
+    bestBucket && bestBucket.cnt >= 20
+      ? [
+          Math.round(bestBucket.rs / bestBucket.cnt),
+          Math.round(bestBucket.gs / bestBucket.cnt),
+          Math.round(bestBucket.bs / bestBucket.cnt),
+        ]
+      : prevInnerRgb;
+  if (!innerRgb) return null;
+
+  // 2. Build luma, chromaticity-invariant inner-court rawMask, whiteLineMask, and bridged mask
+  const luma = new Uint8Array(w * h);
+  const rawMask = new Uint8Array(w * h);
+  const bridgeMask = new Uint8Array(w * h);
+  const whiteLineMask = new Uint8Array(w * h);
+
+  const iSum = Math.max(1, innerRgb[0] + innerRgb[1] + innerRgb[2]);
+  const irn = innerRgb[0] / iSum;
+  const ign = innerRgb[1] / iSum;
+  const ibn = innerRgb[2] / iSum;
+
+  for (let y = 0; y < h; y += 1) {
+    const rowOff = y * w;
+    for (let x = 0; x < w; x += 1) {
+      const p = (rowOff + x) * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      luma[rowOff + x] = (r * 77 + g * 150 + b * 29) >> 8;
+    }
+  }
+
+  const lineRad = Math.max(4, Math.round((5 * w) / 480));
+  for (let y = yMin; y < yMax; y += 1) {
+    const rowOff = y * w;
+    for (let x = 2; x < w - 2; x += 1) {
+      const idx = rowOff + x;
+      const p = idx * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+
+      // Crisp painted white court line check: neutral-bright (works even on cloudy/compressed video) AND
+      // significantly brighter than immediate local background on either horizontal or vertical axis
+      if (minC > 125 && maxC - minC < 52) {
+        const yL = luma[idx];
+        let isLine = false;
+        if (x >= lineRad && x < w - lineRad) {
+          const avgH = (luma[idx - lineRad] + luma[idx + lineRad]) * 0.5;
+          if (yL - avgH > 20) isLine = true;
+        }
+        if (!isLine && y >= lineRad && y < h - lineRad) {
+          const avgV = (luma[idx - lineRad * w] + luma[idx + lineRad * w]) * 0.5;
+          if (yL - avgV > 20) isLine = true;
+        }
+        if (isLine) {
+          whiteLineMask[idx] = 1;
+          continue;
+        }
+      }
+
+      const sum = r + g + b;
+      if (sum >= 120 && sum <= 670 && maxC - minC >= 10) {
+        const dr = r - innerRgb[0];
+        const dg = g - innerRgb[1];
+        const db = b - innerRgb[2];
+        const euclidSq = dr * dr + dg * dg + db * db;
+        const cDist = Math.abs(r / sum - irn) + Math.abs(g / sum - ign) + Math.abs(b / sum - ibn);
+        if (euclidSq < 1900 || (cDist < 0.072 && Math.abs(sum - iSum) < 190)) {
+          rawMask[idx] = 1;
+        }
+      }
+    }
+  }
+
+  // Sample approximate outerRgb from pixels outside inner-court paint in the lower half (for gap rejection)
+  let oRs = 0;
+  let oGs = 0;
+  let oBs = 0;
+  let oCnt = 0;
+  for (let y = Math.floor(h * 0.45); y < h - 4; y += Math.max(2, Math.round(h / 90))) {
+    const rowOff = y * w;
+    for (let x = 4; x < w - 4; x += Math.max(2, Math.round(w / 120))) {
+      const idx = rowOff + x;
+      if (rawMask[idx] || whiteLineMask[idx]) continue;
+      const p = idx * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      if (Math.min(r, g, b) > 180 || Math.max(r, g, b) < 48) continue;
+      if (Math.max(r, g, b) - Math.min(r, g, b) < 12) continue;
+      oRs += r;
+      oGs += g;
+      oBs += b;
+      oCnt += 1;
+    }
+  }
+  const outerRgb: [number, number, number] | undefined =
+    oCnt >= 20 ? [Math.round(oRs / oCnt), Math.round(oGs / oCnt), Math.round(oBs / oCnt)] : undefined;
+  const surfaceContrast = outerRgb
+    ? Math.hypot(innerRgb[0] - outerRgb[0], innerRgb[1] - outerRgb[1], innerRgb[2] - outerRgb[2])
+    : 0;
+
+  // Vertical bridge to fuse net mesh & painted white lines across far/near halves
+  const bridgeRad = Math.max(3, Math.round((4 * h) / 162));
+  const bridgeStep = Math.max(1, Math.round(bridgeRad / 2));
+  for (let y = yMin; y < yMax; y += 1) {
+    const rowOff = y * w;
+    for (let x = 2; x < w - 2; x += 1) {
+      if (!rawMask[rowOff + x]) continue;
+      bridgeMask[rowOff + x] = 1;
+      const yUp = Math.max(yMin, y - bridgeRad);
+      const yDn = Math.min(yMax - 1, y + bridgeRad);
+      for (let yy = yUp; yy <= yDn; yy += bridgeStep) {
+        bridgeMask[yy * w + x] = 1;
+      }
+    }
+  }
+
+  // 3. Connected components on stride-1 (or 2 at higher res for speed)
+  const ccStride = w >= 400 ? 2 : 1;
+  const cw = Math.ceil(w / ccStride);
+  const ch = Math.ceil(h / ccStride);
+  const cyMin = Math.floor(yMin / ccStride);
+  const cyMax = Math.min(ch - 1, Math.floor(yMax / ccStride));
+  const cBridge = new Uint8Array(cw * ch);
+  const cRaw = new Uint8Array(cw * ch);
+  for (let cy = cyMin; cy <= cyMax; cy += 1) {
+    const sy = Math.min(h - 1, cy * ccStride);
+    for (let cx = 0; cx < cw; cx += 1) {
+      const sx = Math.min(w - 1, cx * ccStride);
+      const sIdx = sy * w + sx;
+      const dIdx = cy * cw + cx;
+      cRaw[dIdx] = rawMask[sIdx];
+      cBridge[dIdx] = bridgeMask[sIdx];
+    }
+  }
+
+  const compId = new Int32Array(cw * ch);
+  const q = new Int32Array(cw * ch);
+  interface CompBox {
+    id: number;
+    rawArea: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }
+  const comps: CompBox[] = [];
+  let nextId = 0;
+  let primary: CompBox | null = null;
+
+  for (let cy = cyMin; cy < cyMax; cy += 1) {
+    const rowOff = cy * cw;
+    for (let cx = 2; cx < cw - 2; cx += 1) {
+      const start = rowOff + cx;
+      if (!cBridge[start] || compId[start] !== 0) continue;
+      nextId += 1;
+      let head = 0;
+      let tail = 0;
+      q[tail++] = start;
+      compId[start] = nextId;
+      let rawArea = 0;
+      let minX = cw;
+      let maxX = 0;
+      let minY = ch;
+      let maxY = 0;
+      while (head < tail) {
+        const idx = q[head++];
+        const y = Math.floor(idx / cw);
+        const x = idx - y * cw;
+        if (cRaw[idx]) {
+          rawArea += 1;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        if (x > 1 && cBridge[idx - 1] && compId[idx - 1] === 0) {
+          compId[idx - 1] = nextId;
+          q[tail++] = idx - 1;
+        }
+        if (x + 1 < cw - 1 && cBridge[idx + 1] && compId[idx + 1] === 0) {
+          compId[idx + 1] = nextId;
+          q[tail++] = idx + 1;
+        }
+        if (y > cyMin && cBridge[idx - cw] && compId[idx - cw] === 0) {
+          compId[idx - cw] = nextId;
+          q[tail++] = idx - cw;
+        }
+        if (y + 1 < cyMax && cBridge[idx + cw] && compId[idx + cw] === 0) {
+          compId[idx + cw] = nextId;
+          q[tail++] = idx + cw;
+        }
+      }
+      if (rawArea >= 20) {
+        const box: CompBox = { id: nextId, rawArea, minX, maxX, minY, maxY };
+        comps.push(box);
+        if (!primary || box.rawArea > primary.rawArea) primary = box;
+      }
+    }
+  }
+
+  if (!primary || primary.rawArea < cw * ch * 0.04) return null;
+
+  // Build strict candidate component sets:
+  // A) primaryOnly (never fuses adjacent courts or canopies!)
+  // B) playerFused: SINGLE-PASS merge only (xGap <= 4.5% width) & reject gaps dominated by outer surround or dark fence/sky
+  const primaryOnly = new Set<number>([primary.id]);
+  const playerFused = new Set<number>([primary.id]);
+  const maxPlayerGapX = Math.max(4, Math.round(cw * 0.045));
+  for (const c of comps) {
+    if (c.id === primary.id) continue;
+    if (c.rawArea < Math.max(28, primary.rawArea * 0.025)) continue;
+    if (c.minY < primary.minY - Math.round(ch * 0.04)) continue;
+    const yOverlapMin = Math.max(c.minY, primary.minY);
+    const yOverlapMax = Math.min(c.maxY, primary.maxY);
+    const yOverlap = yOverlapMax - yOverlapMin;
+    if (yOverlap < Math.max(4, (c.maxY - c.minY) * 0.4)) continue;
+    const xGap =
+      c.minX > primary.maxX
+        ? c.minX - primary.maxX
+        : c.maxX < primary.minX
+          ? primary.minX - c.maxX
+          : 0;
+    if (xGap > maxPlayerGapX) continue;
+    if (xGap > 1) {
+      const gx0 = Math.max(0, (c.minX > primary.maxX ? primary.maxX : c.maxX) * ccStride);
+      const gx1 = Math.min(w - 1, (c.minX > primary.maxX ? c.minX : primary.minX) * ccStride);
+      const gy0 = Math.max(0, yOverlapMin * ccStride);
+      const gy1 = Math.min(h - 1, yOverlapMax * ccStride);
+      let outerOrDark = 0;
+      let totalGap = 0;
+      for (let gy = gy0; gy <= gy1; gy += Math.max(2, Math.round((gy1 - gy0) / 14))) {
+        for (let gx = gx0; gx <= gx1; gx += Math.max(1, Math.round((gx1 - gx0) / 8))) {
+          const p = (gy * w + gx) * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          totalGap += 1;
+          if (Math.max(r, g, b) < 55) {
+            outerOrDark += 1;
+          } else if (outerRgb && surfaceContrast >= 24) {
+            const dIn = Math.hypot(r - innerRgb[0], g - innerRgb[1], b - innerRgb[2]);
+            const dOut = Math.hypot(r - outerRgb[0], g - outerRgb[1], b - outerRgb[2]);
+            if (dOut + 8 < dIn) outerOrDark += 1;
+          }
+        }
+      }
+      if (totalGap > 0 && outerOrDark / totalGap > 0.55) continue;
+    }
+    playerFused.add(c.id);
+  }
+
+  // 4. 9-line homography court template scorer
+  const hasWhiteNear = (px: number, py: number, rad = 2): boolean => {
+    const ix = Math.round(px);
+    const iy = Math.round(py);
+    const y0 = Math.max(0, iy - rad);
+    const y1 = Math.min(h - 1, iy + rad);
+    const x0 = Math.max(0, ix - rad);
+    const x1 = Math.min(w - 1, ix + rad);
+    for (let y = y0; y <= y1; y += 1) {
+      const rowOff = y * w;
+      for (let x = x0; x <= x1; x += 1) {
+        if (whiteLineMask[rowOff + x]) return true;
+      }
+    }
+    return false;
+  };
+
+  const scoreCourtQuad = (
+    quad: CourtQuad
+  ): { score: number; innerFill: number; whiteLineScore: number; outerContrast: number; H: number[] } | null => {
+    if (!isValidCourtQuadGeometry(quad)) return null;
+    const dst = [quad.fl, quad.fr, quad.nr, quad.nl];
+    const invH = solveHomography(COURT_CORNERS_UV, dst);
+    const H = solveHomography(dst, COURT_CORNERS_UV);
+    if (!invH || !H) return null;
+
+    // Interior purity check (9x9 grid): reject any quad containing green surround/fence/adjacent court!
+    let inHits = 0;
+    let inTotal = 0;
+    for (let gi = 0; gi < 9; gi += 1) {
+      const u = 6 + (gi * 88) / 8;
+      for (let gj = 0; gj < 9; gj += 1) {
+        const v = 6 + (gj * 88) / 8;
+        const p = applyHomography(invH, u, v);
+        if (!p) continue;
+        const px = Math.round(p.u * w);
+        const py = Math.round(p.v * h);
+        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+        inTotal += 1;
+        const idx = py * w + px;
+        if (rawMask[idx] || whiteLineMask[idx]) inHits += 1;
+      }
+    }
+    if (inTotal < 25) return null;
+    const innerFill = inHits / inTotal;
+    if (innerFill < 0.7) return null;
+
+    // Outer contrast ring PER SIDE just outside [0..100] (prevents ANY single edge from collapsing
+    // inward onto a singles sideline or service line — e.g. right alley stays blue so u=106 rejects u=87.5!)
+    const sideSpecs: Array<Array<[number, number]>> = [
+      [], [], [], [],
+    ];
+    for (let k = 0; k < 12; k += 1) {
+      const t = 10 + (k * 80) / 11;
+      sideSpecs[0].push([t, -6]);  // far baseline outside
+      sideSpecs[1].push([t, 106]); // near baseline outside
+      sideSpecs[2].push([-6, t]);  // left doubles sideline outside
+      sideSpecs[3].push([106, t]); // right doubles sideline outside
+    }
+    let outHits = 0;
+    let outTotal = 0;
+    let minSideOuter = 1;
+    let sidePenalty = 0;
+    for (let si = 0; si < 4; si += 1) {
+      let sh = 0;
+      let st = 0;
+      for (const [u, v] of sideSpecs[si]) {
+        const p = applyHomography(invH, u, v);
+        if (!p) continue;
+        const px = Math.round(p.u * w);
+        const py = Math.round(p.v * h);
+        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+        st += 1;
+        outTotal += 1;
+        if (!rawMask[py * w + px]) {
+          sh += 1;
+          outHits += 1;
+        }
+      }
+      if (st >= 5) {
+        const sr = sh / st;
+        if (sr < minSideOuter) minSideOuter = sr;
+        if (sr < 0.55) return null; // hard reject if an entire edge sits inside blue court paint!
+        sidePenalty += sr < 0.78 ? (0.78 - sr) * 0.4 : 0;
+      }
+    }
+    const avgOuter = outTotal > 0 ? outHits / outTotal : 0.5;
+    const outerContrast = avgOuter * 0.5 + minSideOuter * 0.5;
+
+    // 9 canonical white tennis lines (20 samples per line, ±2px search radius)
+    const searchRad = Math.max(2, Math.round((2 * w) / 480));
+    let wScoreSum = 0;
+    let wTotal = 0;
+    for (const ln of CANONICAL_COURT_LINES) {
+      let lineHits = 0;
+      let lineSamples = 0;
+      for (let s = 0; s < 20; s += 1) {
+        const frac = s / 19;
+        const u = ln.u0 + (ln.u1 - ln.u0) * frac;
+        const v = ln.v0 + (ln.v1 - ln.v0) * frac;
+        const p = applyHomography(invH, u, v);
+        if (!p) continue;
+        const px = p.u * w;
+        const py = p.v * h;
+        if (px < 1 || px >= w - 1 || py < 1 || py >= h - 1) continue;
+        lineSamples += 1;
+        if (hasWhiteNear(px, py, searchRad)) lineHits += 1;
+      }
+      if (lineSamples >= 3) {
+        wScoreSum += (lineHits / lineSamples) * ln.weight;
+        wTotal += ln.weight;
+      }
+    }
+    const whiteLineScore = wTotal > 0 ? wScoreSum / wTotal : 0;
+    const score = whiteLineScore * 0.62 + innerFill * 0.2 + outerContrast * 0.18 - sidePenalty;
+    return { score, innerFill, whiteLineScore, outerContrast, H };
+  };
+
+  // Collect hull edge points for a component set
+  const extractHull = (allowed: Set<number>): Array<[number, number]> => {
+    const edgePts: Array<[number, number]> = [];
+    for (let cy = cyMin; cy < cyMax; cy += 1) {
+      const rowOff = cy * cw;
+      let minX = cw;
+      let maxX = -1;
+      let rowCnt = 0;
+      for (let cx = 1; cx < cw - 1; cx += 1) {
+        const idx = rowOff + cx;
+        if (cRaw[idx] && allowed.has(compId[idx])) {
+          rowCnt += 1;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+        }
+      }
+      if (rowCnt >= 4 && maxX > minX) {
+        edgePts.push([(minX * ccStride) / w, (cy * ccStride) / h]);
+        edgePts.push([(maxX * ccStride) / w, (cy * ccStride) / h]);
+      }
+    }
+    return computeConvexHull(edgePts);
+  };
+
+  // 5. Evaluate {primaryOnly, playerFused} × {fitQuadFromHullEdges, findMaxAreaQuad} × {both orientations}
+  const compSets = playerFused.size > primaryOnly.size ? [primaryOnly, playerFused] : [primaryOnly];
+  let bestQuad: CourtQuad | null = null;
+  let bestEval: { score: number; innerFill: number; whiteLineScore: number; outerContrast: number; H: number[] } | null = null;
+
+  for (const cSet of compSets) {
+    const hull = extractHull(cSet);
+    if (hull.length < 4) continue;
+    const rawQuads = [fitQuadFromHullEdges(hull), findMaxAreaQuad(hull)].filter(
+      (q4): q4 is Array<[number, number]> => q4 !== null
+    );
+    for (const rq of rawQuads) {
+      for (const cand of orderCourtQuadCandidates(rq)) {
+        const ev = scoreCourtQuad(cand);
+        if (ev && (!bestEval || ev.score > bestEval.score)) {
+          bestEval = ev;
+          bestQuad = cand;
+        }
+      }
+    }
+  }
+
+  if (!bestQuad || !bestEval) return null;
+
+  // 6. Fast 8-DOF coarse-to-fine coordinate-descent refinement onto exact painted white lines
+  const keys: Array<keyof CourtQuad> = ['fl', 'fr', 'nr', 'nl'];
+  let curQuad: CourtQuad = {
+    fl: [bestQuad.fl[0], bestQuad.fl[1]],
+    fr: [bestQuad.fr[0], bestQuad.fr[1]],
+    nr: [bestQuad.nr[0], bestQuad.nr[1]],
+    nl: [bestQuad.nl[0], bestQuad.nl[1]],
+  };
+  let curEval = bestEval;
+
+  for (const step of [0.045, 0.022, 0.009, 0.0035]) {
+    let improved = true;
+    let iters = 0;
+    while (improved && iters < 4) {
+      improved = false;
+      iters += 1;
+      for (const key of keys) {
+        for (const axis of [0, 1] as const) {
+          for (const dir of [-1, 1] as const) {
+            const trial: CourtQuad = {
+              fl: [curQuad.fl[0], curQuad.fl[1]],
+              fr: [curQuad.fr[0], curQuad.fr[1]],
+              nr: [curQuad.nr[0], curQuad.nr[1]],
+              nl: [curQuad.nl[0], curQuad.nl[1]],
+            };
+            trial[key][axis] = trial[key][axis] + dir * step;
+            const ev = scoreCourtQuad(trial);
+            if (ev && ev.score > curEval.score + 0.001) {
+              curQuad = trial;
+              curEval = ev;
+              improved = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    quad: curQuad,
+    homography: curEval.H,
+    score: curEval.score,
+    innerFill: curEval.innerFill,
+    whiteLineScore: curEval.whiteLineScore,
+    outerContrast: curEval.outerContrast,
+    innerRgb,
+    outerRgb,
+    surfaceContrast,
+  };
 }
 
 /**
@@ -873,8 +1481,12 @@ export class OnDeviceLineJudge {
   private bouncesDetected = 0;
   private farBouncesDetected = 0;
   private nearBouncesDetected = 0;
-  private bestQuadArea = 0;
+  private bestQuadScore = 0;
   private manualQuad: CourtQuad | null = null;
+  private readonly calibW = 480;
+  private readonly calibH = 270;
+  private calibCanvas: HTMLCanvasElement | null = null;
+  private calibCtx: CanvasRenderingContext2D | null = null;
   // 30fps 3-frame-difference optical tracker buffers (fills all 33ms frames between 7fps TrackNet anchors!)
   private readonly optW = 320;
   private readonly optH = 180;
@@ -1055,7 +1667,7 @@ export class OnDeviceLineJudge {
     this.bouncesDetected = 0;
     this.farBouncesDetected = 0;
     this.nearBouncesDetected = 0;
-    this.bestQuadArea = 0;
+    this.bestQuadScore = 0;
     this.optCount = 0;
     this.optHead = 0;
     this.lastOptVideoTime = -1;
@@ -1198,7 +1810,7 @@ export class OnDeviceLineJudge {
   setManualQuad(quad: CourtQuad | null): CourtCalibration {
     this.manualQuad = quad;
     if (!quad) {
-      this.bestQuadArea = 0;
+      this.bestQuadScore = 0;
       this.lastCalibAt = 0;
       return this.calibration;
     }
@@ -1261,358 +1873,131 @@ export class OnDeviceLineJudge {
     return this.ctx;
   }
 
+  private ensureCalibCanvas(): CanvasRenderingContext2D | null {
+    if (typeof document === 'undefined') return null;
+    if (!this.calibCanvas) {
+      this.calibCanvas = document.createElement('canvas');
+      this.calibCanvas.width = this.calibW;
+      this.calibCanvas.height = this.calibH;
+      this.calibCtx = this.calibCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    return this.calibCtx;
+  }
+
   /**
-   * Auto-detect court surface trapezoid & painted white baselines on-device (~6ms, runs every ~2.5s).
-   * Uses dominant inner-court surface color segmentation + projective midpoint geometry so BOTH
-   * low eye-level fence cameras (where far baseline sits around y=0.55) AND high elevated cameras
-   * (where far baseline sits around y=0.26) accurately separate the FAR half (v<50) and NEAR half (v>50)!
+   * Auto-detect court surface trapezoid & painted white baselines on-device using a 9-line homography scorer
+   * (480x270 when a video element is supplied). Works cleanly on diagonal multi-court club cameras as well
+   * as straight behind-baseline mounts, rejecting adjacent courts/canopies and preserving true perspective tilt.
    */
-  private calibrateCourtLines(data: Uint8ClampedArray, now: number): void {
-    const w = this.w;
-    const h = this.h;
-    const rowWhite = new Uint16Array(h);
-    const rowMinX = new Uint16Array(h).fill(w);
-    const rowMaxX = new Uint16Array(h).fill(0);
-
-    const yMin = Math.floor(h * 0.16);
-    const yMax = h - 1;
-
-    // 1. Find dominant inner-court RGB via 16-bin 3D color mode inside the lower-middle playing zone
-    // (always sits on the inner playing court on both low fence mounts and high broadcast/tripod angles!)
-    const bucketCounts = new Map<number, { cnt: number; rs: number; gs: number; bs: number }>();
-    const sx0 = Math.floor(w * 0.24);
-    const sx1 = Math.floor(w * 0.76);
-    const sy0 = Math.floor(h * 0.62);
-    const sy1 = Math.floor(h * 0.84);
-    for (let y = sy0; y < sy1; y += 2) {
-      const rowOff = y * w;
-      for (let x = sx0; x < sx1; x += 2) {
-        const p = (rowOff + x) * 4;
-        const r = data[p];
-        const g = data[p + 1];
-        const b = data[p + 2];
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        // Skip white court lines, very dark shadows/black pants, and blown-out glare
-        if (minC > 185 || maxC < 52 || (minC > 165 && maxC - minC < 26)) continue;
-        // Require slight color saturation (blue/green/red/clay court paint)
-        if (maxC - minC < 12) continue;
-        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-        const cur = bucketCounts.get(key);
-        if (cur) {
-          cur.cnt += 1;
-          cur.rs += r;
-          cur.gs += g;
-          cur.bs += b;
-        } else {
-          bucketCounts.set(key, { cnt: 1, rs: r, gs: g, bs: b });
+  private calibrateCourtLines(
+    data: Uint8ClampedArray,
+    now: number,
+    video?: HTMLVideoElement | null
+  ): void {
+    let calData = data;
+    let calW = this.w;
+    let calH = this.h;
+    if (video && video.videoWidth >= 64 && video.videoHeight >= 48) {
+      const cctx = this.ensureCalibCanvas();
+      if (cctx) {
+        try {
+          cctx.drawImage(video, 0, 0, this.calibW, this.calibH);
+          calData = cctx.getImageData(0, 0, this.calibW, this.calibH).data;
+          calW = this.calibW;
+          calH = this.calibH;
+        } catch {
+          // fall back to downscaled buffer
         }
       }
     }
 
-    let bestBucket: { cnt: number; rs: number; gs: number; bs: number } | null = null;
-    for (const b of bucketCounts.values()) {
-      if (!bestBucket || b.cnt > bestBucket.cnt) {
-        bestBucket = b;
-      }
-    }
-    const innerRgb: [number, number, number] | undefined =
-      bestBucket && bestBucket.cnt >= 24
-        ? [
-            Math.round(bestBucket.rs / bestBucket.cnt),
-            Math.round(bestBucket.gs / bestBucket.cnt),
-            Math.round(bestBucket.bs / bestBucket.cnt),
-          ]
-        : this.calibration.innerRgb;
-
-    // 2. Build chromaticity-invariant inner-court pixel mask (matches court paint even behind dark net mesh!)
-    const rawMask = new Uint8Array(w * h);
-    const bridgeMask = new Uint8Array(w * h);
-    const iSum = innerRgb ? Math.max(1, innerRgb[0] + innerRgb[1] + innerRgb[2]) : 1;
-    const irn = innerRgb ? innerRgb[0] / iSum : 0;
-    const ign = innerRgb ? innerRgb[1] / iSum : 0;
-    const ibn = innerRgb ? innerRgb[2] / iSum : 0;
-
-    for (let y = yMin; y < yMax; y += 1) {
-      const rowOff = y * w;
-      for (let x = 2; x < w - 2; x += 1) {
-        const p = (rowOff + x) * 4;
-        const r = data[p];
-        const g = data[p + 1];
-        const b = data[p + 2];
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        if (minC > 175 && maxC - minC < 38) {
-          rowWhite[y] += 1;
-          if (x < rowMinX[y]) rowMinX[y] = x;
-          if (x > rowMaxX[y]) rowMaxX[y] = x;
-        } else if (innerRgb) {
-          const sum = r + g + b;
-          if (sum >= 120 && sum <= 670 && maxC - minC >= 10) {
-            const dr = r - innerRgb[0];
-            const dg = g - innerRgb[1];
-            const db = b - innerRgb[2];
-            const euclidSq = dr * dr + dg * dg + db * db;
-            const cDist =
-              Math.abs(r / sum - irn) + Math.abs(g / sum - ign) + Math.abs(b / sum - ibn);
-            if (euclidSq < 1900 || (cDist < 0.072 && Math.abs(sum - iSum) < 190)) {
-              rawMask[rowOff + x] = 1;
-            }
-          }
+    const detected = detectCourtQuadFromRgba(calData, calW, calH, this.calibration.innerRgb);
+    if (detected && detected.score >= 0.5) {
+      const accept = !this.calibration.quad || detected.score >= this.bestQuadScore * 0.94;
+      if (accept) {
+        const improved = detected.score > this.bestQuadScore * 1.02;
+        if (detected.score > this.bestQuadScore) {
+          this.bestQuadScore = detected.score;
         }
+        const blend = (
+          prev: [number, number] | undefined,
+          cur: [number, number],
+          a: number
+        ): [number, number] =>
+          prev && this.calibration.quad
+            ? [prev[0] * (1 - a) + cur[0] * a, prev[1] * (1 - a) + cur[1] * a]
+            : cur;
+        const qa = !this.calibration.quad ? 1.0 : improved ? 0.78 : 0.25;
+        const nextQuad: CourtQuad = {
+          fl: blend(this.calibration.quad?.fl, detected.quad.fl, qa),
+          fr: blend(this.calibration.quad?.fr, detected.quad.fr, qa),
+          nr: blend(this.calibration.quad?.nr, detected.quad.nr, qa),
+          nl: blend(this.calibration.quad?.nl, detected.quad.nl, qa),
+        };
+        const smoothH =
+          solveHomography(
+            [nextQuad.fl, nextQuad.fr, nextQuad.nr, nextQuad.nl],
+            [
+              [0, 0],
+              [100, 0],
+              [100, 100],
+              [0, 100],
+            ]
+          ) || detected.homography;
+        const farY = (nextQuad.fl[1] + nextQuad.fr[1]) / 2;
+        const nearY = (nextQuad.nl[1] + nextQuad.nr[1]) / 2;
+        const farLeftX = nextQuad.fl[0];
+        const farRightX = nextQuad.fr[0];
+        const nearLeftX = nextQuad.nl[0];
+        const nearRightX = nextQuad.nr[0];
+        const wFar = Math.max(0.08, farRightX - farLeftX);
+        const wNear = Math.max(0.14, nearRightX - nearLeftX);
+        const netY = farY + (nearY - farY) * clamp(wFar / (wFar + wNear), 0.18, 0.48);
+
+        this.calibration = {
+          locked: true,
+          confidence: clamp(detected.score, 0.5, 0.98),
+          farY,
+          nearY,
+          netY,
+          farLeftX,
+          farRightX,
+          nearLeftX,
+          nearRightX,
+          quad: nextQuad,
+          homography: smoothH,
+          innerRgb: detected.innerRgb,
+          outerRgb: detected.outerRgb,
+          surfaceContrast: detected.surfaceContrast,
+          updatedAt: now,
+        };
       }
+      this.lastCalibAt = now;
+      this.calibRuns += 1;
+      return;
     }
 
-    // Vertically bridge small gaps (net mesh / white lines / player legs) so far & near halves fuse into 1 court!
-    for (let y = yMin; y < yMax; y += 1) {
-      const rowOff = y * w;
-      for (let x = 2; x < w - 2; x += 1) {
-        if (!rawMask[rowOff + x]) continue;
-        bridgeMask[rowOff + x] = 1;
-        const yUp = Math.max(yMin, y - 4);
-        const yDn = Math.min(yMax - 1, y + 4);
-        for (let yy = yUp; yy <= yDn; yy += 2) {
-          bridgeMask[yy * w + x] = 1;
-        }
-      }
-    }
-
-    let farY = this.calibration.farY;
-    let nearY = this.calibration.nearY;
-    let netY = this.calibration.netY;
-    let farLeftX = this.calibration.farLeftX;
-    let farRightX = this.calibration.farRightX;
-    let nearLeftX = this.calibration.nearLeftX;
-    let nearRightX = this.calibration.nearRightX;
-    let detectedQuad: CourtQuad | undefined = this.calibration.quad;
-    let detectedH: number[] | undefined = this.calibration.homography;
-    let hits = 0;
-
-    // 3. Largest connected component of bridged inner-court surface -> Convex Hull -> Exact 4-Corner Quad -> 3x3 Homography!
-    if (innerRgb) {
-      const compId = new Int32Array(w * h);
-      const q = new Int32Array(w * h);
-      let nextId = 0;
-      let bestComp = 0;
-      let bestCompRawArea = 0;
-      interface CompBox {
-        id: number;
-        rawArea: number;
-        minX: number;
-        maxX: number;
-        minY: number;
-        maxY: number;
-      }
-      const comps: CompBox[] = [];
-
-      for (let y = yMin; y < yMax; y += 2) {
+    // Fallback: white-line horizontal peak detector ONLY if no quad is already locked
+    if (!this.calibration.locked) {
+      const w = this.w;
+      const h = this.h;
+      const rowWhite = new Uint16Array(h);
+      const rowMinX = new Uint16Array(h).fill(w);
+      const rowMaxX = new Uint16Array(h).fill(0);
+      for (let y = Math.floor(h * 0.16); y < h - 1; y += 1) {
         const rowOff = y * w;
-        for (let x = 4; x < w - 4; x += 2) {
-          const start = rowOff + x;
-          if (!bridgeMask[start] || compId[start] !== 0) continue;
-          nextId += 1;
-          let head = 0;
-          let tail = 0;
-          q[tail++] = start;
-          compId[start] = nextId;
-          let rawArea = 0;
-          let cMinX = w;
-          let cMaxX = 0;
-          let cMinY = h;
-          let cMaxY = 0;
-          while (head < tail) {
-            const idx = q[head++];
-            const cy = Math.floor(idx / w);
-            const cx = idx - cy * w;
-            if (rawMask[idx]) {
-              rawArea += 1;
-              if (cx < cMinX) cMinX = cx;
-              if (cx > cMaxX) cMaxX = cx;
-              if (cy < cMinY) cMinY = cy;
-              if (cy > cMaxY) cMaxY = cy;
-            }
-            if (cx > 2 && bridgeMask[idx - 1] && compId[idx - 1] === 0) {
-              compId[idx - 1] = nextId;
-              q[tail++] = idx - 1;
-            }
-            if (cx + 1 < w - 2 && bridgeMask[idx + 1] && compId[idx + 1] === 0) {
-              compId[idx + 1] = nextId;
-              q[tail++] = idx + 1;
-            }
-            if (cy > yMin && bridgeMask[idx - w] && compId[idx - w] === 0) {
-              compId[idx - w] = nextId;
-              q[tail++] = idx - w;
-            }
-            if (cy + 1 < yMax && bridgeMask[idx + w] && compId[idx + w] === 0) {
-              compId[idx + w] = nextId;
-              q[tail++] = idx + w;
-            }
-          }
-          if (rawArea >= 20) {
-            comps.push({ id: nextId, rawArea, minX: cMinX, maxX: cMaxX, minY: cMinY, maxY: cMaxY });
-          }
-          if (rawArea > bestCompRawArea) {
-            bestCompRawArea = rawArea;
-            bestComp = nextId;
+        for (let x = 2; x < w - 2; x += 1) {
+          const p = (rowOff + x) * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          if (Math.min(r, g, b) > 175 && Math.max(r, g, b) - Math.min(r, g, b) < 38) {
+            rowWhite[y] += 1;
+            if (x < rowMinX[y]) rowMinX[y] = x;
+            if (x > rowMaxX[y]) rowMaxX[y] = x;
           }
         }
       }
-
-      if (bestComp > 0 && bestCompRawArea >= w * h * 0.05) {
-        // Player-split component fusion: if a standing player's legs/body slice our court surface into
-        // 2 pieces (e.g. player standing near the right sideline), reunite adjacent pieces within 11%
-        // frame width horizontally and overlapping vertically — while NEVER merging distant adjacent courts!
-        const selectedComps = new Set<number>([bestComp]);
-        const primary = comps.find((c) => c.id === bestComp)!;
-        let mMinX = primary.minX;
-        let mMaxX = primary.maxX;
-        let mMinY = primary.minY;
-        let mMaxY = primary.maxY;
-        const maxPlayerGapX = Math.round(w * 0.11);
-        for (let pass = 0; pass < 2; pass += 1) {
-          for (const c of comps) {
-            if (selectedComps.has(c.id)) continue;
-            if (c.rawArea < Math.max(28, bestCompRawArea * 0.025)) continue;
-            // Must not float way above the main court's far baseline (rejects blue banners/signs!)
-            if (c.minY < mMinY - Math.round(h * 0.06)) continue;
-            const yOverlap = Math.min(c.maxY, mMaxY) - Math.max(c.minY, mMinY);
-            if (yOverlap < Math.max(4, (c.maxY - c.minY) * 0.35)) continue;
-            const xGap = c.minX > mMaxX ? c.minX - mMaxX : c.maxX < mMinX ? mMinX - c.maxX : 0;
-            if (xGap <= maxPlayerGapX) {
-              selectedComps.add(c.id);
-              mMinX = Math.min(mMinX, c.minX);
-              mMaxX = Math.max(mMaxX, c.maxX);
-              mMinY = Math.min(mMinY, c.minY);
-              mMaxY = Math.max(mMaxY, c.maxY);
-            }
-          }
-        }
-
-        // Collect per-row leftmost & rightmost RAW court pixels belonging to the fused court component
-        const edgePts: Array<[number, number]> = [];
-        for (let y = yMin; y < yMax; y += 1) {
-          const rowOff = y * w;
-          let minX = w;
-          let maxX = -1;
-          let rowCnt = 0;
-          for (let x = 2; x < w - 2; x += 1) {
-            const idx = rowOff + x;
-            if (rawMask[idx] && selectedComps.has(compId[idx])) {
-              rowCnt += 1;
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-            }
-          }
-          if (rowCnt >= 6 && maxX > minX) {
-            edgePts.push([minX / w, y / h]);
-            edgePts.push([maxX / w, y / h]);
-          }
-        }
-
-        const hull = computeConvexHull(edgePts);
-        // Prefer 4-straight-side line intersection (mathematically recovers occluded corners even when
-        // a player stands directly on top of a baseline corner!), falling back to max-area inscribed quad.
-        const rawQuad = fitQuadFromHullEdges(hull) || findMaxAreaQuad(hull);
-        const orderedRaw = rawQuad ? orderCourtQuad(rawQuad) : null;
-        // Repair single-side far-corner net-post occlusion: if one far corner drops below the other
-        // by >1.2% of frame height (e.g. dark net post hiding the top sliver of one doubles alley),
-        // extrapolate that sideline straight up to match the true far-baseline horizon!
-        let ordered = orderedRaw;
-        if (orderedRaw) {
-          const fl = [...orderedRaw.fl] as [number, number];
-          const fr = [...orderedRaw.fr] as [number, number];
-          const nl = orderedRaw.nl;
-          const nr = orderedRaw.nr;
-          if (fl[1] - fr[1] > 0.012 && fl[1] - fr[1] < 0.06 && nl[1] - fl[1] > 0.15) {
-            const slopeX = (fl[0] - nl[0]) / (fl[1] - nl[1]);
-            fl[0] = clamp(fl[0] + slopeX * (fr[1] - fl[1]), 0.02, fr[0] - 0.1);
-            fl[1] = fr[1];
-          } else if (fr[1] - fl[1] > 0.012 && fr[1] - fl[1] < 0.06 && nr[1] - fr[1] > 0.15) {
-            const slopeX = (fr[0] - nr[0]) / (fr[1] - nr[1]);
-            fr[0] = clamp(fr[0] + slopeX * (fl[1] - fr[1]), fl[0] + 0.1, 0.98);
-            fr[1] = fl[1];
-          }
-          ordered = { fl, fr, nr, nl };
-        }
-        if (ordered) {
-          // Compute exact quad area via shoelace formula:
-          // A walking player can only OCCLUDE (shrink) the visible court corners, never expand them!
-          // Keeping the largest-area unoccluded quad keeps all 4 corners locked pixel-tight all match!
-          const qPts = [ordered.fl, ordered.fr, ordered.nr, ordered.nl];
-          let area2 = 0;
-          for (let qi = 0; qi < 4; qi += 1) {
-            const pA = qPts[qi];
-            const pB = qPts[(qi + 1) % 4];
-            area2 += pA[0] * pB[1] - pB[0] * pA[1];
-          }
-          const quadArea = Math.abs(area2) * 0.5;
-          const occludedByPlayer =
-            Boolean(this.calibration.quad) && this.bestQuadArea > 0 && quadArea < this.bestQuadArea * 0.93;
-
-          if (!occludedByPlayer && quadArea >= 0.05) {
-            const H = solveHomography(
-              [ordered.fl, ordered.fr, ordered.nr, ordered.nl],
-              [
-                [0, 0],
-                [100, 0],
-                [100, 100],
-                [0, 100],
-              ]
-            );
-            if (H) {
-              const expanded = quadArea > this.bestQuadArea * 1.03;
-              if (quadArea > this.bestQuadArea) {
-                this.bestQuadArea = quadArea;
-              }
-              const blend = (
-                prev: [number, number] | undefined,
-                cur: [number, number],
-                a: number
-              ): [number, number] =>
-                prev && this.calibration.quad
-                  ? [prev[0] * (1 - a) + cur[0] * a, prev[1] * (1 - a) + cur[1] * a]
-                  : cur;
-              const qa = !this.calibration.quad ? 1.0 : expanded ? 0.75 : 0.18;
-              const nextQuad: CourtQuad = {
-                fl: blend(this.calibration.quad?.fl, ordered.fl, qa),
-                fr: blend(this.calibration.quad?.fr, ordered.fr, qa),
-                nr: blend(this.calibration.quad?.nr, ordered.nr, qa),
-                nl: blend(this.calibration.quad?.nl, ordered.nl, qa),
-              };
-              const smoothH =
-                solveHomography(
-                  [nextQuad.fl, nextQuad.fr, nextQuad.nr, nextQuad.nl],
-                  [
-                    [0, 0],
-                    [100, 0],
-                    [100, 100],
-                    [0, 100],
-                  ]
-                ) || H;
-
-              detectedQuad = nextQuad;
-              detectedH = smoothH;
-              farY = (nextQuad.fl[1] + nextQuad.fr[1]) / 2;
-              nearY = (nextQuad.nl[1] + nextQuad.nr[1]) / 2;
-              farLeftX = nextQuad.fl[0];
-              farRightX = nextQuad.fr[0];
-              nearLeftX = nextQuad.nl[0];
-              nearRightX = nextQuad.nr[0];
-              const wFar = Math.max(0.08, farRightX - farLeftX);
-              const wNear = Math.max(0.14, nearRightX - nearLeftX);
-              netY = farY + (nearY - farY) * clamp(wFar / (wFar + wNear), 0.18, 0.48);
-              hits = 4;
-            }
-          } else if (this.calibration.quad && this.calibration.homography) {
-            // Preserve previously locked full unoccluded quad when a player walks across a corner
-            hits = 4;
-          }
-        }
-      }
-    }
-
-    // Fallback to white-line horizontal peak detector if court paint was low-contrast/grayscale
-    if (hits < 2) {
       const findPeak = (yA: number, yB: number, minPixels: number): number | null => {
         let bestY = -1;
         let bestScore = minPixels;
@@ -1625,97 +2010,35 @@ export class OnDeviceLineJudge {
         }
         return bestY >= 0 ? bestY : null;
       };
-
       const farRow = findPeak(0.22, 0.6, 24);
       const nearRow = findPeak(0.68, 0.95, 30);
-      if (farRow !== null) {
-        hits += 1;
-        farY = farRow / h;
-        farLeftX = clamp(rowMinX[farRow] / w, 0.06, 0.44);
-        farRightX = clamp(rowMaxX[farRow] / w, 0.56, 0.94);
-      }
-      if (nearRow !== null) {
-        hits += 1;
-        nearY = nearRow / h;
-        nearLeftX = clamp(rowMinX[nearRow] / w, 0.02, 0.36);
-        nearRightX = clamp(rowMaxX[nearRow] / w, 0.64, 0.98);
-      }
-      if (farRow !== null && nearRow !== null) {
+      if (farRow !== null && nearRow !== null && nearRow / h - farRow / h >= 0.14) {
+        const farY = farRow / h;
+        const nearY = nearRow / h;
+        const farLeftX = clamp(rowMinX[farRow] / w, 0.06, 0.44);
+        const farRightX = clamp(rowMaxX[farRow] / w, 0.56, 0.94);
+        const nearLeftX = clamp(rowMinX[nearRow] / w, 0.02, 0.36);
+        const nearRightX = clamp(rowMaxX[nearRow] / w, 0.64, 0.98);
         const wFar = Math.max(0.08, farRightX - farLeftX);
         const wNear = Math.max(0.14, nearRightX - nearLeftX);
-        netY = farY + (nearY - farY) * clamp(wFar / (wFar + wNear), 0.22, 0.48);
-        hits += 1;
+        const netY = farY + (nearY - farY) * clamp(wFar / (wFar + wNear), 0.22, 0.48);
+        this.calibration = {
+          ...this.calibration,
+          locked: true,
+          confidence: 0.55,
+          farY,
+          nearY,
+          netY,
+          farLeftX,
+          farRightX,
+          nearLeftX,
+          nearRightX,
+          innerRgb: detected?.innerRgb ?? this.calibration.innerRgb,
+          outerRgb: detected?.outerRgb ?? this.calibration.outerRgb,
+          surfaceContrast: detected?.surfaceContrast ?? this.calibration.surfaceContrast,
+          updatedAt: now,
+        };
       }
-    }
-
-    // Sample outer surround RGB strictly outside the detected near baseline (or right surround)
-    const sampleRegionRgb = (
-      x0f: number,
-      x1f: number,
-      y0f: number,
-      y1f: number
-    ): [number, number, number] | null => {
-      let rs = 0;
-      let gs = 0;
-      let bs = 0;
-      let cnt = 0;
-      const xa = Math.floor(w * clamp(x0f, 0.02, 0.96));
-      const xb = Math.floor(w * clamp(x1f, 0.04, 0.98));
-      const ya = Math.floor(h * clamp(y0f, 0.04, 0.96));
-      const yb = Math.floor(h * clamp(y1f, 0.06, 0.98));
-      for (let y = ya; y < yb; y += 2) {
-        for (let x = xa; x < xb; x += 2) {
-          const p = (y * w + x) * 4;
-          const r = data[p];
-          const g = data[p + 1];
-          const b = data[p + 2];
-          if (Math.min(r, g, b) > 180 || Math.max(r, g, b) < 45) continue;
-          rs += r;
-          gs += g;
-          bs += b;
-          cnt += 1;
-        }
-      }
-      return cnt >= 10 ? [Math.round(rs / cnt), Math.round(gs / cnt), Math.round(bs / cnt)] : null;
-    };
-
-    const outerRgb =
-      sampleRegionRgb(0.45, 0.88, Math.min(0.92, nearY + 0.02), 0.98) ||
-      sampleRegionRgb(0.2, 0.72, 0.88, 0.97) ||
-      this.calibration.outerRgb;
-    const surfaceContrast =
-      innerRgb && outerRgb
-        ? Math.hypot(innerRgb[0] - outerRgb[0], innerRgb[1] - outerRgb[1], innerRgb[2] - outerRgb[2])
-        : 0;
-
-    // Ensure valid geometry ordering (farY < netY < nearY)
-    if (nearY - farY >= 0.14 && netY > farY + 0.03 && netY < nearY - 0.03 && hits >= 2) {
-      const alpha = this.calibration.locked ? 0.22 : 1.0;
-      this.calibration = {
-        locked: true,
-        confidence: clamp(0.6 + hits * 0.09, 0.6, 0.98),
-        farY: this.calibration.locked && !detectedQuad ? this.calibration.farY * (1 - alpha) + farY * alpha : farY,
-        nearY: this.calibration.locked && !detectedQuad ? this.calibration.nearY * (1 - alpha) + nearY * alpha : nearY,
-        netY: this.calibration.locked && !detectedQuad ? this.calibration.netY * (1 - alpha) + netY * alpha : netY,
-        farLeftX: this.calibration.locked && !detectedQuad ? this.calibration.farLeftX * (1 - alpha) + farLeftX * alpha : farLeftX,
-        farRightX: this.calibration.locked && !detectedQuad ? this.calibration.farRightX * (1 - alpha) + farRightX * alpha : farRightX,
-        nearLeftX: this.calibration.locked && !detectedQuad ? this.calibration.nearLeftX * (1 - alpha) + nearLeftX * alpha : nearLeftX,
-        nearRightX: this.calibration.locked && !detectedQuad ? this.calibration.nearRightX * (1 - alpha) + nearRightX * alpha : nearRightX,
-        quad: detectedQuad,
-        homography: detectedH,
-        innerRgb,
-        outerRgb,
-        surfaceContrast,
-        updatedAt: now,
-      };
-    } else {
-      this.calibration = {
-        ...this.calibration,
-        innerRgb,
-        outerRgb,
-        surfaceContrast,
-        updatedAt: now,
-      };
     }
     this.lastCalibAt = now;
     this.calibRuns += 1;
@@ -1905,8 +2228,8 @@ export class OnDeviceLineJudge {
     }
 
     // Periodically auto-calibrate white court lines & court surface colors on-device
-    if (now - this.lastCalibAt > (this.calibration.locked ? 4000 : 1200)) {
-      this.calibrateCourtLines(data, now);
+    if (!this.manualQuad && now - this.lastCalibAt > (this.calibration.locked ? 4000 : 1200)) {
+      this.calibrateCourtLines(data, now, video);
     }
 
     const w = this.w;
@@ -1918,7 +2241,7 @@ export class OnDeviceLineJudge {
     // Collect compact optic-yellow moving ball candidates (zero per-frame heap allocations!)
     const activeTrack = this.pendingTrail.length > 0 ? this.pendingTrail : this.trail;
     const lastPt =
-      activeTrack.length > 0 && now - activeTrack[activeTrack.length - 1].ts < 240
+      activeTrack.length > 0 && now - activeTrack[activeTrack.length - 1].ts < 380
         ? activeTrack[activeTrack.length - 1]
         : null;
     const predX = lastPt ? ((lastPt.x + lastPt.vx) / 1000) * w : -1;
@@ -2046,12 +2369,11 @@ export class OnDeviceLineJudge {
       const { u, v } = projectFrameToCourt(fx, fy, this.calibration);
       const dtSec = lastPt ? Math.max(0.016, (now - lastPt.ts) / 1000) : 0.033;
       const jumpDist = lastPt ? Math.hypot(normX - lastPt.x, normY - lastPt.y) : 0;
+      const maxOptJump = Math.round(135 * Math.sqrt(clamp(dtSec / 0.033, 1, 3.0)));
 
-      // Coherent flight gating:
-      // - Reject teleports (>135 norm units in one step)
-      // - Reject stationary/jittering pixels (<6 norm units) once a track has started
-      if (lastPt && (jumpDist > 135 || jumpDist < 5)) {
-        if (jumpDist > 135) {
+      // Coherent flight gating (scales jump distance with frame interval so 10fps streams keep fast shots!)
+      if (lastPt && (jumpDist > maxOptJump || jumpDist < 5)) {
+        if (jumpDist > maxOptJump) {
           // Candidate might be the start of a NEW shot — seed pendingTrail cleanly without connecting!
           const freshSeed: TrackedBallPoint = {
             x: normX,
@@ -2102,7 +2424,7 @@ export class OnDeviceLineJudge {
       const z = clamp((1 - fy) * 24 + (vy < -4 ? 8 : 0), 1.5, 30);
       const candidate: TrackedBallPoint = { x: normX, y: normY, u, v, z, vx, vy, ts: now };
 
-      if (!lastPt || now - lastPt.ts > 220) {
+      if (!lastPt || now - lastPt.ts > 380) {
         this.pendingTrail = [candidate];
       } else {
         this.pendingTrail = [...this.pendingTrail.filter((pt) => now - pt.ts < 950).slice(-13), candidate];
@@ -2386,7 +2708,7 @@ export class OnDeviceLineJudge {
       ctx.drawImage(video, 0, 0, this.w, this.h);
       const data = ctx.getImageData(0, 0, this.w, this.h).data;
       this.corsBlocked = false;
-      this.calibrateCourtLines(data, nowMs);
+      this.calibrateCourtLines(data, nowMs, video);
     } catch {
       this.corsBlocked = true;
     }
@@ -2770,14 +3092,17 @@ export class OnDeviceLineJudge {
 
     const dtSec = lastPt ? Math.max(0.02, (now - lastPt.ts) / 1000) : 0.033;
     const jumpDist = lastPt ? Math.hypot(detX - lastPt.x, detY - lastPt.y) : 0;
+    const dtScale = clamp(dtSec / 0.033, 1, 3.0);
+    const maxJump = Math.round(160 * Math.sqrt(dtScale));
+    const maxPredOutlier = Math.round(135 * Math.sqrt(dtScale));
 
-    // Constant-velocity prediction outlier gate
+    // Constant-velocity prediction outlier gate (scales with dtSec so 10fps club streams don't drop fast serves!)
     let predOutlier = false;
     if (lastPt && activeTrack.length >= 2) {
       const predX = lastPt.x + lastPt.vx * (dtSec / 0.033);
       const predY = lastPt.y + lastPt.vy * (dtSec / 0.033);
       const distFromPred = Math.hypot(detX - predX, detY - predY);
-      if (distFromPred > 145 && jumpDist > 115) {
+      if (distFromPred > maxPredOutlier && jumpDist > maxJump * 0.72) {
         predOutlier = true;
       }
     }
@@ -2785,7 +3110,7 @@ export class OnDeviceLineJudge {
     let ball: TrackedBallPoint | null = null;
     let bounceEvent: InstantOnDeviceCall | null = null;
 
-    if (lastPt && (jumpDist > 185 || predOutlier)) {
+    if (lastPt && (jumpDist > maxJump || predOutlier)) {
       const freshSeed: TrackedBallPoint = {
         x: detX,
         y: detY,
@@ -2885,9 +3210,10 @@ export class OnDeviceLineJudge {
       const dxInA = p2.x - p1.x;
       const dxOutA = p3.x - p2.x;
       const horizReverseA = Math.abs(dxInA) > 16 && Math.abs(dxOutA) > 16 && dxInA * dxOutA < -420;
-      // Reject nearly-horizontal flat net-crossing jitter (real ground bounces have a crisp vertical V angle)
+      // Reject nearly-horizontal flat net-crossing jitter (relaxed for oblique diagonal cross-court shots)
+      const grazeSlopeA = isFarApex ? 0.09 : 0.12;
       const flatGrazingA =
-        dyInA < Math.abs(dxInA) * 0.16 && dyOutA < Math.abs(dxOutA) * 0.16;
+        dyInA < Math.abs(dxInA) * grazeSlopeA && dyOutA < Math.abs(dxOutA) * grazeSlopeA;
 
       if (
         fallingA &&
@@ -2901,8 +3227,9 @@ export class OnDeviceLineJudge {
         by = p2.y;
         if (dyInA > 1 && dyOutA > 1) {
           const dtGap = p3.ts - p1.ts;
-          const boostScale = dtGap < 110 ? 0.16 : 0.3;
-          const cuspBoost = Math.min(isFarApex ? 2.5 : 12, Math.min(dyInA, dyOutA) * boostScale);
+          const boostScale = dtGap >= 90 ? 0.42 : 0.18;
+          const maxBoost = dtGap >= 90 ? (isFarApex ? 6 : 22) : (isFarApex ? 2.5 : 12);
+          const cuspBoost = Math.min(maxBoost, Math.min(dyInA, dyOutA) * boostScale);
           by = clamp(p2.y + cuspBoost, 0, 998);
           const xBias = ((dyOutA - dyInA) / (dyInA + dyOutA)) * 0.16;
           bx = clamp(p2.x + (p3.x - p1.x) * xBias, 0, 998);
@@ -2920,7 +3247,9 @@ export class OnDeviceLineJudge {
         const minFallB = isFarBracket ? 2.5 : 6.5;
         const minRiseB = isFarBracket ? -2.0 : -5.5;
         const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
-        const flatGrazingB = d1y < Math.abs(d1x) * 0.16 && -d2y < Math.abs(d2x) * 0.16;
+        const grazeSlopeB = isFarBracket ? 0.09 : 0.12;
+        const flatGrazingB =
+          d1y < Math.abs(d1x) * grazeSlopeB && -d2y < Math.abs(d2x) * grazeSlopeB;
 
         if (
           d1y >= minFallB &&
@@ -2968,7 +3297,9 @@ export class OnDeviceLineJudge {
         }
       }
 
-      if (isValidBounce && timeSpan > 40 && timeSpan < 1200) {
+      const hasTrustedCalibration =
+        this.calibration.locked && (Boolean(this.manualQuad) || this.bestQuadScore >= 0.48);
+      if (isValidBounce && hasTrustedCalibration && timeSpan > 40 && timeSpan < 1200) {
         // At ground contact (z = 0), ALWAYS use exact ground-plane homography for maximum line accuracy!
         const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
         const inCourtEnvelope =
@@ -3021,8 +3352,9 @@ export class OnDeviceLineJudge {
               ? this.renderOnDeviceProof(video, bbox, cls.call_label, conf)
               : {};
 
-          // Bounce occurred ~1 frame before p3
-          const bounceSec = Number(Math.max(0, options.videoSec - 0.04).toFixed(2));
+          // Bounce occurred near p2 timestamp (accurate across both 10fps club streams and 30fps live video)
+          const bounceLagSec = Math.min(0.25, Math.max(0.03, (now - p2.ts) / 1000));
+          const bounceSec = Number(Math.max(0, options.videoSec - bounceLagSec).toFixed(2));
           bounceEvent = {
             ...cls,
             margin: metricMargin.label,

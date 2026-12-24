@@ -101,6 +101,8 @@ export default function LiveVideoBallOverlay({
   callBoxRef.current = activeCallBox;
   const playersRef = useRef<TrackedPlayer[]>(players);
   playersRef.current = players;
+  const editingCornersRef = useRef<boolean>(editingCorners);
+  editingCornersRef.current = editingCorners;
   const [draggingKey, setDraggingKey] = useState<keyof CourtQuad | null>(null);
 
   useEffect(() => {
@@ -145,17 +147,18 @@ export default function LiveVideoBallOverlay({
       const pts = trailRef.current;
       const recentBounces = bouncesRef.current.filter((b) => now - b.ts < 4200);
 
-      // 0. Subtle 4-corner calibrated court polygon so the user can verify homography lock
+      // 0. Calibrated 9-line court template overlay (doubles quad + singles sidelines + service lines + center T + net)
       const quad = calRef.current?.quad;
-      if (showBoxes && quad) {
+      const isEditing = editingCornersRef.current;
+      if ((showBoxes || isEditing) && quad) {
         const pFL = toPx(quad.fl[0] * 1000, quad.fl[1] * 1000);
         const pFR = toPx(quad.fr[0] * 1000, quad.fr[1] * 1000);
         const pNR = toPx(quad.nr[0] * 1000, quad.nr[1] * 1000);
         const pNL = toPx(quad.nl[0] * 1000, quad.nl[1] * 1000);
         ctx.save();
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-        ctx.lineWidth = 1.4;
-        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = isEditing ? 'rgba(234, 255, 42, 0.9)' : 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = isEditing ? 2.0 : 1.4;
+        ctx.setLineDash(isEditing ? [] : [5, 5]);
         ctx.beginPath();
         ctx.moveTo(pFL[0], pFL[1]);
         ctx.lineTo(pFR[0], pFR[1]);
@@ -164,7 +167,7 @@ export default function LiveVideoBallOverlay({
         ctx.closePath();
         ctx.stroke();
 
-        // Also draw homography-projected net line (v=50) so user can see far vs near court split!
+        // Project all interior white lines + net via exact inverse homography so corner dragging locks dead-on!
         const invH = solveHomography(
           [
             [0, 0],
@@ -175,23 +178,39 @@ export default function LiveVideoBallOverlay({
           [quad.fl, quad.fr, quad.nr, quad.nl]
         );
         if (invH) {
-          const nL = applyHomography(invH, 0, 50);
-          const nR = applyHomography(invH, 100, 50);
-          if (nL && nR) {
-            const pNetL = toPx(nL.u * 1000, nL.v * 1000);
-            const pNetR = toPx(nR.u * 1000, nR.v * 1000);
-            ctx.strokeStyle = 'rgba(250, 204, 21, 0.5)';
+          const drawCourtSeg = (u0: number, v0: number, u1: number, v1: number) => {
+            const a = applyHomography(invH, u0, v0);
+            const b = applyHomography(invH, u1, v1);
+            if (!a || !b) return;
+            const pA = toPx(a.u * 1000, a.v * 1000);
+            const pB = toPx(b.u * 1000, b.v * 1000);
             ctx.beginPath();
-            ctx.moveTo(pNetL[0], pNetL[1]);
-            ctx.lineTo(pNetR[0], pNetR[1]);
+            ctx.moveTo(pA[0], pA[1]);
+            ctx.lineTo(pB[0], pB[1]);
             ctx.stroke();
-          }
+          };
+
+          // Interior 5 lines: singles sidelines, far/near service lines, center service line
+          ctx.strokeStyle = isEditing ? 'rgba(234, 255, 42, 0.78)' : 'rgba(56, 189, 248, 0.35)';
+          ctx.lineWidth = isEditing ? 1.6 : 1.1;
+          ctx.setLineDash(isEditing ? [] : [4, 4]);
+          drawCourtSeg(12.5, 0, 12.5, 100);
+          drawCourtSeg(87.5, 0, 87.5, 100);
+          drawCourtSeg(12.5, 23.08, 87.5, 23.08);
+          drawCourtSeg(12.5, 76.92, 87.5, 76.92);
+          drawCourtSeg(50, 23.08, 50, 76.92);
+
+          // Projected net line (v=50)
+          ctx.strokeStyle = isEditing ? 'rgba(255, 255, 255, 0.92)' : 'rgba(250, 204, 21, 0.55)';
+          ctx.lineWidth = isEditing ? 1.8 : 1.4;
+          ctx.setLineDash([5, 4]);
+          drawCourtSeg(0, 50, 100, 50);
         }
         ctx.setLineDash([]);
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+        ctx.fillStyle = isEditing ? '#eaff2a' : 'rgba(56, 189, 248, 0.85)';
         for (const corner of [pFL, pFR, pNR, pNL]) {
           ctx.beginPath();
-          ctx.arc(corner[0], corner[1], 3, 0, Math.PI * 2);
+          ctx.arc(corner[0], corner[1], isEditing ? 4 : 3, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
