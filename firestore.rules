@@ -58,6 +58,31 @@ service cloud.firestore {
             && request.resource.data.stream_url.size() > 8
             && request.resource.data.stream_url.size() <= 2048
           )
+          || (
+            request.resource.data.kind == 'start_stream_archive'
+            && request.resource.data.stream_url is string
+            && request.resource.data.stream_url.size() > 8
+            && request.resource.data.stream_url.size() <= 2048
+            && request.resource.data.session_id is string
+            && request.resource.data.session_id.size() > 0
+            && request.resource.data.session_id.size() <= 128
+          )
+          || (
+            request.resource.data.kind == 'stop_stream_archive'
+            && (
+              (
+                request.resource.data.recording_id is string
+                && request.resource.data.recording_id.size() > 0
+                && request.resource.data.recording_id.size() <= 200
+              )
+              || (
+                request.resource.data.session_id is string
+                && request.resource.data.session_id.size() > 0
+                && request.resource.data.session_id.size() <= 128
+              )
+            )
+          )
+          || request.resource.data.kind == 'list_stream_archives'
         );
       allow update, delete: if false;
     }

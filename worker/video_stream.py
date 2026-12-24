@@ -10,11 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
+import json
 import logging
 from pathlib import Path
+import re
 import shutil
+import signal
 import tempfile
-from typing import Optional
+import time
+from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from stream_resolver import validate_public_http_url
 
@@ -410,3 +416,386 @@ async def capture_hls_clip_and_frames(
             raise RuntimeError("Captured empty HLS clip")
         frames = await extract_frames_from_video_bytes(clip_bytes, ext="mp4", max_frames=max_frames)
         return encode_video_data_url(clip_bytes, "video/mp4"), frames
+
+
+def _sanitize_url_for_meta(url: str) -> str:
+    """Strip credentials, query string, and fragment before saving stream URLs to metadata."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        host = parts.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{parts.port}" if parts.port else host
+        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    except Exception:
+        return raw.split("?", 1)[0].split("#", 1)[0]
+
+
+def _safe_slug(val: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", (val or "").strip()).strip("_")
+    return (cleaned or "session")[:64]
+
+
+def _summarize_line_calls_for_meta(
+    line_calls: Optional[list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Keep compact training labels from line calls without storing base64 media payloads."""
+    if not isinstance(line_calls, list):
+        return []
+    keep_keys = (
+        "verdict",
+        "call_label",
+        "confidence",
+        "court_side",
+        "line_name",
+        "margin",
+        "shot_type",
+        "est_speed_mph",
+        "court_xy",
+        "bounce_bbox",
+        "timestamp_sec",
+        "bounce_sec",
+        "explanation",
+    )
+    out: list[dict[str, Any]] = []
+    for item in line_calls[:500]:
+        if not isinstance(item, dict):
+            continue
+        slim: dict[str, Any] = {}
+        for k in keep_keys:
+            if k in item and item[k] is not None:
+                slim[k] = item[k]
+        if slim:
+            out.append(slim)
+    return out
+
+
+class StreamArchiveManager:
+    """Background zero-reencode MP4 archiver for remote court links with JSON training sidecars."""
+
+    def __init__(
+        self,
+        recordings_dir: Path,
+        host_recordings_dir: str = "/home/vijay/linejudge-worker/data/recordings",
+        default_max_duration_sec: int = 7200,
+        max_concurrent: int = 2,
+    ) -> None:
+        self.recordings_dir = Path(recordings_dir)
+        self.host_recordings_dir = str(host_recordings_dir).rstrip("/")
+        self.default_max_duration_sec = int(default_max_duration_sec)
+        self.max_concurrent = max(1, int(max_concurrent))
+        self._active: dict[str, dict[str, Any]] = {}
+
+    @property
+    def active_count(self) -> int:
+        return len(self._active)
+
+    def _host_path(self, filename: str) -> str:
+        return f"{self.host_recordings_dir}/{filename}"
+
+    def _write_meta(self, meta_path: Path, meta: dict[str, Any]) -> None:
+        try:
+            self.recordings_dir.mkdir(parents=True, exist_ok=True)
+            tmp = meta_path.with_suffix(".meta.json.tmp")
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(meta_path)
+        except Exception as exc:
+            logger.warning("Failed writing archive meta %s: %s", meta_path, exc)
+
+    def _read_meta(self, meta_path: Path) -> dict[str, Any]:
+        try:
+            if meta_path.exists():
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+        return {}
+
+    async def start(
+        self,
+        *,
+        session_id: str,
+        stream_url: str,
+        court_mode: str = "doubles",
+        title: str = "",
+        max_duration_sec: Optional[int] = None,
+    ) -> dict[str, Any]:
+        clean_url = validate_public_http_url(stream_url, resolve_dns=True)
+        if not has_ffmpeg():
+            raise RuntimeError("ffmpeg is not installed in linejudge-worker container")
+
+        max_sec = max(60, min(14400, int(max_duration_sec or self.default_max_duration_sec)))
+        safe_sid = _safe_slug(session_id)
+
+        # Stop any existing recording for the same session_id first
+        for rid, rec in list(self._active.items()):
+            if rec.get("session_id") == safe_sid:
+                await self.stop(recording_id=rid)
+
+        # Enforce max concurrent archive limit by stopping the oldest active recording
+        while len(self._active) >= self.max_concurrent:
+            oldest_rid = min(self._active.keys(), key=lambda k: float(self._active[k].get("started_mono", 0.0)))
+            await self.stop(recording_id=oldest_rid)
+
+        self.recordings_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        recording_id = f"{stamp}_{safe_sid}"
+        filename = f"{recording_id}.mp4"
+        mp4_path = self.recordings_dir / filename
+        meta_path = self.recordings_dir / f"{recording_id}.meta.json"
+        host_path = self._host_path(filename)
+        started_at = datetime.now(timezone.utc).isoformat()
+        started_mono = time.monotonic()
+
+        meta: dict[str, Any] = {
+            "recording_id": recording_id,
+            "session_id": str(session_id).strip() or safe_sid,
+            "filename": filename,
+            "host_path": host_path,
+            "court_mode": "singles" if str(court_mode).strip().lower() == "singles" else "doubles",
+            "title": str(title or "").strip()[:120],
+            "source_url": _sanitize_url_for_meta(clean_url),
+            "started_at": started_at,
+            "max_duration_sec": max_sec,
+            "status": "recording",
+            "size_bytes": 0,
+            "duration_sec": 0.0,
+            "line_calls": [],
+            "line_call_count": 0,
+        }
+        self._write_meta(meta_path, meta)
+
+        args = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-y",
+            "-reconnect",
+            "1",
+            "-reconnect_streamed",
+            "1",
+            "-reconnect_delay_max",
+            "5",
+            "-i",
+            clean_url,
+            "-t",
+            str(max_sec),
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-an",
+            "-movflags",
+            "+frag_keyframe+empty_moov+default_base_moof",
+            str(mp4_path),
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        rec_entry: dict[str, Any] = {
+            "recording_id": recording_id,
+            "session_id": meta["session_id"],
+            "safe_session_id": safe_sid,
+            "filename": filename,
+            "mp4_path": mp4_path,
+            "meta_path": meta_path,
+            "host_path": host_path,
+            "started_mono": started_mono,
+            "proc": proc,
+            "meta": meta,
+            "watch_task": None,
+        }
+        self._active[recording_id] = rec_entry
+        rec_entry["watch_task"] = asyncio.create_task(self._watch_recording(recording_id))
+        logger.info("Started stream archive %s -> %s (max %ds)", recording_id, mp4_path, max_sec)
+        return {
+            "ok": True,
+            "recording_id": recording_id,
+            "session_id": meta["session_id"],
+            "filename": filename,
+            "host_path": host_path,
+            "status": "recording",
+            "max_duration_sec": max_sec,
+        }
+
+    async def _watch_recording(self, recording_id: str) -> None:
+        rec = self._active.get(recording_id)
+        if not rec:
+            return
+        proc = rec["proc"]
+        mp4_path: Path = rec["mp4_path"]
+        meta_path: Path = rec["meta_path"]
+        meta: dict[str, Any] = rec["meta"]
+        started_mono: float = rec["started_mono"]
+        try:
+            _out, err = await proc.communicate()
+            err_text = (err or b"").decode("utf-8", "ignore").strip()
+            size_bytes = mp4_path.stat().st_size if mp4_path.exists() else 0
+            dur_sec = round(max(0.0, time.monotonic() - started_mono), 1)
+            latest_meta = self._read_meta(meta_path) or dict(meta)
+            latest_meta["ended_at"] = datetime.now(timezone.utc).isoformat()
+            latest_meta["duration_sec"] = dur_sec
+            latest_meta["size_bytes"] = size_bytes
+            latest_meta["status"] = "saved" if size_bytes > 0 else "error"
+            if size_bytes == 0 and err_text:
+                latest_meta["error"] = err_text[-400:]
+            self._write_meta(meta_path, latest_meta)
+            logger.info(
+                "Finalized stream archive %s status=%s size=%d dur=%.1fs",
+                recording_id,
+                latest_meta["status"],
+                size_bytes,
+                dur_sec,
+            )
+        except Exception as exc:
+            logger.warning("Archive watcher failed for %s: %s", recording_id, exc)
+        finally:
+            self._active.pop(recording_id, None)
+
+    async def stop(
+        self,
+        *,
+        recording_id: str = "",
+        session_id: str = "",
+        line_calls: Optional[list[dict[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        target_rid = (recording_id or "").strip()
+        target_sid = (session_id or "").strip()
+        rec = self._active.get(target_rid) if target_rid else None
+        if rec is None and target_sid:
+            safe_sid = _safe_slug(target_sid)
+            for rid, candidate in list(self._active.items()):
+                if candidate.get("session_id") == target_sid or candidate.get("safe_session_id") == safe_sid:
+                    rec = candidate
+                    target_rid = rid
+                    break
+
+        if rec is not None:
+            proc = rec["proc"]
+            watch_task = rec.get("watch_task")
+            if proc.returncode is None:
+                try:
+                    proc.send_signal(signal.SIGINT)
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    try:
+                        proc.terminate()
+                        await asyncio.wait_for(proc.wait(), timeout=3.0)
+                    except (asyncio.TimeoutError, ProcessLookupError):
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+            if watch_task is not None:
+                try:
+                    await asyncio.wait_for(watch_task, timeout=6.0)
+                except Exception:
+                    pass
+            meta_path: Path = rec["meta_path"]
+            mp4_path: Path = rec["mp4_path"]
+        else:
+            existing = None
+            if target_rid:
+                p = self.recordings_dir / f"{_safe_slug(target_rid)}.meta.json"
+                if p.exists():
+                    existing = self._read_meta(p)
+            elif target_sid:
+                existing = self.find_for_session(target_sid)
+            if not existing:
+                return {"ok": False, "error": "Recording not found", "status": "not_found"}
+            target_rid = str(existing.get("recording_id") or "")
+            filename = str(existing.get("filename") or f"{target_rid}.mp4")
+            mp4_path = self.recordings_dir / filename
+            meta_path = self.recordings_dir / f"{Path(filename).stem}.meta.json"
+
+        meta = self._read_meta(meta_path)
+        if line_calls is not None:
+            slim_calls = _summarize_line_calls_for_meta(line_calls)
+            meta["line_calls"] = slim_calls
+            meta["line_call_count"] = len(slim_calls)
+        size_bytes = mp4_path.stat().st_size if mp4_path.exists() else int(meta.get("size_bytes", 0) or 0)
+        meta["size_bytes"] = size_bytes
+        if not meta.get("ended_at"):
+            meta["ended_at"] = datetime.now(timezone.utc).isoformat()
+        if meta.get("status") == "recording":
+            meta["status"] = "saved" if size_bytes > 0 else "error"
+        self._write_meta(meta_path, meta)
+
+        filename = str(meta.get("filename") or mp4_path.name)
+        return {
+            "ok": True,
+            "recording_id": str(meta.get("recording_id") or target_rid),
+            "session_id": str(meta.get("session_id") or target_sid),
+            "filename": filename,
+            "host_path": str(meta.get("host_path") or self._host_path(filename)),
+            "size_bytes": size_bytes,
+            "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
+            "status": str(meta.get("status") or ("saved" if size_bytes > 0 else "error")),
+            "line_call_count": int(meta.get("line_call_count", 0) or 0),
+        }
+
+    async def stop_all(self) -> None:
+        for rid in list(self._active.keys()):
+            try:
+                await self.stop(recording_id=rid)
+            except Exception as exc:
+                logger.warning("Failed stopping archive %s on shutdown: %s", rid, exc)
+
+    def find_for_session(self, session_id: str) -> Optional[dict[str, Any]]:
+        clean_sid = (session_id or "").strip()
+        if not clean_sid:
+            return None
+        safe_sid = _safe_slug(clean_sid)
+        for item in self.list_archives(limit=100):
+            if item.get("session_id") == clean_sid or _safe_slug(str(item.get("session_id") or "")) == safe_sid:
+                return item
+        return None
+
+    def list_archives(self, limit: int = 30) -> list[dict[str, Any]]:
+        if not self.recordings_dir.exists():
+            return []
+        mp4_files = sorted(
+            self.recordings_dir.glob("*.mp4"),
+            key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+            reverse=True,
+        )
+        items: list[dict[str, Any]] = []
+        for mp4_path in mp4_files[: max(1, min(200, int(limit)))]:
+            stem = mp4_path.stem
+            meta_path = self.recordings_dir / f"{stem}.meta.json"
+            meta = self._read_meta(meta_path)
+            try:
+                size_bytes = mp4_path.stat().st_size
+            except OSError:
+                size_bytes = int(meta.get("size_bytes", 0) or 0)
+            rec_id = str(meta.get("recording_id") or stem)
+            is_active = rec_id in self._active
+            items.append(
+                {
+                    "recording_id": rec_id,
+                    "session_id": str(meta.get("session_id") or stem),
+                    "filename": mp4_path.name,
+                    "host_path": str(meta.get("host_path") or self._host_path(mp4_path.name)),
+                    "size_bytes": size_bytes,
+                    "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
+                    "status": "recording" if is_active else str(meta.get("status") or ("saved" if size_bytes > 0 else "error")),
+                    "active": is_active,
+                    "court_mode": str(meta.get("court_mode") or ""),
+                    "title": str(meta.get("title") or ""),
+                    "started_at": str(meta.get("started_at") or ""),
+                    "ended_at": str(meta.get("ended_at") or ""),
+                    "line_call_count": int(meta.get("line_call_count", len(meta.get("line_calls") or [])) or 0),
+                }
+            )
+        return items

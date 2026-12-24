@@ -32,6 +32,7 @@ from tennis_coach import (
     decode_data_url_bytes,
 )
 from video_stream import (
+    StreamArchiveManager,
     capture_hls_clip_and_frames,
     decode_video_data_url,
     extract_bounce_triplet_from_video_bytes,
@@ -69,6 +70,12 @@ class LineJudgeWorker:
         self.default_court_stream_password = os.environ.get("COURT_STREAM_PASSWORD", "").strip()
 
         self.store = TennisHistoryStore(self.data_dir / "tennis_sessions.jsonl")
+        self.archives = StreamArchiveManager(
+            recordings_dir=Path(os.environ.get("TENNIS_RECORDINGS_DIR", str(self.data_dir / "recordings"))),
+            host_recordings_dir=os.environ.get(
+                "HOST_RECORDINGS_DIR", "/home/vijay/linejudge-worker/data/recordings"
+            ),
+        )
         self.coach = SparkTennisCoach(
             base_url=self.spark_vlm_url,
             api_key=self.spark_vlm_api_key,
@@ -127,6 +134,8 @@ class LineJudgeWorker:
                 "vlm_url": self.spark_vlm_url,
                 "vlm_model": model,
                 "recent_sessions": len(self.store.list_recent(limit=50, kind="session")),
+                "active_archives": self.archives.active_count,
+                "recordings_dir": self.archives.host_recordings_dir,
             }
         )
 
@@ -363,6 +372,11 @@ class LineJudgeWorker:
 
         self.store.append_session(report)
         rep_dict = report.to_dict()
+        arch = self.archives.find_for_session(session_id)
+        if arch:
+            rep_dict["archive_filename"] = arch.get("filename", "")
+            rep_dict["archive_host_path"] = arch.get("host_path", "")
+            rep_dict["archive_size_bytes"] = arch.get("size_bytes", 0)
 
         if notify_telegram and self.telegram_bot_token and self.telegram_chat_ids:
             lines = [
@@ -399,6 +413,52 @@ class LineJudgeWorker:
         except Exception as exc:
             logger.warning("Court stream resolve failed for %s: %s", url.split("?")[0], exc)
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def _handle_archive_start(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        session_id = str(body.get("session_id") or f"ts_{int(time.time())}").strip()
+        stream_url = str(body.get("stream_url") or "").strip()
+        court_mode = str(body.get("court_mode") or "doubles").strip().lower()
+        title = str(body.get("title") or "").strip()
+        raw_max = body.get("max_duration_sec")
+        max_duration_sec = int(raw_max) if isinstance(raw_max, (int, float)) and raw_max > 0 else None
+        if not stream_url:
+            return web.json_response({"ok": False, "error": "stream_url is required"}, status=400)
+        try:
+            res = await self.archives.start(
+                session_id=session_id,
+                stream_url=stream_url,
+                court_mode=court_mode,
+                title=title,
+                max_duration_sec=max_duration_sec,
+            )
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            logger.warning("Archive start failed for %s: %s", session_id, exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def _handle_archive_stop(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        recording_id = str(body.get("recording_id") or "").strip()
+        session_id = str(body.get("session_id") or "").strip()
+        line_calls = body.get("line_calls") if isinstance(body.get("line_calls"), list) else None
+        res = await self.archives.stop(
+            recording_id=recording_id,
+            session_id=session_id,
+            line_calls=line_calls,
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_archive_list(self, _req: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "ok": True,
+                "recordings_dir": self.archives.host_recordings_dir,
+                "archives": self.archives.list_archives(limit=30),
+            }
+        )
 
     async def _handle_history(self, req: web.Request) -> web.Response:
         limit = max(1, min(50, int(req.query.get("limit", "20"))))
@@ -566,6 +626,9 @@ class LineJudgeWorker:
         app.router.add_post("/tennis/command-result", self._handle_command_result)
         app.router.add_post("/tennis/auto-map", self._handle_auto_map)
         app.router.add_post("/tennis/resolve-stream", self._handle_resolve_stream)
+        app.router.add_post("/tennis/archive/start", self._handle_archive_start)
+        app.router.add_post("/tennis/archive/stop", self._handle_archive_stop)
+        app.router.add_get("/tennis/archive/list", self._handle_archive_list)
         app.router.add_post("/tennis/line-call", self._handle_line_call)
         app.router.add_post("/tennis/analyze-session", self._handle_analyze_session)
         app.router.add_get("/tennis/history", self._handle_history)
@@ -581,6 +644,7 @@ class LineJudgeWorker:
         try:
             await self._stop_event.wait()
         finally:
+            await self.archives.stop_all()
             tg_task.cancel()
             await asyncio.gather(tg_task, return_exceptions=True)
             await runner.cleanup()

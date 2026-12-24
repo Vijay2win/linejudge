@@ -69,6 +69,22 @@ export interface ResolvedStreamResult {
   single_court_note?: string;
 }
 
+export interface StreamArchiveItem {
+  recording_id: string;
+  session_id: string;
+  filename: string;
+  host_path: string;
+  size_bytes: number;
+  duration_sec: number;
+  status: string;
+  active: boolean;
+  court_mode?: string;
+  title?: string;
+  started_at?: string;
+  ended_at?: string;
+  line_call_count?: number;
+}
+
 export interface TennisShotPlacement {
   x: number;
   y: number;
@@ -142,5 +158,8 @@ export interface TennisSessionRecord {
   };
   duration_sec?: number;
   source?: string;
+  archive_filename?: string;
+  archive_host_path?: string;
+  archive_size_bytes?: number;
   created_at?: Timestamp | null;
 }

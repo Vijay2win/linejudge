@@ -325,6 +325,68 @@ class LineJudgeFirestoreBridge:
                         self.db.collection("tennis_requests").document(req_id).update,
                         {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
                     )
+                elif kind == "start_stream_archive":
+                    res = await self._worker_post(
+                        "/tennis/archive/start",
+                        {
+                            "session_id": str(claimed.get("session_id") or "").strip(),
+                            "stream_url": str(claimed.get("stream_url") or "").strip(),
+                            "court_mode": str(claimed.get("court_mode") or "doubles").strip().lower(),
+                            "title": str(claimed.get("title") or "").strip(),
+                            "max_duration_sec": claimed.get("max_duration_sec"),
+                        },
+                        timeout_s=20.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "stop_stream_archive":
+                    sid = str(claimed.get("session_id") or "").strip()
+                    res = await self._worker_post(
+                        "/tennis/archive/stop",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": sid,
+                            "line_calls": claimed.get("line_calls") if isinstance(claimed.get("line_calls"), list) else None,
+                        },
+                        timeout_s=25.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    if sid and res.get("host_path"):
+                        try:
+                            sref = self.db.collection("tennis_sessions").document(sid)
+                            snap = await asyncio.to_thread(sref.get)
+                            if snap.exists:
+                                await asyncio.to_thread(
+                                    sref.update,
+                                    {
+                                        "archive_filename": res.get("filename", ""),
+                                        "archive_host_path": res.get("host_path", ""),
+                                        "archive_size_bytes": res.get("size_bytes", 0),
+                                        "archive_duration_sec": res.get("duration_sec", 0.0),
+                                    },
+                                )
+                        except Exception as exc:
+                            logger.debug("Could not attach archive path to session %s: %s", sid, exc)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {
+                            "status": "done",
+                            "result": res,
+                            "line_calls": delete_field,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
+                    )
+                elif kind == "list_stream_archives":
+                    res = await self._worker_get("/tennis/archive/list", timeout_s=15.0)
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
                 else:
                     raise RuntimeError(f"Unsupported kind: {kind}")
             except Exception as exc:
