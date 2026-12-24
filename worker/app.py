@@ -460,6 +460,55 @@ class LineJudgeWorker:
             }
         )
 
+    async def _handle_archive_upload_chunk(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        try:
+            res = self.archives.append_upload_chunk(
+                recording_id=str(body.get("recording_id") or "").strip(),
+                session_id=str(body.get("session_id") or "").strip(),
+                chunk_index=int(body.get("chunk_index", 0)),
+                data_b64=str(body.get("data_b64") or ""),
+                mime_type=str(body.get("mime_type") or "video/mp4"),
+                court_mode=str(body.get("court_mode") or "doubles"),
+                title=str(body.get("title") or "Live Camera Match"),
+            )
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            logger.warning("Archive upload chunk failed: %s", exc)
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def _handle_archive_finalize_upload(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        line_calls = body.get("line_calls") if isinstance(body.get("line_calls"), list) else None
+        res = await self.archives.finalize_upload(
+            recording_id=str(body.get("recording_id") or "").strip(),
+            session_id=str(body.get("session_id") or "").strip(),
+            line_calls=line_calls,
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_archive_prepare_replay(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        raw_ts = body.get("timestamps")
+        ts_list = [float(x) for x in raw_ts if isinstance(x, (int, float))] if isinstance(raw_ts, list) else None
+        res = await self.archives.prepare_replay(
+            recording_id=str(body.get("recording_id") or "").strip(),
+            session_id=str(body.get("session_id") or "").strip(),
+            mode=str(body.get("mode") or "full").strip().lower(),
+            timestamps=ts_list,
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_archive_fetch_chunk(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        res = self.archives.fetch_replay_chunk(
+            transfer_id=str(body.get("transfer_id") or "").strip(),
+            chunk_index=int(body.get("chunk_index", 0)),
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
     async def _handle_history(self, req: web.Request) -> web.Response:
         limit = max(1, min(50, int(req.query.get("limit", "20"))))
         return web.json_response({"ok": True, "items": self.store.list_recent(limit=limit)})
@@ -628,6 +677,10 @@ class LineJudgeWorker:
         app.router.add_post("/tennis/resolve-stream", self._handle_resolve_stream)
         app.router.add_post("/tennis/archive/start", self._handle_archive_start)
         app.router.add_post("/tennis/archive/stop", self._handle_archive_stop)
+        app.router.add_post("/tennis/archive/upload-chunk", self._handle_archive_upload_chunk)
+        app.router.add_post("/tennis/archive/finalize-upload", self._handle_archive_finalize_upload)
+        app.router.add_post("/tennis/archive/prepare-replay", self._handle_archive_prepare_replay)
+        app.router.add_post("/tennis/archive/fetch-chunk", self._handle_archive_fetch_chunk)
         app.router.add_get("/tennis/archive/list", self._handle_archive_list)
         app.router.add_post("/tennis/line-call", self._handle_line_call)
         app.router.add_post("/tennis/analyze-session", self._handle_analyze_session)

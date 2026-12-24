@@ -488,10 +488,13 @@ class StreamArchiveManager:
         self.default_max_duration_sec = int(default_max_duration_sec)
         self.max_concurrent = max(1, int(max_concurrent))
         self._active: dict[str, dict[str, Any]] = {}
+        self._upload_active: set[str] = set()
+        self._replays: dict[str, dict[str, Any]] = {}
+        self._replay_dir = Path(tempfile.gettempdir()) / "linejudge_replays"
 
     @property
     def active_count(self) -> int:
-        return len(self._active)
+        return len(self._active) + len(self._upload_active)
 
     def _host_path(self, filename: str) -> str:
         return f"{self.host_recordings_dir}/{filename}"
@@ -556,6 +559,7 @@ class StreamArchiveManager:
             "session_id": str(session_id).strip() or safe_sid,
             "filename": filename,
             "host_path": host_path,
+            "source_kind": "remote_stream",
             "court_mode": "singles" if str(court_mode).strip().lower() == "singles" else "doubles",
             "title": str(title or "").strip()[:120],
             "source_url": _sanitize_url_for_meta(clean_url),
@@ -772,6 +776,8 @@ class StreamArchiveManager:
         )
         items: list[dict[str, Any]] = []
         for mp4_path in mp4_files[: max(1, min(200, int(limit)))]:
+            if ".raw." in mp4_path.name:
+                continue
             stem = mp4_path.stem
             meta_path = self.recordings_dir / f"{stem}.meta.json"
             meta = self._read_meta(meta_path)
@@ -780,7 +786,7 @@ class StreamArchiveManager:
             except OSError:
                 size_bytes = int(meta.get("size_bytes", 0) or 0)
             rec_id = str(meta.get("recording_id") or stem)
-            is_active = rec_id in self._active
+            is_active = rec_id in self._active or rec_id in self._upload_active
             items.append(
                 {
                     "recording_id": rec_id,
@@ -791,6 +797,7 @@ class StreamArchiveManager:
                     "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
                     "status": "recording" if is_active else str(meta.get("status") or ("saved" if size_bytes > 0 else "error")),
                     "active": is_active,
+                    "source_kind": str(meta.get("source_kind") or "remote_stream"),
                     "court_mode": str(meta.get("court_mode") or ""),
                     "title": str(meta.get("title") or ""),
                     "started_at": str(meta.get("started_at") or ""),
@@ -799,3 +806,447 @@ class StreamArchiveManager:
                 }
             )
         return items
+
+    def append_upload_chunk(
+        self,
+        *,
+        recording_id: str,
+        session_id: str,
+        chunk_index: int,
+        data_b64: str,
+        mime_type: str = "video/mp4",
+        court_mode: str = "doubles",
+        title: str = "",
+    ) -> dict[str, Any]:
+        """Append one base64 video chunk from live camera MediaRecorder (idempotent by chunk_index)."""
+        rid = _safe_slug(recording_id or session_id)
+        safe_sid = _safe_slug(session_id)
+        if not data_b64 or not str(data_b64).strip():
+            raise ValueError("data_b64 is required")
+        try:
+            raw_bytes = base64.b64decode(str(data_b64).strip(), validate=False)
+        except Exception as exc:
+            raise ValueError(f"Invalid base64 chunk: {exc}") from exc
+        if not raw_bytes or len(raw_bytes) > 750_000:
+            raise ValueError(f"Chunk byte size out of range: {len(raw_bytes)}")
+
+        raw_ext = "webm" if "webm" in str(mime_type or "").lower() else "mp4"
+        self.recordings_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = self.recordings_dir / f"{rid}.raw.{raw_ext}"
+        mp4_path = self.recordings_dir / f"{rid}.mp4"
+        meta_path = self.recordings_dir / f"{rid}.meta.json"
+        host_path = self._host_path(mp4_path.name)
+
+        meta = self._read_meta(meta_path)
+        expected_idx = int(meta.get("next_chunk_index", 0) or 0)
+        if int(chunk_index) < expected_idx:
+            return {
+                "ok": True,
+                "duplicate": True,
+                "recording_id": rid,
+                "session_id": str(meta.get("session_id") or session_id or safe_sid),
+                "chunk_index": int(chunk_index),
+                "size_bytes": raw_path.stat().st_size if raw_path.exists() else int(meta.get("size_bytes", 0) or 0),
+                "filename": mp4_path.name,
+                "host_path": host_path,
+                "status": str(meta.get("status") or "recording"),
+            }
+
+        with raw_path.open("ab") as fh:
+            fh.write(raw_bytes)
+        size_bytes = raw_path.stat().st_size
+        self._upload_active.add(rid)
+
+        meta.update(
+            {
+                "recording_id": rid,
+                "session_id": str(session_id or meta.get("session_id") or safe_sid),
+                "filename": mp4_path.name,
+                "raw_filename": raw_path.name,
+                "host_path": host_path,
+                "source_kind": "live_camera",
+                "court_mode": "singles" if str(court_mode or meta.get("court_mode") or "").strip().lower() == "singles" else "doubles",
+                "title": str(title or meta.get("title") or "Live Camera Match").strip()[:120],
+                "started_at": str(meta.get("started_at") or datetime.now(timezone.utc).isoformat()),
+                "status": "recording",
+                "next_chunk_index": int(chunk_index) + 1,
+                "size_bytes": size_bytes,
+            }
+        )
+        self._write_meta(meta_path, meta)
+        return {
+            "ok": True,
+            "recording_id": rid,
+            "session_id": meta["session_id"],
+            "chunk_index": int(chunk_index),
+            "size_bytes": size_bytes,
+            "filename": mp4_path.name,
+            "host_path": host_path,
+            "status": "recording",
+        }
+
+    async def finalize_upload(
+        self,
+        *,
+        recording_id: str = "",
+        session_id: str = "",
+        line_calls: Optional[list[dict[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        """Finalize a chunked live camera upload into a playable faststart MP4 + training sidecar."""
+        rid = _safe_slug(recording_id) if (recording_id or "").strip() else ""
+        meta_path: Optional[Path] = None
+        meta: dict[str, Any] = {}
+        if rid:
+            cand = self.recordings_dir / f"{rid}.meta.json"
+            if cand.exists():
+                meta_path = cand
+                meta = self._read_meta(cand)
+        if meta_path is None and (session_id or "").strip() and self.recordings_dir.exists():
+            safe_sid = _safe_slug(session_id)
+            for cand in sorted(self.recordings_dir.glob("*.meta.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+                data = self._read_meta(cand)
+                dsid = str(data.get("session_id") or "")
+                if dsid == session_id or _safe_slug(dsid) == safe_sid:
+                    meta_path = cand
+                    meta = data
+                    rid = str(data.get("recording_id") or cand.name.replace(".meta.json", ""))
+                    break
+        if meta_path is None or not rid:
+            return {"ok": False, "error": "Upload recording not found", "status": "not_found"}
+
+        mp4_path = self.recordings_dir / f"{rid}.mp4"
+        raw_filename = str(meta.get("raw_filename") or "")
+        raw_path = self.recordings_dir / raw_filename if raw_filename else None
+
+        if raw_path is not None and raw_path.exists() and raw_path.stat().st_size > 0:
+            if raw_path.suffix.lower() == ".mp4":
+                remux_ok = False
+                if has_ffmpeg():
+                    rc, _err = await _run_ffmpeg(
+                        ["-y", "-i", str(raw_path), "-c", "copy", "-movflags", "+faststart", str(mp4_path)],
+                        timeout_sec=60.0,
+                    )
+                    remux_ok = rc == 0 and mp4_path.exists() and mp4_path.stat().st_size > 0
+                if not remux_ok:
+                    shutil.copy2(raw_path, mp4_path)
+            else:
+                if has_ffmpeg():
+                    rc, err = await _run_ffmpeg(
+                        [
+                            "-y",
+                            "-i",
+                            str(raw_path),
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "veryfast",
+                            "-crf",
+                            "21",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-movflags",
+                            "+faststart",
+                            "-an",
+                            str(mp4_path),
+                        ],
+                        timeout_sec=180.0,
+                    )
+                    if rc != 0 or not mp4_path.exists() or mp4_path.stat().st_size == 0:
+                        logger.warning(
+                            "WebM->MP4 finalize failed for %s (rc=%d): %s",
+                            rid,
+                            rc,
+                            (err or b"").decode("utf-8", "ignore")[:180],
+                        )
+                        shutil.copy2(raw_path, mp4_path)
+                else:
+                    shutil.copy2(raw_path, mp4_path)
+            if mp4_path.exists() and mp4_path.stat().st_size > 0:
+                try:
+                    raw_path.unlink()
+                except OSError:
+                    pass
+
+        size_bytes = mp4_path.stat().st_size if mp4_path.exists() else 0
+        duration_sec = float(meta.get("duration_sec", 0.0) or 0.0)
+        if size_bytes > 0 and shutil.which("ffprobe"):
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    str(mp4_path),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out, _err = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                if proc.returncode == 0:
+                    val = float((out or b"").decode("utf-8", "ignore").strip() or 0.0)
+                    if val > 0:
+                        duration_sec = round(val, 1)
+            except Exception:
+                pass
+        ended_at = datetime.now(timezone.utc).isoformat()
+        if duration_sec <= 0.0 and meta.get("started_at"):
+            try:
+                t0 = datetime.fromisoformat(str(meta["started_at"]))
+                t1 = datetime.fromisoformat(ended_at)
+                duration_sec = round(max(0.0, (t1 - t0).total_seconds()), 1)
+            except Exception:
+                pass
+
+        if line_calls is not None:
+            slim_calls = _summarize_line_calls_for_meta(line_calls)
+            meta["line_calls"] = slim_calls
+            meta["line_call_count"] = len(slim_calls)
+        meta["recording_id"] = rid
+        meta["filename"] = mp4_path.name
+        meta["host_path"] = self._host_path(mp4_path.name)
+        meta["source_kind"] = "live_camera"
+        meta["ended_at"] = ended_at
+        meta["duration_sec"] = duration_sec
+        meta["size_bytes"] = size_bytes
+        meta["status"] = "saved" if size_bytes > 0 else "error"
+        self._write_meta(meta_path, meta)
+        self._upload_active.discard(rid)
+
+        return {
+            "ok": True,
+            "recording_id": rid,
+            "session_id": str(meta.get("session_id") or session_id),
+            "filename": mp4_path.name,
+            "host_path": meta["host_path"],
+            "size_bytes": size_bytes,
+            "duration_sec": duration_sec,
+            "status": meta["status"],
+            "line_call_count": int(meta.get("line_call_count", 0) or 0),
+        }
+
+    def _cleanup_expired_replays(self, ttl_sec: float = 1800.0) -> None:
+        now = time.monotonic()
+        for tid, entry in list(self._replays.items()):
+            if now - float(entry.get("created_mono", now)) > ttl_sec:
+                p = entry.get("path")
+                if isinstance(p, Path):
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                self._replays.pop(tid, None)
+
+    async def prepare_replay(
+        self,
+        *,
+        recording_id: str = "",
+        session_id: str = "",
+        mode: str = "full",
+        timestamps: Optional[list[float]] = None,
+        max_bytes: int = 14_000_000,
+    ) -> dict[str, Any]:
+        """Prepare a compact full-match replay MP4 or highlight-reel MP4 for chunked Firestore streaming."""
+        self._cleanup_expired_replays()
+        rid = _safe_slug(recording_id) if (recording_id or "").strip() else ""
+        meta: dict[str, Any] = {}
+        mp4_path: Optional[Path] = None
+
+        if rid:
+            cand_mp4 = self.recordings_dir / f"{rid}.mp4"
+            if cand_mp4.exists() and cand_mp4.stat().st_size > 0:
+                mp4_path = cand_mp4
+                meta = self._read_meta(self.recordings_dir / f"{rid}.meta.json")
+        if mp4_path is None and (session_id or "").strip():
+            found = self.find_for_session(session_id)
+            if found:
+                rid = str(found.get("recording_id") or "")
+                fname = str(found.get("filename") or f"{rid}.mp4")
+                cand_mp4 = self.recordings_dir / fname
+                if cand_mp4.exists() and cand_mp4.stat().st_size > 0:
+                    mp4_path = cand_mp4
+                    meta = self._read_meta(self.recordings_dir / f"{cand_mp4.stem}.meta.json")
+        if mp4_path is None or not mp4_path.exists() or mp4_path.stat().st_size == 0:
+            return {"ok": False, "error": "Saved MP4 archive not found on Spark"}
+
+        self._replay_dir.mkdir(parents=True, exist_ok=True)
+        transfer_id = f"rp_{int(time.time() * 1000)}_{_safe_slug(rid)[:24]}"
+        out_path = self._replay_dir / f"{transfer_id}.mp4"
+        effective_mode = "full"
+
+        # Gather valid highlight timestamps from caller or metadata sidecar
+        req_mode = str(mode or "full").strip().lower()
+        clean_ts: list[float] = []
+        if req_mode == "highlights":
+            raw_list = list(timestamps) if isinstance(timestamps, list) else []
+            if not raw_list:
+                for c in meta.get("line_calls") or []:
+                    if isinstance(c, dict):
+                        t = c.get("timestamp_sec")
+                        if isinstance(t, (int, float)) and t >= 0:
+                            raw_list.append(float(t))
+            for t in sorted(raw_list):
+                if not isinstance(t, (int, float)) or t < 0:
+                    continue
+                tv = float(t)
+                if not clean_ts or tv - clean_ts[-1] >= 4.0:
+                    clean_ts.append(tv)
+                if len(clean_ts) >= 10:
+                    break
+
+        if req_mode == "highlights" and clean_ts and has_ffmpeg():
+            seg_dir = self._replay_dir / f"{transfer_id}_segs"
+            seg_dir.mkdir(parents=True, exist_ok=True)
+            seg_paths: list[Path] = []
+            try:
+                for idx, tv in enumerate(clean_ts):
+                    seg_p = seg_dir / f"seg_{idx:02d}.mp4"
+                    start_s = max(0.0, tv - 3.0)
+                    rc, _err = await _run_ffmpeg(
+                        [
+                            "-y",
+                            "-ss",
+                            f"{start_s:.2f}",
+                            "-i",
+                            str(mp4_path),
+                            "-t",
+                            "5.5",
+                            "-vf",
+                            "scale='min(720,iw)':-2",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "veryfast",
+                            "-crf",
+                            "24",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-movflags",
+                            "+faststart",
+                            "-an",
+                            str(seg_p),
+                        ],
+                        timeout_sec=45.0,
+                    )
+                    if rc == 0 and seg_p.exists() and seg_p.stat().st_size > 1000:
+                        seg_paths.append(seg_p)
+                if seg_paths:
+                    list_file = seg_dir / "concat.txt"
+                    list_file.write_text(
+                        "\n".join(f"file '{p}'" for p in seg_paths) + "\n",
+                        encoding="utf-8",
+                    )
+                    rc, _err = await _run_ffmpeg(
+                        [
+                            "-y",
+                            "-f",
+                            "concat",
+                            "-safe",
+                            "0",
+                            "-i",
+                            str(list_file),
+                            "-c",
+                            "copy",
+                            "-movflags",
+                            "+faststart",
+                            str(out_path),
+                        ],
+                        timeout_sec=45.0,
+                    )
+                    if rc == 0 and out_path.exists() and out_path.stat().st_size > 1000:
+                        effective_mode = "highlights"
+            finally:
+                shutil.rmtree(seg_dir, ignore_errors=True)
+
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            src_size = mp4_path.stat().st_size
+            if src_size <= max_bytes:
+                shutil.copy2(mp4_path, out_path)
+            elif has_ffmpeg():
+                rc, _err = await _run_ffmpeg(
+                    [
+                        "-y",
+                        "-i",
+                        str(mp4_path),
+                        "-vf",
+                        "scale='min(640,iw)':-2",
+                        "-r",
+                        "24",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "27",
+                        "-maxrate",
+                        "450k",
+                        "-bufsize",
+                        "900k",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                        "-an",
+                        "-fs",
+                        str(int(max_bytes)),
+                        str(out_path),
+                    ],
+                    timeout_sec=180.0,
+                )
+                if rc != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+                    return {"ok": False, "error": "Failed to prepare compact replay MP4 on Spark"}
+            else:
+                return {"ok": False, "error": "Archive exceeds max replay size and ffmpeg is unavailable"}
+
+        total_bytes = out_path.stat().st_size
+        chunk_size = 400_000
+        total_chunks = max(1, (total_bytes + chunk_size - 1) // chunk_size)
+        sid = str(meta.get("session_id") or session_id or rid)
+        self._replays[transfer_id] = {
+            "transfer_id": transfer_id,
+            "path": out_path,
+            "total_bytes": total_bytes,
+            "chunk_size": chunk_size,
+            "total_chunks": total_chunks,
+            "created_mono": time.monotonic(),
+            "recording_id": rid,
+            "session_id": sid,
+            "mode": effective_mode,
+        }
+        return {
+            "ok": True,
+            "transfer_id": transfer_id,
+            "recording_id": rid,
+            "session_id": sid,
+            "mode": effective_mode,
+            "filename": mp4_path.name if effective_mode == "full" else f"{mp4_path.stem}_highlights.mp4",
+            "total_bytes": total_bytes,
+            "chunk_size": chunk_size,
+            "total_chunks": total_chunks,
+        }
+
+    def fetch_replay_chunk(self, *, transfer_id: str, chunk_index: int) -> dict[str, Any]:
+        """Read one base64 chunk from a prepared replay MP4."""
+        entry = self._replays.get((transfer_id or "").strip())
+        if not entry:
+            return {"ok": False, "error": "Replay transfer expired or not found"}
+        total_chunks = int(entry["total_chunks"])
+        idx = int(chunk_index)
+        if idx < 0 or idx >= total_chunks:
+            return {"ok": False, "error": f"chunk_index {idx} out of range (0..{total_chunks - 1})"}
+        path: Path = entry["path"]
+        if not path.exists():
+            return {"ok": False, "error": "Prepared replay file missing"}
+        chunk_size = int(entry["chunk_size"])
+        with path.open("rb") as fh:
+            fh.seek(idx * chunk_size)
+            data = fh.read(chunk_size)
+        return {
+            "ok": True,
+            "transfer_id": entry["transfer_id"],
+            "chunk_index": idx,
+            "total_chunks": total_chunks,
+            "total_bytes": int(entry["total_bytes"]),
+            "data_b64": base64.b64encode(data).decode("ascii"),
+        }

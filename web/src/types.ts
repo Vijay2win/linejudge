@@ -78,6 +78,7 @@ export interface StreamArchiveItem {
   duration_sec: number;
   status: string;
   active: boolean;
+  source_kind?: string;
   court_mode?: string;
   title?: string;
   started_at?: string;

@@ -83,6 +83,52 @@ service cloud.firestore {
             )
           )
           || request.resource.data.kind == 'list_stream_archives'
+          || (
+            request.resource.data.kind == 'append_live_archive_chunk'
+            && request.resource.data.session_id is string
+            && request.resource.data.session_id.size() > 0
+            && request.resource.data.session_id.size() <= 128
+            && request.resource.data.recording_id is string
+            && request.resource.data.recording_id.size() > 0
+            && request.resource.data.recording_id.size() <= 200
+            && request.resource.data.chunk_index is int
+            && request.resource.data.chunk_index >= 0
+            && request.resource.data.data_b64 is string
+            && request.resource.data.data_b64.size() > 0
+            && request.resource.data.data_b64.size() <= 660000
+          )
+          || (
+            request.resource.data.kind == 'finalize_live_archive'
+            && request.resource.data.session_id is string
+            && request.resource.data.session_id.size() > 0
+            && request.resource.data.session_id.size() <= 128
+            && request.resource.data.recording_id is string
+            && request.resource.data.recording_id.size() > 0
+            && request.resource.data.recording_id.size() <= 200
+          )
+          || (
+            request.resource.data.kind == 'prepare_archive_replay'
+            && (
+              (
+                request.resource.data.recording_id is string
+                && request.resource.data.recording_id.size() > 0
+                && request.resource.data.recording_id.size() <= 200
+              )
+              || (
+                request.resource.data.session_id is string
+                && request.resource.data.session_id.size() > 0
+                && request.resource.data.session_id.size() <= 128
+              )
+            )
+          )
+          || (
+            request.resource.data.kind == 'fetch_archive_chunk'
+            && request.resource.data.transfer_id is string
+            && request.resource.data.transfer_id.size() > 0
+            && request.resource.data.transfer_id.size() <= 128
+            && request.resource.data.chunk_index is int
+            && request.resource.data.chunk_index >= 0
+          )
         );
       allow update, delete: if false;
     }

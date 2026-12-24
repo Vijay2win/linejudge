@@ -1,5 +1,7 @@
 """Unit tests for Qwen4 native video_stream helpers."""
 
+import asyncio
+import base64
 import json
 from pathlib import Path
 import sys
@@ -102,3 +104,103 @@ def test_stream_archive_manager_list_and_find_for_session():
         found = mgr.find_for_session("sess_a")
         assert found is not None and found["filename"] == f_old.name
         assert mgr.find_for_session("missing") is None
+
+
+def test_stream_archive_manager_upload_chunk_idempotency_and_finalize():
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td)
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs")
+
+        c0 = b"PART0_DATA_"
+        c1 = b"PART1_DATA"
+        r0 = mgr.append_upload_chunk(
+            recording_id="20261224_120000_live_1",
+            session_id="live_1",
+            chunk_index=0,
+            data_b64=base64.b64encode(c0).decode("ascii"),
+            mime_type="video/mp4",
+            court_mode="doubles",
+            title="Live Test",
+        )
+        assert r0["ok"] is True and r0["size_bytes"] == len(c0)
+
+        # Duplicate chunk 0 must be ignored idempotently
+        r0_dup = mgr.append_upload_chunk(
+            recording_id="20261224_120000_live_1",
+            session_id="live_1",
+            chunk_index=0,
+            data_b64=base64.b64encode(c0).decode("ascii"),
+            mime_type="video/mp4",
+        )
+        assert r0_dup["duplicate"] is True and r0_dup["size_bytes"] == len(c0)
+
+        r1 = mgr.append_upload_chunk(
+            recording_id="20261224_120000_live_1",
+            session_id="live_1",
+            chunk_index=1,
+            data_b64=base64.b64encode(c1).decode("ascii"),
+            mime_type="video/mp4",
+        )
+        assert r1["size_bytes"] == len(c0) + len(c1)
+
+        # Temp .raw.mp4 must never appear in list_archives()
+        (rec_dir / "20261224_120000_live_1.raw.mp4").exists()
+        assert mgr.list_archives() == []
+
+        fin = asyncio.run(
+            mgr.finalize_upload(
+                recording_id="20261224_120000_live_1",
+                session_id="live_1",
+                line_calls=[
+                    {
+                        "verdict": "OUT",
+                        "timestamp_sec": 1.2,
+                        "key_frame_data_url": "data:image/jpeg;base64,STRIP_ME",
+                    }
+                ],
+            )
+        )
+        assert fin["ok"] is True
+        assert fin["status"] == "saved"
+        assert fin["size_bytes"] == len(c0) + len(c1)
+        assert fin["line_call_count"] == 1
+        out_mp4 = rec_dir / "20261224_120000_live_1.mp4"
+        assert out_mp4.read_bytes() == c0 + c1
+        meta = json.loads((rec_dir / "20261224_120000_live_1.meta.json").read_text(encoding="utf-8"))
+        assert meta["source_kind"] == "live_camera"
+        assert "STRIP_ME" not in json.dumps(meta)
+        items = mgr.list_archives()
+        assert len(items) == 1 and items[0]["source_kind"] == "live_camera"
+
+
+def test_stream_archive_prepare_and_fetch_chunks():
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td)
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs")
+        payload = bytes(range(256)) * 3600  # ~921 KB -> 3 chunks @ 400 KB
+        mp4 = rec_dir / "20261224_130000_rp_test.mp4"
+        mp4.write_bytes(payload)
+        (rec_dir / "20261224_130000_rp_test.meta.json").write_text(
+            json.dumps(
+                {
+                    "recording_id": "20261224_130000_rp_test",
+                    "session_id": "rp_test",
+                    "filename": mp4.name,
+                    "status": "saved",
+                }
+            ),
+            encoding="utf-8",
+        )
+        prep = asyncio.run(mgr.prepare_replay(recording_id="20261224_130000_rp_test", mode="full"))
+        assert prep["ok"] is True
+        assert prep["total_chunks"] == 3
+        reassembled = bytearray()
+        for i in range(prep["total_chunks"]):
+            ch = mgr.fetch_replay_chunk(transfer_id=prep["transfer_id"], chunk_index=i)
+            assert ch["ok"] is True and ch["chunk_index"] == i
+            reassembled.extend(base64.b64decode(ch["data_b64"]))
+        assert bytes(reassembled) == payload
+        # Cleanup temp replay file created by test
+        temp_p = mgr._replays.get(prep["transfer_id"], {}).get("path")
+        if temp_p and temp_p.exists():
+            temp_p.unlink()

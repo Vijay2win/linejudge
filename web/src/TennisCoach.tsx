@@ -34,6 +34,7 @@ import {
 import { TrackNetClient } from './tracknetClient';
 import { PersonDetectorClient } from './personDetectorClient';
 import { classifyCourtBounce } from './physics';
+import { loadMatchVideo, saveMatchVideo } from './videoStore';
 import OutCallStream from './OutCallStream';
 import TennisVideoStudio, {
   type LiveBallSample,
@@ -391,6 +392,30 @@ export default function TennisCoach({
   } | null>(null);
   const [streamArchives, setStreamArchives] = useState<StreamArchiveItem[]>([]);
   const [loadingArchives, setLoadingArchives] = useState(false);
+  const [loadingReplayFor, setLoadingReplayFor] = useState<{ key: string; label: string } | null>(null);
+  const [archivePreviewUrl, setArchivePreviewUrl] = useState<{
+    recording_id: string;
+    filename: string;
+    url: string;
+    mode: string;
+  } | null>(null);
+  const liveUploadQueueRef = useRef<
+    Array<{
+      recording_id: string;
+      session_id: string;
+      chunk_index: number;
+      data_b64: string;
+      mime_type: string;
+    }>
+  >([]);
+  const liveUploadMetaRef = useRef<{
+    recording_id: string;
+    session_id: string;
+    nextIndex: number;
+    mime_type: string;
+    title: string;
+    draining: boolean;
+  } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const replayVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -2018,6 +2043,307 @@ export default function TennisCoach({
     }
   }, [subView, bridgeOnline, refreshSparkArchives]);
 
+  const loadReplayFromSpark = useCallback(
+    async (opts: {
+      sessionId?: string;
+      recordingId?: string;
+      mode: 'full' | 'highlights';
+      timestamps?: number[];
+      previewOnly?: boolean;
+    }) => {
+      if (!bridgeOnline) {
+        onNotify('error', 'Spark bridge is offline — cannot stream replay right now.');
+        return;
+      }
+      const key = `${opts.recordingId || opts.sessionId || 'replay'}:${opts.mode}`;
+      setLoadingReplayFor({
+        key,
+        label: opts.mode === 'highlights' ? 'Cutting highlight reel on Spark…' : 'Preparing replay on Spark…',
+      });
+      try {
+        const prepPayload: Record<string, unknown> = {
+          kind: 'prepare_archive_replay',
+          mode: opts.mode,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        };
+        if (opts.recordingId) prepPayload.recording_id = opts.recordingId;
+        if (opts.sessionId) prepPayload.session_id = opts.sessionId;
+        if (opts.timestamps && opts.timestamps.length > 0) prepPayload.timestamps = opts.timestamps;
+
+        const prepRef = await addDoc(collection(db, 'tennis_requests'), prepPayload);
+        const prep = await new Promise<{
+          ok?: boolean;
+          transfer_id?: string;
+          recording_id?: string;
+          session_id?: string;
+          mode?: string;
+          filename?: string;
+          total_chunks?: number;
+          total_bytes?: number;
+          error?: string;
+        }>((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            unsub();
+            reject(new Error('Timed out preparing replay on Spark.'));
+          }, 120_000);
+          const unsub = onSnapshot(prepRef, (snap) => {
+            const d = snap.data() as
+              | { status?: string; result?: Record<string, unknown>; error?: string }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok) {
+              resolve(d.result as {
+                ok?: boolean;
+                transfer_id?: string;
+                recording_id?: string;
+                session_id?: string;
+                mode?: string;
+                filename?: string;
+                total_chunks?: number;
+                total_bytes?: number;
+              });
+            } else {
+              reject(new Error(String(d.result?.error || d.error || 'Replay unavailable on Spark.')));
+            }
+          });
+        });
+
+        const tid = prep.transfer_id || '';
+        const totalChunks = Number(prep.total_chunks || 0);
+        if (!tid || totalChunks <= 0) {
+          throw new Error('Spark returned an empty replay transfer.');
+        }
+
+        const parts: Uint8Array[] = [];
+        for (let idx = 0; idx < totalChunks; idx += 1) {
+          setLoadingReplayFor({
+            key,
+            label:
+              opts.mode === 'highlights'
+                ? `Loading highlights… ${idx + 1}/${totalChunks}`
+                : `Loading replay… ${idx + 1}/${totalChunks}`,
+          });
+          const chRef = await addDoc(collection(db, 'tennis_requests'), {
+            kind: 'fetch_archive_chunk',
+            transfer_id: tid,
+            chunk_index: idx,
+            status: 'pending',
+            requested_by: userEmail,
+            created_at: serverTimestamp(),
+          });
+          const b64 = await new Promise<string>((resolve, reject) => {
+            const timer = window.setTimeout(() => {
+              unsub();
+              reject(new Error(`Timed out loading chunk ${idx + 1}/${totalChunks}.`));
+            }, 25_000);
+            const unsub = onSnapshot(chRef, (snap) => {
+              const d = snap.data() as
+                | { status?: string; result?: { ok?: boolean; data_b64?: string; error?: string }; error?: string }
+                | undefined;
+              if (!d || d.status === 'pending' || d.status === 'processing') return;
+              window.clearTimeout(timer);
+              unsub();
+              if (d.status === 'done' && d.result?.ok && d.result.data_b64) {
+                resolve(d.result.data_b64);
+              } else {
+                reject(new Error(d.result?.error || d.error || `Failed fetching chunk ${idx + 1}`));
+              }
+            });
+          });
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j += 1) arr[j] = bin.charCodeAt(j);
+          parts.push(arr);
+        }
+
+        const blob = new Blob(parts as BlobPart[], { type: 'video/mp4' });
+        const blobUrl = URL.createObjectURL(blob);
+        const effMode = prep.mode || opts.mode;
+        const targetSid = opts.sessionId || prep.session_id || '';
+
+        if (effMode === 'full' && targetSid) {
+          recordedBlobsRef.current[targetSid] = blob;
+          setRecordedVideos((prev) => ({ ...prev, [targetSid]: blobUrl }));
+          void saveMatchVideo(targetSid, blob, 'spark_archive');
+        }
+        if (opts.previewOnly || effMode === 'highlights' || !targetSid) {
+          setArchivePreviewUrl((prev) => {
+            if (prev?.url) URL.revokeObjectURL(prev.url);
+            return {
+              recording_id: prep.recording_id || opts.recordingId || targetSid,
+              filename: prep.filename || 'replay.mp4',
+              url: blobUrl,
+              mode: effMode,
+            };
+          });
+        }
+        onNotify(
+          'success',
+          effMode === 'highlights'
+            ? `Highlight reel ready (${(blob.size / (1024 * 1024)).toFixed(1)} MB)!`
+            : `Replay loaded (${(blob.size / (1024 * 1024)).toFixed(1)} MB) — saved for instant playback!`
+        );
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Failed loading replay from Spark.');
+      } finally {
+        setLoadingReplayFor(null);
+      }
+    },
+    [bridgeOnline, userEmail, onNotify]
+  );
+
+  const drainLiveUploadQueue = useCallback(async () => {
+    const meta = liveUploadMetaRef.current;
+    if (!meta || meta.draining) return;
+    meta.draining = true;
+    try {
+      while (liveUploadQueueRef.current.length > 0) {
+        const item = liveUploadQueueRef.current.shift()!;
+        try {
+          const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+            kind: 'append_live_archive_chunk',
+            recording_id: item.recording_id,
+            session_id: item.session_id,
+            chunk_index: item.chunk_index,
+            data_b64: item.data_b64,
+            mime_type: item.mime_type,
+            court_mode: courtModeRef.current,
+            title: meta.title,
+            status: 'pending',
+            requested_by: userEmail,
+            created_at: serverTimestamp(),
+          });
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(() => {
+              unsub();
+              resolve();
+            }, 20_000);
+            const unsub = onSnapshot(reqRef, (snap) => {
+              const d = snap.data() as { status?: string } | undefined;
+              if (!d || d.status === 'pending' || d.status === 'processing') return;
+              window.clearTimeout(timer);
+              unsub();
+              resolve();
+            });
+          });
+        } catch {
+          // Continue draining remaining chunks
+        }
+      }
+    } finally {
+      if (liveUploadMetaRef.current === meta) {
+        meta.draining = false;
+      }
+    }
+  }, [userEmail]);
+
+  const enqueueLiveCameraBlobChunk = useCallback(
+    async (blob: Blob) => {
+      const meta = liveUploadMetaRef.current;
+      if (!meta || !blob || blob.size === 0) return;
+      const MAX_SLICE = 420_000;
+      for (let off = 0; off < blob.size; off += MAX_SLICE) {
+        const slice = blob.slice(off, Math.min(blob.size, off + MAX_SLICE));
+        const buf = await slice.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const b64 = btoa(bin);
+        const idx = meta.nextIndex;
+        meta.nextIndex += 1;
+        liveUploadQueueRef.current.push({
+          recording_id: meta.recording_id,
+          session_id: meta.session_id,
+          chunk_index: idx,
+          data_b64: b64,
+          mime_type: meta.mime_type,
+        });
+      }
+      void drainLiveUploadQueue();
+    },
+    [drainLiveUploadQueue]
+  );
+
+  const finalizeLiveCameraArchive = useCallback(
+    async (sid: string, calls: TennisLineCall[]) => {
+      const meta = liveUploadMetaRef.current;
+      if (!meta) return;
+      // Wait up to 25s for in-flight / queued chunks to drain before finalizing MP4
+      const deadline = Date.now() + 25_000;
+      while ((liveUploadQueueRef.current.length > 0 || meta.draining) && Date.now() < deadline) {
+        if (!meta.draining && liveUploadQueueRef.current.length > 0) {
+          void drainLiveUploadQueue();
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const rid = meta.recording_id;
+      const targetSid = sid || meta.session_id;
+      liveUploadMetaRef.current = null;
+      liveUploadQueueRef.current = [];
+      activeArchiveRef.current = null;
+      setActiveArchive(null);
+
+      const slimCalls = calls.slice(0, 300).map((c) => ({
+        verdict: c.verdict,
+        call_label: c.call_label ?? getCallLabel(c),
+        confidence: c.confidence,
+        court_side: c.court_side ?? 'unknown',
+        line_name: c.line_name ?? 'unknown',
+        margin: c.margin ?? '',
+        shot_type: c.shot_type ?? 'unknown',
+        est_speed_mph: c.est_speed_mph ?? 0,
+        court_xy: c.court_xy ?? null,
+        bounce_bbox: c.bounce_bbox ?? null,
+        timestamp_sec: c.timestamp_sec ?? 0,
+        bounce_sec: c.bounce_sec ?? 0,
+        explanation: c.explanation ?? '',
+      }));
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'finalize_live_archive',
+          recording_id: rid,
+          session_id: targetSid,
+          line_calls: slimCalls,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => {
+            unsub();
+            resolve();
+          }, 30_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | {
+                  status?: string;
+                  result?: { ok?: boolean; filename?: string; size_bytes?: number };
+                }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok && d.result?.size_bytes) {
+              const mb = (d.result.size_bytes / (1024 * 1024)).toFixed(1);
+              onNotify('success', `Saved ${d.result.filename} (${mb} MB) on Spark!`);
+              void refreshSparkArchives();
+            }
+            resolve();
+          });
+        });
+      } catch {
+        // ignore
+      }
+    },
+    [drainLiveUploadQueue, userEmail, onNotify, refreshSparkArchives]
+  );
+
   const resolveRemoteStreamViaSpark = async (
     rawUrl: string,
     username: string,
@@ -2256,11 +2582,37 @@ export default function TennisCoach({
         : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
           ? 'video/webm;codecs=vp8'
           : '';
-      const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const sidNow = sessionIdRef.current || `tennis_${Date.now()}`;
+      if (bridgeOnline) {
+        const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '_');
+        const rid = `${stamp}_${sidNow}`;
+        const fname = `${rid}.mp4`;
+        const hostPath = `/home/vijay/linejudge-worker/data/recordings/${fname}`;
+        liveUploadQueueRef.current = [];
+        liveUploadMetaRef.current = {
+          recording_id: rid,
+          session_id: sidNow,
+          nextIndex: 0,
+          mime_type: mimeType || 'video/mp4',
+          title: 'Live Camera Match',
+          draining: false,
+        };
+        const info = { recording_id: rid, session_id: sidNow, filename: fname, host_path: hostPath };
+        activeArchiveRef.current = info;
+        setActiveArchive(info);
+      }
+      const mr = mimeType
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 1_000_000 })
+        : new MediaRecorder(stream, { videoBitsPerSecond: 1_000_000 });
       mr.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+          if (liveUploadMetaRef.current) {
+            void enqueueLiveCameraBlobChunk(ev.data);
+          }
+        }
       };
-      mr.start(5000); // Emit chunks every 5s so nothing is lost on interruption
+      mr.start(3500); // Emit chunks every 3.5s so live camera archives smoothly to Spark
       recorderRef.current = mr;
 
       await acquireWakeLock();
@@ -2356,6 +2708,13 @@ export default function TennisCoach({
 
       await v.play();
       resetLiveSessionBuffers();
+      // Uploaded files are NEVER recorded or archived to Spark
+      recordedChunksRef.current = [];
+      liveUploadQueueRef.current = [];
+      liveUploadMetaRef.current = null;
+      if (activeArchiveRef.current) {
+        void stopSparkStreamArchive(sessionIdRef.current, []);
+      }
       setLiveDetectedBounces([]);
       setUploadDurationSec(dur);
       setUploadCurrentSec(v.currentTime || startSec);
@@ -2525,17 +2884,23 @@ export default function TennisCoach({
       videoRef.current.load();
     }
 
-    if (recordedChunksRef.current.length > 0) {
+    if (!wasUploaded && recordedChunksRef.current.length > 0) {
       const blob = new Blob(recordedChunksRef.current, {
         type: recordedChunksRef.current[0].type || 'video/mp4',
       });
       recordedBlobsRef.current[sid] = blob;
       const blobUrl = URL.createObjectURL(blob);
       setRecordedVideos((prev) => ({ ...prev, [sid]: blobUrl }));
+      void saveMatchVideo(sid, blob, activeStreamMeta ? 'remote_stream' : 'live_record');
     }
+    recordedChunksRef.current = [];
 
-    if (activeArchiveRef.current) {
-      void stopSparkStreamArchive(sid, [...liveLineCalls]);
+    if (!wasUploaded) {
+      if (liveUploadMetaRef.current) {
+        void finalizeLiveCameraArchive(sid, [...liveLineCalls]);
+      } else if (activeArchiveRef.current) {
+        void stopSparkStreamArchive(sid, [...liveLineCalls]);
+      }
     }
 
     if (runAnalysis && !wasUploaded) {
@@ -2660,6 +3025,22 @@ export default function TennisCoach({
 
   const activeSession =
     sessions.find((s) => s.session_id === selectedSessionId) || sessions[0] || null;
+
+  // Auto-hydrate persisted Live Camera / Shared Link video from IndexedDB when opening a match report
+  useEffect(() => {
+    const sid = activeSession?.session_id;
+    if (!sid || recordedVideos[sid]) return;
+    let cancelled = false;
+    void loadMatchVideo(sid).then((blob) => {
+      if (cancelled || !blob) return;
+      recordedBlobsRef.current[sid] = blob;
+      const url = URL.createObjectURL(blob);
+      setRecordedVideos((prev) => (prev[sid] ? prev : { ...prev, [sid]: url }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.session_id, recordedVideos]);
 
   // Apply slow-mo playback rate whenever replayRate changes
   useEffect(() => {
@@ -4185,7 +4566,7 @@ export default function TennisCoach({
                             {arch.filename}
                           </div>
                           <div className="muted" style={{ fontSize: 11 }}>
-                            {mb} MB
+                            {arch.source_kind === 'live_camera' ? '📷 LIVE' : '🔗 LINK'} • {mb} MB
                             {arch.duration_sec > 0 ? ` • ${formatDuration(arch.duration_sec)}` : ''}
                             {arch.court_mode ? ` • ${arch.court_mode}` : ''}
                             {typeof arch.line_call_count === 'number' && arch.line_call_count > 0
@@ -4193,23 +4574,118 @@ export default function TennisCoach({
                               : ''}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="tennis-mini-ctrl"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(scpCmd);
-                              onNotify('success', `Copied: ${scpCmd}`);
-                            } catch {
-                              onNotify('info', scpCmd);
-                            }
-                          }}
-                        >
-                          Copy scp
-                        </button>
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          {!arch.active && arch.size_bytes > 0 && (
+                            <button
+                              type="button"
+                              className="tennis-mini-ctrl"
+                              disabled={Boolean(loadingReplayFor)}
+                              onClick={() =>
+                                void loadReplayFromSpark({
+                                  sessionId: arch.session_id,
+                                  recordingId: arch.recording_id,
+                                  mode: 'full',
+                                  previewOnly: true,
+                                })
+                              }
+                            >
+                              ▶ Watch
+                            </button>
+                          )}
+                          {!arch.active &&
+                            arch.size_bytes > 0 &&
+                            typeof arch.line_call_count === 'number' &&
+                            arch.line_call_count > 0 && (
+                              <button
+                                type="button"
+                                className="tennis-mini-ctrl"
+                                disabled={Boolean(loadingReplayFor)}
+                                onClick={() =>
+                                  void loadReplayFromSpark({
+                                    sessionId: arch.session_id,
+                                    recordingId: arch.recording_id,
+                                    mode: 'highlights',
+                                    previewOnly: true,
+                                  })
+                                }
+                              >
+                                ✨ Highlights
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            className="tennis-mini-ctrl"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(scpCmd);
+                                onNotify('success', `Copied: ${scpCmd}`);
+                              } catch {
+                                onNotify('info', scpCmd);
+                              }
+                            }}
+                          >
+                            Copy scp
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
+                  {loadingReplayFor && (
+                    <div className="muted" style={{ fontSize: 12, padding: '4px 2px' }}>
+                      ⏳ {loadingReplayFor.label}
+                    </div>
+                  )}
+                  {archivePreviewUrl && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: 8,
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.35)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          marginBottom: 6,
+                          fontSize: 12,
+                        }}
+                      >
+                        <strong>
+                          {archivePreviewUrl.mode === 'highlights' ? '✨ Highlight Reel: ' : '🎬 Replay: '}
+                          {archivePreviewUrl.filename}
+                        </strong>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <a
+                            href={archivePreviewUrl.url}
+                            download={archivePreviewUrl.filename}
+                            className="tennis-mini-ctrl"
+                          >
+                            ⬇ Save MP4
+                          </a>
+                          <button
+                            type="button"
+                            className="tennis-mini-ctrl"
+                            onClick={() => {
+                              URL.revokeObjectURL(archivePreviewUrl.url);
+                              setArchivePreviewUrl(null);
+                            }}
+                          >
+                            ✕ Close
+                          </button>
+                        </div>
+                      </div>
+                      <video
+                        src={archivePreviewUrl.url}
+                        controls
+                        playsInline
+                        style={{ width: '100%', borderRadius: 8, maxHeight: 340 }}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -4470,40 +4946,101 @@ export default function TennisCoach({
                     </div>
                   ) : (
                     <div className="studio-saved-keyframe-stage">
-                      {activeSession.archive_host_path && (
-                        <div
-                          style={{
-                            padding: '6px 10px',
-                            marginBottom: 8,
-                            borderRadius: 8,
-                            background: 'rgba(16,185,129,0.14)',
-                            fontSize: 12,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 8,
-                          }}
-                        >
-                          <span>
-                            💾 Full MP4 saved on Spark: <strong>{activeSession.archive_filename || activeSession.archive_host_path}</strong>
-                          </span>
-                          <button
-                            type="button"
-                            className="tennis-mini-ctrl"
-                            onClick={async () => {
-                              const cmd = `scp vijay@spark:${activeSession.archive_host_path} ~/Desktop/`;
-                              try {
-                                await navigator.clipboard.writeText(cmd);
-                                onNotify('success', `Copied: ${cmd}`);
-                              } catch {
-                                onNotify('info', cmd);
-                              }
+                      {(() => {
+                        const matchedArch =
+                          streamArchives.find((a) => a.session_id === activeSession.session_id) || null;
+                        const hasSparkArchive = Boolean(activeSession.archive_host_path || matchedArch);
+                        if (!hasSparkArchive) return null;
+                        const hlTimestamps = [
+                          ...(activeSession.highlights || []).map((h) => Number(h.timestamp_sec || 0)),
+                          ...(activeSession.line_calls || [])
+                            .filter((c) => isFaultOrOut(c))
+                            .map((c) => Number(c.timestamp_sec || 0)),
+                        ].filter((t) => Number.isFinite(t) && t >= 0);
+                        return (
+                          <div
+                            style={{
+                              padding: '8px 10px',
+                              marginBottom: 8,
+                              borderRadius: 8,
+                              background: 'rgba(16,185,129,0.14)',
+                              fontSize: 12,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: 8,
                             }}
                           >
-                            Copy scp
-                          </button>
-                        </div>
-                      )}
+                            <span>
+                              💾 Full MP4 saved on Spark:{' '}
+                              <strong>
+                                {activeSession.archive_filename ||
+                                  matchedArch?.filename ||
+                                  activeSession.archive_host_path}
+                              </strong>
+                            </span>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              {bridgeOnline && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="tennis-mini-ctrl"
+                                    disabled={Boolean(loadingReplayFor)}
+                                    onClick={() =>
+                                      void loadReplayFromSpark({
+                                        sessionId: activeSession.session_id,
+                                        recordingId: matchedArch?.recording_id,
+                                        mode: 'full',
+                                      })
+                                    }
+                                  >
+                                    {loadingReplayFor ? '⏳ Loading…' : '▶ Load Full Replay'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="tennis-mini-ctrl"
+                                    disabled={Boolean(loadingReplayFor)}
+                                    onClick={() =>
+                                      void loadReplayFromSpark({
+                                        sessionId: activeSession.session_id,
+                                        recordingId: matchedArch?.recording_id,
+                                        mode: 'highlights',
+                                        timestamps: hlTimestamps,
+                                        previewOnly: true,
+                                      })
+                                    }
+                                  >
+                                    ✨ Watch Highlight Reel
+                                  </button>
+                                </>
+                              )}
+                              {activeSession.archive_host_path && (
+                                <button
+                                  type="button"
+                                  className="tennis-mini-ctrl"
+                                  onClick={async () => {
+                                    const cmd = `scp vijay@spark:${activeSession.archive_host_path} ~/Desktop/`;
+                                    try {
+                                      await navigator.clipboard.writeText(cmd);
+                                      onNotify('success', `Copied: ${cmd}`);
+                                    } catch {
+                                      onNotify('info', cmd);
+                                    }
+                                  }}
+                                >
+                                  Copy scp
+                                </button>
+                              )}
+                            </div>
+                            {loadingReplayFor && (
+                              <div className="muted" style={{ width: '100%', fontSize: 11 }}>
+                                {loadingReplayFor.label}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {(activeSession.highlights?.[0]?.thumbnail_data_url ||
                         activeSession.line_calls?.find((c) => c.key_frame_data_url || c.snapshot_data_url)
                           ?.snapshot_data_url) ? (

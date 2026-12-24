@@ -387,6 +387,109 @@ class LineJudgeFirestoreBridge:
                         self.db.collection("tennis_requests").document(req_id).update,
                         {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
                     )
+                elif kind == "append_live_archive_chunk":
+                    res = await self._worker_post(
+                        "/tennis/archive/upload-chunk",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": str(claimed.get("session_id") or "").strip(),
+                            "chunk_index": int(claimed.get("chunk_index", 0)),
+                            "data_b64": str(claimed.get("data_b64") or ""),
+                            "mime_type": str(claimed.get("mime_type") or "video/mp4"),
+                            "court_mode": str(claimed.get("court_mode") or "doubles"),
+                            "title": str(claimed.get("title") or "Live Camera Match"),
+                        },
+                        timeout_s=25.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {
+                            "status": "done",
+                            "result": res,
+                            "data_b64": delete_field,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
+                    )
+                elif kind == "finalize_live_archive":
+                    sid = str(claimed.get("session_id") or "").strip()
+                    res = await self._worker_post(
+                        "/tennis/archive/finalize-upload",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": sid,
+                            "line_calls": claimed.get("line_calls") if isinstance(claimed.get("line_calls"), list) else None,
+                        },
+                        timeout_s=185.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    if sid and res.get("host_path"):
+                        try:
+                            sref = self.db.collection("tennis_sessions").document(sid)
+                            snap = await asyncio.to_thread(sref.get)
+                            if snap.exists:
+                                await asyncio.to_thread(
+                                    sref.update,
+                                    {
+                                        "archive_filename": res.get("filename", ""),
+                                        "archive_host_path": res.get("host_path", ""),
+                                        "archive_size_bytes": res.get("size_bytes", 0),
+                                        "archive_duration_sec": res.get("duration_sec", 0.0),
+                                    },
+                                )
+                        except Exception as exc:
+                            logger.debug("Could not attach live archive path to session %s: %s", sid, exc)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {
+                            "status": "done",
+                            "result": res,
+                            "line_calls": delete_field,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
+                    )
+                elif kind == "prepare_archive_replay":
+                    res = await self._worker_post(
+                        "/tennis/archive/prepare-replay",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": str(claimed.get("session_id") or "").strip(),
+                            "mode": str(claimed.get("mode") or "full").strip().lower(),
+                            "timestamps": claimed.get("timestamps") if isinstance(claimed.get("timestamps"), list) else None,
+                        },
+                        timeout_s=185.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {
+                            "status": "done",
+                            "result": res,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
+                    )
+                elif kind == "fetch_archive_chunk":
+                    res = await self._worker_post(
+                        "/tennis/archive/fetch-chunk",
+                        {
+                            "transfer_id": str(claimed.get("transfer_id") or "").strip(),
+                            "chunk_index": int(claimed.get("chunk_index", 0)),
+                        },
+                        timeout_s=20.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {
+                            "status": "done",
+                            "result": res,
+                            "latency_ms": ms,
+                            "completed_at": self._firestore_mod.SERVER_TIMESTAMP,
+                        },
+                    )
                 else:
                     raise RuntimeError(f"Unsupported kind: {kind}")
             except Exception as exc:
@@ -399,6 +502,7 @@ class LineJudgeFirestoreBridge:
                             "error": str(exc)[:400],
                             "frames": self._firestore_mod.DELETE_FIELD,
                             "video_data_url": self._firestore_mod.DELETE_FIELD,
+                            "data_b64": self._firestore_mod.DELETE_FIELD,
                         },
                     )
                 except Exception:
