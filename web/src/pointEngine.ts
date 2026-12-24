@@ -448,8 +448,16 @@ export class PointEngine {
       // fast and/or from serve-contact height. Passes are slow and low.
       const nearBaseline = Math.abs(y) > 8.0;
       const towardNet = (y > 0 && vySign < 0) || (y < 0 && vySign > 0);
-      const highContact = (obs.zM ?? 0) >= 1.35;
-      if (nearBaseline && towardNet && speed >= SERVE_MIN_SPEED_MPS && (highContact || speed >= 13.5)) {
+      const hasHeight = typeof obs.zM === 'number';
+      const highContact = hasHeight && obs.zM! >= 1.35;
+      const lowFallingParallax = hasHeight && obs.zM! < 1.15;
+      if (
+        nearBaseline &&
+        towardNet &&
+        speed >= SERVE_MIN_SPEED_MPS &&
+        !lowFallingParallax &&
+        (highContact || (!hasHeight && speed >= 13.5) || speed >= 18)
+      ) {
         this.serverSide = side;
         // When no live scoreboard dictates deuce/ad, infer the serve box from the server's side of the court!
         if (!this.score) {

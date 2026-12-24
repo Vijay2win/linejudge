@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LineJudge — Rally & Fault Annotator</title>
+  <style>
+    :root {
+      --bg: #0b0f16;
+      --panel: #121826;
+      --panel-2: #182033;
+      --border: #263149;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --purple: #a78bfa;
+      --cyan: #22d3ee;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      height: 100%;
+    }
+    button, input, textarea, select { font: inherit; color: inherit; }
+    .app {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.12); }
+    .badge.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.12); }
+    .badge.progress { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.12s, border-color 0.12s, transform 0.06s;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { background: #212c46; border-color: #364566; }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .btn.primary:hover { background: #0369a1; }
+    .btn.success { background: #15803d; border-color: #22c55e; color: #fff; }
+    .btn.success:hover { background: #166534; }
+    .btn.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .btn.danger:hover { background: rgba(239, 68, 68, 0.25); }
+    .btn.active { background: rgba(56, 189, 248, 0.2); border-color: var(--accent); color: #bae6fd; }
+    .btn.sm { padding: 4px 8px; font-size: 12px; border-radius: 6px; }
+    .file-label { cursor: pointer; }
+    .file-label input { display: none; }
+
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(360px, 440px);
+      gap: 14px;
+      padding: 14px;
+      flex: 1;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .video-wrap {
+      position: relative;
+      background: #000;
+      border-radius: 10px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #000;
+    }
+    .video-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--muted);
+      text-align: center;
+      padding: 20px;
+      pointer-events: none;
+    }
+    .video-empty.hidden { display: none; }
+
+    .time-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .timecode {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 18px;
+      font-weight: 700;
+      color: #f8fafc;
+      letter-spacing: 0.3px;
+    }
+    .timecode .sub {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+      margin-left: 8px;
+    }
+    .speed-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .timeline-wrap {
+      margin-top: 10px;
+    }
+    .timeline {
+      position: relative;
+      height: 28px;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+      overflow: hidden;
+    }
+    .tl-seg {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      border-radius: 4px;
+      opacity: 0.85;
+      min-width: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      transition: opacity 0.1s;
+    }
+    .tl-seg:hover { opacity: 1; z-index: 3; }
+    .tl-draft {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      background: rgba(56, 189, 248, 0.25);
+      border-left: 2px solid var(--accent);
+      border-right: 2px solid var(--accent);
+      pointer-events: none;
+      z-index: 2;
+    }
+    .tl-head {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #facc15;
+      pointer-events: none;
+      z-index: 4;
+    }
+    .tl-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .transport {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    .shortcuts {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+    kbd {
+      display: inline-block;
+      padding: 1px 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #e2e8f0;
+      background: var(--panel-2);
+      border: 1px solid #334155;
+      border-radius: 4px;
+    }
+
+    /* Right panel */
+    .side-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .field-group { margin-bottom: 12px; }
+    .mark-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .mark-box {
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mark-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .pill-row {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #0e1422;
+      color: #cbd5e1;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.1s;
+    }
+    .pill:hover { border-color: #475569; background: #192338; }
+    .pill.selected {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: var(--accent);
+      color: #e0f2fe;
+    }
+    .outcome-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+    .outcome-grid .pill {
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+    .outcome-grid .pill.serve.selected { background: rgba(245, 158, 11, 0.22); border-color: var(--amber); color: #fef3c7; }
+    .outcome-grid .pill.fault.selected { background: rgba(239, 68, 68, 0.22); border-color: var(--red); color: #fee2e2; }
+    .outcome-grid .pill.win.selected { background: rgba(34, 197, 94, 0.22); border-color: var(--green); color: #dcfce7; }
+    .outcome-grid .pill.let.selected { background: rgba(167, 139, 250, 0.22); border-color: var(--purple); color: #ede9fe; }
+
+    .ctx-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .ctx-label {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .winner-hint {
+      font-size: 12px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      margin-top: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    textarea, input[type="text"], select {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #0d1320;
+      color: var(--text);
+    }
+    textarea { resize: vertical; min-height: 44px; }
+
+    .bounces-box {
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .bounce-item {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 0;
+      border-bottom: 1px solid rgba(38, 49, 73, 0.5);
+    }
+    .bounce-item:last-child { border-bottom: none; }
+    .bounce-ts {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #fde68a;
+      cursor: pointer;
+      min-width: 52px;
+    }
+
+    .rally-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .rally-item {
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .rally-item.editing {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .rally-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rally-time {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+      font-size: 12px;
+      color: #f8fafc;
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--panel-2);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+    }
+    .tag.serve { color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); }
+    .tag.fault { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+    .tag.win { color: #86efac; border-color: rgba(34, 197, 94, 0.4); }
+    .tag.let { color: #ddd6fe; border-color: rgba(167, 139, 250, 0.4); }
+    .muted { color: var(--muted); }
+    .toast {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 14px;
+      background: #1e293b;
+      border: 1px solid var(--accent);
+      color: #f8fafc;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s;
+      z-index: 50;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span>🎾 LineJudge Rally &amp; Fault Annotator</span>
+      <span id="progressBadge" class="badge progress">Annotated: 0 / 10 rallies</span>
+      <span id="saveBadge" class="badge">Loading…</span>
+    </div>
+    <div class="header-actions">
+      <span id="videoNameBadge" class="badge">No video loaded</span>
+      <label class="btn file-label">
+        Load Local Video…
+        <input id="fileInput" type="file" accept="video/*" />
+      </label>
+      <button id="copyJsonBtn" class="btn sm">Copy JSON</button>
+      <button id="exportJsonBtn" class="btn sm">Export JSON</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Left: Video & Timeline -->
+    <div class="card">
+      <div class="video-wrap">
+        <video id="video" controls playsinline preload="metadata"></video>
+        <div id="videoEmpty" class="video-empty">
+          <div style="font-size:15px;font-weight:700;color:#e2e8f0;">Load a match video to begin</div>
+          <div>Use “Load Local Video…” above, or pass <code>--video /path/to/match.mp4</code> when starting the server.</div>
+        </div>
+      </div>
+
+      <div class="time-row">
+        <div class="timecode">
+          <span id="tcFormatted">00:00.0</span>
+          <span id="tcRaw" class="sub">0.0s</span>
+          <span id="tcDur" class="sub"></span>
+        </div>
+        <div class="speed-group" id="speedGroup">
+          <span class="muted" style="margin-right:4px;">Speed:</span>
+          <button class="btn sm" data-speed="0.25">0.25×</button>
+          <button class="btn sm" data-speed="0.5">0.5×</button>
+          <button class="btn sm active" data-speed="1">1×</button>
+          <button class="btn sm" data-speed="1.5">1.5×</button>
+          <button class="btn sm" data-speed="2">2×</button>
+        </div>
+      </div>
+
+      <div class="timeline-wrap">
+        <div id="timeline" class="timeline" title="Click to seek">
+          <div id="tlDraft" class="tl-draft" style="display:none;"></div>
+          <div id="tlHead" class="tl-head" style="left:0%;"></div>
+        </div>
+        <div class="tl-meta">
+          <span id="tlStart">00:00.0</span>
+          <span id="tlHint" class="muted">Saved rallies shown as colored segments • Click bar to seek</span>
+          <span id="tlEnd">--:--.-</span>
+        </div>
+      </div>
+
+      <div class="transport">
+        <button id="jumpBack5" class="btn sm">-5s [J]</button>
+        <button id="jumpBack1" class="btn sm">-1s</button>
+        <button id="stepBack" class="btn sm">-0.1s [←]</button>
+        <button id="playPauseBtn" class="btn primary sm">Play / Pause [Space]</button>
+        <button id="stepFwd" class="btn sm">+0.1s [→]</button>
+        <button id="jumpFwd1" class="btn sm">+1s</button>
+        <button id="jumpFwd5" class="btn sm">+5s [L]</button>
+        <button id="loopBtn" class="btn sm">Loop Snippet [R]</button>
+      </div>
+
+      <div class="shortcuts">
+        <kbd>Space</kbd> Play/Pause ·
+        <kbd>←</kbd>/<kbd>→</kbd> or <kbd>,</kbd>/<kbd>.</kbd> ±0.1s ·
+        <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ±1s ·
+        <kbd>J</kbd>/<kbd>L</kbd> ±5s ·
+        <kbd>I</kbd> Mark Start ·
+        <kbd>O</kbd> Mark End ·
+        <kbd>[</kbd>/<kbd>]</kbd> Jump Start/End ·
+        <kbd>R</kbd> Loop ·
+        <kbd>B</kbd> Stamp Bounce ·
+        <kbd>S</kbd> or <kbd>⌘/Ctrl+Enter</kbd> Save
+      </div>
+    </div>
+
+    <!-- Right: Annotation Form + Saved List -->
+    <div class="side-col">
+      <div class="card">
+        <div class="section-title">
+          <span id="formTitle">New Rally Annotation</span>
+          <span id="draftDur" class="muted" style="text-transform:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></span>
+        </div>
+
+        <!-- Timing -->
+        <div class="field-group mark-grid">
+          <div class="mark-box">
+            <div class="muted" style="font-size:11px;">Start of Point</div>
+            <div id="startDisplay" class="mark-val">--:--.-</div>
+            <div class="row">
+              <button id="markStartBtn" class="btn sm primary">Mark Start [I]</button>
+              <button id="gotoStartBtn" class="btn sm">[</button>
+            </div>
+          </div>
+          <div class="mark-box">
+            <div class="muted" style="font-size:11px;">End of Point</div>
+            <div id="endDisplay" class="mark-val">--:--.-</div>
+            <div class="row">
+              <button id="markEndBtn" class="btn sm primary">Mark End [O]</button>
+              <button id="gotoEndBtn" class="btn sm">]</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Context -->
+        <div class="field-group ctx-grid">
+          <div>
+            <div class="ctx-label">Court Mode</div>
+            <div id="courtModePills" class="pill-row">
+              <button class="pill selected" data-val="doubles">Doubles</button>
+              <button class="pill" data-val="singles">Singles</button>
+            </div>
+          </div>
+          <div>
+            <div class="ctx-label">Serve #</div>
+            <div id="serveNumPills" class="pill-row">
+              <button class="pill selected" data-val="1">1st</button>
+              <button class="pill" data-val="2">2nd</button>
+            </div>
+          </div>
+          <div>
+            <div class="ctx-label">Server Side</div>
+            <div id="serverSidePills" class="pill-row">
+              <button class="pill" data-val="near">Near</button>
+              <button class="pill" data-val="far">Far</button>
+              <button class="pill selected" data-val="unknown">Unknown</button>
+            </div>
+          </div>
+          <div>
+            <div class="ctx-label">Serve Box</div>
+            <div id="serveBoxPills" class="pill-row">
+              <button class="pill" data-val="deuce">Deuce</button>
+              <button class="pill" data-val="ad">Ad</button>
+              <button class="pill selected" data-val="unknown">Unknown</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Outcome -->
+        <div class="field-group">
+          <div class="section-title">Why Point Ended (Outcome / Fault Type)</div>
+          <div id="outcomeGrid" class="outcome-grid"></div>
+        </div>
+
+        <!-- Side -->
+        <div class="field-group">
+          <div class="section-title">Fault / Error / Winner By Which Side</div>
+          <div id="bySidePills" class="pill-row">
+            <button class="pill" data-val="near" style="flex:1;">Near Side</button>
+            <button class="pill" data-val="far" style="flex:1;">Far Side</button>
+            <button class="pill" data-val="unknown">Unclear</button>
+          </div>
+          <div class="winner-hint">
+            <span id="winnerSummary">Winner: —</span>
+            <select id="winnerOverride" style="width:auto;padding:2px 6px;font-size:11px;" title="Override winner side">
+              <option value="auto">Auto winner</option>
+              <option value="near">Winner: Near</option>
+              <option value="far">Winner: Far</option>
+              <option value="none">No winner (let/replay)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Optional Bounces -->
+        <div class="field-group">
+          <div class="section-title">
+            <span>Optional Key Bounces (<span id="bounceCount">0</span>)</span>
+            <button id="stampBounceBtn" class="btn sm">+ Stamp Bounce [B]</button>
+          </div>
+          <div id="bouncesBox" class="bounces-box">
+            <div class="muted" style="font-size:11px;">No bounces stamped yet. Press <kbd>B</kbd> while stepping through the rally.</div>
+          </div>
+        </div>
+
+        <!-- Notes -->
+        <div class="field-group">
+          <div class="section-title">Notes (optional)</div>
+          <textarea id="notesInput" placeholder="e.g. serve clipped top of net, deep backhand landed 6in long…"></textarea>
+        </div>
+
+        <!-- Actions -->
+        <div class="row" style="justify-content:space-between;">
+          <button id="newDraftBtn" class="btn">New Draft</button>
+          <div class="row">
+            <button id="saveBtn" class="btn success">Save Rally [S]</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Saved Rallies -->
+      <div class="card">
+        <div class="section-title">
+          <span>Saved Rallies (<span id="savedCount">0</span>)</span>
+          <span class="muted" style="text-transform:none;">Sorted by start time</span>
+        </div>
+        <div id="rallyList" class="rally-list">
+          <div class="muted" style="font-size:12px;">No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].</div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const OUTCOMES = [
+    { id: 'serve_fault_net', label: 'Serve Fault — Net', cat: 'serve', color: '#f59e0b' },
+    { id: 'serve_fault_long', label: 'Serve Fault — Long', cat: 'serve', color: '#f59e0b' },
+    { id: 'serve_fault_wide', label: 'Serve Fault — Wide', cat: 'serve', color: '#f59e0b' },
+    { id: 'serve_fault_wrong_box', label: 'Serve Fault — Wrong Box', cat: 'serve', color: '#f59e0b' },
+    { id: 'double_fault', label: 'Double Fault', cat: 'fault', color: '#ef4444' },
+    { id: 'let', label: 'Let (Replay)', cat: 'let', color: '#a78bfa' },
+    { id: 'rally_net', label: 'Rally — Into Net', cat: 'fault', color: '#ef4444' },
+    { id: 'rally_out_long', label: 'Rally — Out Long', cat: 'fault', color: '#ef4444' },
+    { id: 'rally_out_wide', label: 'Rally — Out Wide', cat: 'fault', color: '#ef4444' },
+    { id: 'double_bounce', label: 'Double Bounce', cat: 'fault', color: '#ef4444' },
+    { id: 'winner', label: 'Winner / Unreturned', cat: 'win', color: '#22c55e' },
+    { id: 'other', label: 'Other / Unclear', cat: 'let', color: '#64748b' },
+  ];
+  const OUTCOME_MAP = Object.fromEntries(OUTCOMES.map((o) => [o.id, o]));
+
+  const $ = (id) => document.getElementById(id);
+  const video = $('video');
+  const timeline = $('timeline');
+  const tlDraft = $('tlDraft');
+  const tlHead = $('tlHead');
+  const saveBadge = $('saveBadge');
+  const progressBadge = $('progressBadge');
+  const videoNameBadge = $('videoNameBadge');
+
+  let state = {
+    version: 1,
+    updated_at: null,
+    videos: [],
+    rallies: [],
+  };
+  let currentVideoName = '';
+  let currentVideoPath = '';
+  let currentObjectUrl = null;
+  let loopEnabled = false;
+  let editingId = null;
+
+  let draft = makeEmptyDraft();
+
+  function makeEmptyDraft() {
+    return {
+      start_sec: null,
+      end_sec: null,
+      court_mode: 'doubles',
+      server_side: 'unknown',
+      serve_number: 1,
+      serve_box: 'unknown',
+      outcome: null,
+      by_side: null,
+      winner_override: 'auto',
+      bounces: [],
+      notes: '',
+    };
+  }
+
+  function round1(n) {
+    return Math.round(n * 10) / 10;
+  }
+
+  function fmtTime(sec) {
+    if (sec === null || sec === undefined || !Number.isFinite(sec)) return '--:--.-';
+    const clamped = Math.max(0, sec);
+    const m = Math.floor(clamped / 60);
+    const s = clamped - m * 60;
+    return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`;
+  }
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 1800);
+  }
+
+  function deriveWinner(outcome, bySide, override) {
+    if (override === 'near' || override === 'far') return override;
+    if (override === 'none') return null;
+    if (!outcome || !bySide || bySide === 'unknown') return null;
+    if (outcome === 'let' || outcome === 'other') return null;
+    if (outcome === 'winner') return bySide;
+    return bySide === 'near' ? 'far' : 'near';
+  }
+
+  function buildOutcomeGrid() {
+    const grid = $('outcomeGrid');
+    grid.innerHTML = '';
+    for (const o of OUTCOMES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `pill ${o.cat}`;
+      btn.dataset.val = o.id;
+      btn.textContent = o.label;
+      btn.addEventListener('click', () => {
+        draft.outcome = o.id;
+        syncForm();
+      });
+      grid.appendChild(btn);
+    }
+  }
+
+  function wirePillGroup(id, key, transform = (v) => v) {
+    const el = $(id);
+    el.querySelectorAll('.pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft[key] = transform(btn.dataset.val);
+        syncForm();
+      });
+    });
+  }
+
+  function setActivePills(id, val) {
+    $(id).querySelectorAll('.pill').forEach((btn) => {
+      btn.classList.toggle('selected', String(btn.dataset.val) === String(val));
+    });
+  }
+
+  function syncForm() {
+    $('formTitle').textContent = editingId ? 'Editing Saved Rally' : 'New Rally Annotation';
+    $('saveBtn').textContent = editingId ? 'Update Rally [S]' : 'Save Rally [S]';
+    $('startDisplay').textContent = fmtTime(draft.start_sec);
+    $('endDisplay').textContent = fmtTime(draft.end_sec);
+    if (draft.start_sec !== null && draft.end_sec !== null && draft.end_sec >= draft.start_sec) {
+      $('draftDur').textContent = `Duration: ${(draft.end_sec - draft.start_sec).toFixed(1)}s`;
+    } else {
+      $('draftDur').textContent = '';
+    }
+
+    setActivePills('courtModePills', draft.court_mode);
+    setActivePills('serveNumPills', draft.serve_number);
+    setActivePills('serverSidePills', draft.server_side);
+    setActivePills('serveBoxPills', draft.serve_box);
+    setActivePills('outcomeGrid', draft.outcome);
+    setActivePills('bySidePills', draft.by_side);
+    $('winnerOverride').value = draft.winner_override || 'auto';
+    $('notesInput').value = draft.notes || '';
+
+    const winner = deriveWinner(draft.outcome, draft.by_side, draft.winner_override);
+    if (draft.outcome === 'let') {
+      $('winnerSummary').textContent = 'Winner: None (Replay Let)';
+    } else if (winner) {
+      const cap = winner === 'near' ? 'Near' : 'Far';
+      const reason = draft.outcome === 'winner' ? 'winner' : 'opponent error/fault';
+      $('winnerSummary').textContent = `Winner: ${cap} (${reason})`;
+    } else {
+      $('winnerSummary').textContent = 'Winner: — (pick outcome & side)';
+    }
+
+    renderBounces();
+    renderTimeline();
+  }
+
+  function renderBounces() {
+    const box = $('bouncesBox');
+    $('bounceCount').textContent = String(draft.bounces.length);
+    if (draft.bounces.length === 0) {
+      box.innerHTML = '<div class="muted" style="font-size:11px;">No bounces stamped yet. Press <kbd>B</kbd> while stepping through the rally.</div>';
+      return;
+    }
+    box.innerHTML = '';
+    draft.bounces.forEach((b, idx) => {
+      const row = document.createElement('div');
+      row.className = 'bounce-item';
+
+      const ts = document.createElement('span');
+      ts.className = 'bounce-ts';
+      ts.textContent = fmtTime(b.ts_sec);
+      ts.title = 'Click to seek to bounce';
+      ts.addEventListener('click', () => {
+        seekTo(b.ts_sec);
+      });
+
+      const sideSel = document.createElement('select');
+      sideSel.style.width = '74px';
+      sideSel.style.padding = '2px 4px';
+      sideSel.style.fontSize = '11px';
+      ['near', 'far', 'net'].forEach((opt) => {
+        const o = document.createElement('option');
+        o.value = opt;
+        o.textContent = opt.charAt(0).toUpperCase() + opt.slice(1);
+        sideSel.appendChild(o);
+      });
+      sideSel.value = b.side;
+      sideSel.addEventListener('change', () => { b.side = sideSel.value; });
+
+      const callSel = document.createElement('select');
+      callSel.style.width = '76px';
+      callSel.style.padding = '2px 4px';
+      callSel.style.fontSize = '11px';
+      ['IN', 'OUT', 'FAULT', 'NET'].forEach((opt) => {
+        const o = document.createElement('option');
+        o.value = opt;
+        o.textContent = opt;
+        callSel.appendChild(o);
+      });
+      callSel.value = b.call;
+      callSel.addEventListener('change', () => { b.call = callSel.value; });
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn sm danger';
+      del.style.marginLeft = 'auto';
+      del.textContent = '×';
+      del.addEventListener('click', () => {
+        draft.bounces.splice(idx, 1);
+        renderBounces();
+      });
+
+      row.append(ts, sideSel, callSel, del);
+      box.appendChild(row);
+    });
+  }
+
+  function renderTimeline() {
+    timeline.querySelectorAll('.tl-seg').forEach((n) => n.remove());
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    $('tlEnd').textContent = dur > 0 ? fmtTime(dur) : '--:--.-';
+    $('tcDur').textContent = dur > 0 ? `/ ${fmtTime(dur)}` : '';
+
+    if (dur > 0) {
+      for (const r of state.rallies) {
+        const seg = document.createElement('div');
+        seg.className = 'tl-seg';
+        const left = Math.max(0, Math.min(100, (r.start_sec / dur) * 100));
+        const right = Math.max(left, Math.min(100, (r.end_sec / dur) * 100));
+        const meta = OUTCOME_MAP[r.outcome] || { color: '#38bdf8', label: r.outcome };
+        seg.style.left = `${left}%`;
+        seg.style.width = `${Math.max(0.5, right - left)}%`;
+        seg.style.background = meta.color;
+        seg.title = `${fmtTime(r.start_sec)}–${fmtTime(r.end_sec)}: ${meta.label} (${r.by_side || '?'})`;
+        seg.addEventListener('click', (e) => {
+          e.stopPropagation();
+          playSnippet(r);
+        });
+        timeline.appendChild(seg);
+      }
+
+      if (draft.start_sec !== null && draft.end_sec !== null && draft.end_sec > draft.start_sec) {
+        const l = Math.max(0, Math.min(100, (draft.start_sec / dur) * 100));
+        const w = Math.max(0.3, Math.min(100 - l, ((draft.end_sec - draft.start_sec) / dur) * 100));
+        tlDraft.style.display = 'block';
+        tlDraft.style.left = `${l}%`;
+        tlDraft.style.width = `${w}%`;
+      } else {
+        tlDraft.style.display = 'none';
+      }
+      tlHead.style.left = `${Math.max(0, Math.min(100, (video.currentTime / dur) * 100))}%`;
+    } else {
+      tlDraft.style.display = 'none';
+      tlHead.style.left = '0%';
+    }
+  }
+
+  function renderRallyList() {
+    const sorted = [...state.rallies].sort((a, b) => a.start_sec - b.start_sec);
+    state.rallies = sorted;
+    $('savedCount').textContent = String(sorted.length);
+    progressBadge.textContent = `Annotated: ${sorted.length} / 10 rallies`;
+    progressBadge.className = sorted.length >= 10 ? 'badge ok' : 'badge progress';
+
+    const list = $('rallyList');
+    if (sorted.length === 0) {
+      list.innerHTML = '<div class="muted" style="font-size:12px;">No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].</div>';
+      renderTimeline();
+      return;
+    }
+
+    list.innerHTML = '';
+    sorted.forEach((r, idx) => {
+      const meta = OUTCOME_MAP[r.outcome] || { label: r.outcome || 'unknown', cat: 'let' };
+      const card = document.createElement('div');
+      card.className = `rally-item${editingId === r.id ? ' editing' : ''}`;
+
+      const top = document.createElement('div');
+      top.className = 'rally-top';
+      const time = document.createElement('div');
+      time.className = 'rally-time';
+      time.textContent = `#${idx + 1} · ${fmtTime(r.start_sec)} → ${fmtTime(r.end_sec)} (${(r.end_sec - r.start_sec).toFixed(1)}s)`;
+
+      const btns = document.createElement('div');
+      btns.className = 'row';
+      const playBtn = document.createElement('button');
+      playBtn.className = 'btn sm';
+      playBtn.textContent = 'Play';
+      playBtn.addEventListener('click', () => playSnippet(r));
+
+      const editBtn = document.createElement('button');
+      editBtn.className = 'btn sm';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => loadDraftFromRally(r));
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn sm danger';
+      delBtn.textContent = 'Del';
+      delBtn.addEventListener('click', () => deleteRally(r.id));
+
+      btns.append(playBtn, editBtn, delBtn);
+      top.append(time, btns);
+
+      const tags = document.createElement('div');
+      tags.className = 'row';
+      const outTag = document.createElement('span');
+      outTag.className = `tag ${meta.cat}`;
+      outTag.textContent = meta.label;
+      tags.appendChild(outTag);
+
+      if (r.by_side) {
+        const byTag = document.createElement('span');
+        byTag.className = 'tag';
+        byTag.textContent = `by ${r.by_side}`;
+        tags.appendChild(byTag);
+      }
+      if (r.winner_side) {
+        const winTag = document.createElement('span');
+        winTag.className = 'tag win';
+        winTag.textContent = `win: ${r.winner_side}`;
+        tags.appendChild(winTag);
+      }
+      const srvTag = document.createElement('span');
+      srvTag.className = 'tag';
+      srvTag.textContent = `${r.court_mode} · S${r.serve_number} (${r.server_side}/${r.serve_box})`;
+      tags.appendChild(srvTag);
+
+      if (Array.isArray(r.bounces) && r.bounces.length > 0) {
+        const bTag = document.createElement('span');
+        bTag.className = 'tag';
+        bTag.textContent = `${r.bounces.length} bounce${r.bounces.length === 1 ? '' : 's'}`;
+        tags.appendChild(bTag);
+      }
+
+      card.append(top, tags);
+      if (r.notes) {
+        const notes = document.createElement('div');
+        notes.className = 'muted';
+        notes.style.fontSize = '11px';
+        notes.textContent = r.notes;
+        card.appendChild(notes);
+      }
+      list.appendChild(card);
+    });
+
+    renderTimeline();
+  }
+
+  function seekTo(sec) {
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+    video.currentTime = Math.max(0, Math.min(dur, sec));
+    updateTimecode();
+  }
+
+  function stepBy(delta) {
+    video.pause();
+    seekTo(video.currentTime + delta);
+  }
+
+  function playSnippet(r) {
+    draft.start_sec = r.start_sec;
+    draft.end_sec = r.end_sec;
+    loopEnabled = true;
+    $('loopBtn').classList.add('active');
+    seekTo(r.start_sec);
+    video.play().catch(() => {});
+    syncForm();
+  }
+
+  function loadDraftFromRally(r) {
+    editingId = r.id;
+    const autoWin = deriveWinner(r.outcome, r.by_side, 'auto');
+    let override = 'auto';
+    if (r.outcome !== 'let' && r.outcome !== 'other' && r.winner_side !== autoWin) {
+      override = r.winner_side === 'near' || r.winner_side === 'far' ? r.winner_side : 'none';
+    }
+    draft = {
+      start_sec: r.start_sec,
+      end_sec: r.end_sec,
+      court_mode: r.court_mode || 'doubles',
+      server_side: r.server_side || 'unknown',
+      serve_number: r.serve_number || 1,
+      serve_box: r.serve_box || 'unknown',
+      outcome: r.outcome || null,
+      by_side: r.by_side || null,
+      winner_override: override,
+      bounces: Array.isArray(r.bounces) ? r.bounces.map((b) => ({ ...b })) : [],
+      notes: r.notes || '',
+    };
+    syncForm();
+    renderRallyList();
+    seekTo(r.start_sec);
+    toast('Loaded rally for editing');
+  }
+
+  function resetDraft() {
+    editingId = null;
+    const keepMode = draft.court_mode;
+    draft = makeEmptyDraft();
+    draft.court_mode = keepMode;
+    syncForm();
+    renderRallyList();
+  }
+
+  async function persistAnnotations() {
+    saveBadge.textContent = 'Saving…';
+    saveBadge.className = 'badge warn';
+    try {
+      const videoEntry = currentVideoName
+        ? { file_name: currentVideoName, path: currentVideoPath || null }
+        : null;
+      if (videoEntry && !state.videos.some((v) => v.file_name === videoEntry.file_name)) {
+        state.videos.push(videoEntry);
+      }
+      const res = await fetch('/api/annotations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.updated_at = data.updated_at;
+      saveBadge.textContent = 'Saved to eval/annotations.json';
+      saveBadge.className = 'badge ok';
+      return true;
+    } catch (err) {
+      saveBadge.textContent = 'Save failed';
+      saveBadge.className = 'badge warn';
+      toast(`Save error: ${err.message}`);
+      return false;
+    }
+  }
+
+  async function saveDraft() {
+    if (draft.start_sec === null || draft.end_sec === null) {
+      toast('Mark Start [I] and End [O] first');
+      return;
+    }
+    if (draft.end_sec <= draft.start_sec) {
+      toast('End time must be after Start time');
+      return;
+    }
+    if (!draft.outcome) {
+      toast('Pick why the point ended');
+      return;
+    }
+    if (!draft.by_side) {
+      toast('Pick which side (Near / Far / Unclear)');
+      return;
+    }
+
+    const record = {
+      id: editingId || `r_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      video_file: currentVideoName || 'unknown',
+      start_sec: round1(draft.start_sec),
+      end_sec: round1(draft.end_sec),
+      court_mode: draft.court_mode,
+      server_side: draft.server_side,
+      serve_number: draft.serve_number,
+      serve_box: draft.serve_box,
+      outcome: draft.outcome,
+      by_side: draft.by_side,
+      winner_side: deriveWinner(draft.outcome, draft.by_side, draft.winner_override),
+      bounces: [...draft.bounces]
+        .sort((a, b) => a.ts_sec - b.ts_sec)
+        .map((b) => ({ ts_sec: round1(b.ts_sec), side: b.side, call: b.call })),
+      notes: (draft.notes || '').trim(),
+      created_at: new Date().toISOString(),
+    };
+
+    if (editingId) {
+      const idx = state.rallies.findIndex((r) => r.id === editingId);
+      if (idx >= 0) state.rallies[idx] = record;
+      else state.rallies.push(record);
+    } else {
+      state.rallies.push(record);
+    }
+
+    renderRallyList();
+    const ok = await persistAnnotations();
+    if (ok) {
+      toast(editingId ? 'Rally updated!' : `Saved rally #${state.rallies.length}!`);
+      resetDraft();
+    }
+  }
+
+  async function deleteRally(id) {
+    state.rallies = state.rallies.filter((r) => r.id !== id);
+    if (editingId === id) resetDraft();
+    renderRallyList();
+    await persistAnnotations();
+    toast('Rally deleted');
+  }
+
+  function stampBounce() {
+    draft.bounces.push({
+      ts_sec: round1(video.currentTime || 0),
+      side: 'near',
+      call: 'IN',
+    });
+    draft.bounces.sort((a, b) => a.ts_sec - b.ts_sec);
+    renderBounces();
+    toast(`Stamped bounce at ${fmtTime(video.currentTime)}`);
+  }
+
+  function updateTimecode() {
+    const t = video.currentTime || 0;
+    $('tcFormatted').textContent = fmtTime(t);
+    $('tcRaw').textContent = `${t.toFixed(1)}s`;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (dur > 0) {
+      tlHead.style.left = `${Math.max(0, Math.min(100, (t / dur) * 100))}%`;
+    }
+    if (loopEnabled && draft.start_sec !== null && draft.end_sec !== null && draft.end_sec > draft.start_sec) {
+      if (t >= draft.end_sec) {
+        video.currentTime = draft.start_sec;
+      }
+    }
+  }
+
+  // Event wiring
+  video.addEventListener('timeupdate', updateTimecode);
+  video.addEventListener('loadedmetadata', () => {
+    $('videoEmpty').classList.add('hidden');
+    renderTimeline();
+    updateTimecode();
+  });
+  video.addEventListener('error', () => {
+    $('videoEmpty').classList.remove('hidden');
+  });
+
+  timeline.addEventListener('click', (e) => {
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (dur <= 0) return;
+    const rect = timeline.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    seekTo(frac * dur);
+  });
+
+  $('speedGroup').querySelectorAll('button[data-speed]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const spd = Number(btn.dataset.speed);
+      video.playbackRate = spd;
+      $('speedGroup').querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+
+  $('jumpBack5').addEventListener('click', () => seekTo(video.currentTime - 5));
+  $('jumpBack1').addEventListener('click', () => seekTo(video.currentTime - 1));
+  $('stepBack').addEventListener('click', () => stepBy(-0.1));
+  $('stepFwd').addEventListener('click', () => stepBy(0.1));
+  $('jumpFwd1').addEventListener('click', () => seekTo(video.currentTime + 1));
+  $('jumpFwd5').addEventListener('click', () => seekTo(video.currentTime + 5));
+  $('playPauseBtn').addEventListener('click', () => {
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+  });
+  $('loopBtn').addEventListener('click', () => {
+    loopEnabled = !loopEnabled;
+    $('loopBtn').classList.toggle('active', loopEnabled);
+    toast(loopEnabled ? 'Loop ON' : 'Loop OFF');
+  });
+
+  $('markStartBtn').addEventListener('click', () => {
+    draft.start_sec = round1(video.currentTime || 0);
+    syncForm();
+    toast(`Start marked at ${fmtTime(draft.start_sec)}`);
+  });
+  $('markEndBtn').addEventListener('click', () => {
+    draft.end_sec = round1(video.currentTime || 0);
+    syncForm();
+    toast(`End marked at ${fmtTime(draft.end_sec)}`);
+  });
+  $('gotoStartBtn').addEventListener('click', () => {
+    if (draft.start_sec !== null) seekTo(draft.start_sec);
+  });
+  $('gotoEndBtn').addEventListener('click', () => {
+    if (draft.end_sec !== null) seekTo(draft.end_sec);
+  });
+  $('stampBounceBtn').addEventListener('click', stampBounce);
+  $('saveBtn').addEventListener('click', saveDraft);
+  $('newDraftBtn').addEventListener('click', resetDraft);
+
+  $('winnerOverride').addEventListener('change', (e) => {
+    draft.winner_override = e.target.value;
+    syncForm();
+  });
+  $('notesInput').addEventListener('input', (e) => {
+    draft.notes = e.target.value;
+  });
+
+  $('fileInput').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+    currentObjectUrl = URL.createObjectURL(file);
+    currentVideoName = file.name;
+    currentVideoPath = file.name;
+    videoNameBadge.textContent = file.name;
+    video.src = currentObjectUrl;
+    $('videoEmpty').classList.add('hidden');
+    toast(`Loaded ${file.name}`);
+  });
+
+  $('copyJsonBtn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(state, null, 2));
+      toast('Copied JSON to clipboard');
+    } catch {
+      toast('Clipboard copy blocked — use Export JSON');
+    }
+  });
+
+  $('exportJsonBtn').addEventListener('click', () => {
+    const blob = new Blob([`${JSON.stringify(state, null, 2)}\n`], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'annotations.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // Keyboard shortcuts (ignored when typing in inputs/textareas/selects)
+  document.addEventListener('keydown', (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      saveDraft();
+      return;
+    }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const k = e.key.toLowerCase();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    } else if (e.key === 'ArrowLeft' || k === ',') {
+      e.preventDefault();
+      stepBy(e.shiftKey ? -1.0 : -0.1);
+    } else if (e.key === 'ArrowRight' || k === '.') {
+      e.preventDefault();
+      stepBy(e.shiftKey ? 1.0 : 0.1);
+    } else if (k === 'j') {
+      e.preventDefault();
+      seekTo(video.currentTime - 5);
+    } else if (k === 'l') {
+      e.preventDefault();
+      seekTo(video.currentTime + 5);
+    } else if (k === 'i') {
+      e.preventDefault();
+      draft.start_sec = round1(video.currentTime || 0);
+      syncForm();
+      toast(`Start marked at ${fmtTime(draft.start_sec)}`);
+    } else if (k === 'o') {
+      e.preventDefault();
+      draft.end_sec = round1(video.currentTime || 0);
+      syncForm();
+      toast(`End marked at ${fmtTime(draft.end_sec)}`);
+    } else if (e.key === '[') {
+      e.preventDefault();
+      if (draft.start_sec !== null) seekTo(draft.start_sec);
+    } else if (e.key === ']') {
+      e.preventDefault();
+      if (draft.end_sec !== null) seekTo(draft.end_sec);
+    } else if (k === 'r') {
+      e.preventDefault();
+      loopEnabled = !loopEnabled;
+      $('loopBtn').classList.toggle('active', loopEnabled);
+      toast(loopEnabled ? 'Loop ON' : 'Loop OFF');
+    } else if (k === 'b') {
+      e.preventDefault();
+      stampBounce();
+    } else if (k === 's') {
+      e.preventDefault();
+      saveDraft();
+    }
+  });
+
+  // Boot
+  buildOutcomeGrid();
+  wirePillGroup('courtModePills', 'court_mode');
+  wirePillGroup('serveNumPills', 'serve_number', Number);
+  wirePillGroup('serverSidePills', 'server_side');
+  wirePillGroup('serveBoxPills', 'serve_box');
+  wirePillGroup('bySidePills', 'by_side');
+  syncForm();
+
+  async function init() {
+    try {
+      const [cfgRes, annRes] = await Promise.all([
+        fetch('/api/config'),
+        fetch('/api/annotations'),
+      ]);
+      const cfg = await cfgRes.json();
+      const ann = await annRes.json();
+      if (ann && Array.isArray(ann.rallies)) {
+        state = ann;
+      }
+      renderRallyList();
+      saveBadge.textContent = 'Ready · eval/annotations.json';
+      saveBadge.className = 'badge ok';
+
+      if (cfg.videoAvailable) {
+        currentVideoName = cfg.videoFileName;
+        currentVideoPath = cfg.videoPath;
+        videoNameBadge.textContent = cfg.videoFileName;
+        video.src = '/api/video';
+        $('videoEmpty').classList.add('hidden');
+      } else {
+        videoNameBadge.textContent = 'Load a local video';
+      }
+    } catch (err) {
+      saveBadge.textContent = 'Server offline';
+      saveBadge.className = 'badge warn';
+      console.error(err);
+    }
+  }
+  init();
+})();
+</script>
+</body>
+</html>

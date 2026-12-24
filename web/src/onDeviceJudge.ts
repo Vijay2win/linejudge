@@ -665,7 +665,7 @@ export function isPointInActiveCourtVolume(
     for (let i = 0; i < cal.excludeBoxes.length; i += 1) {
       const [x1, y1, x2, y2] = cal.excludeBoxes[i];
       if (nx01 >= x1 && nx01 <= x2 && ny01 >= y1 && ny01 <= y2) {
-        if (!hasCont || contDist > 135) return false;
+        if (!hasCont || contDist > 210) return false;
       }
     }
   }
@@ -1560,6 +1560,7 @@ export class OnDeviceLineJudge {
   private brightSumY: Float32Array = new Float32Array(Math.ceil(288 / 16) * Math.ceil(162 / 16));
   private calibration: CourtCalibration = { ...DEFAULT_CALIBRATION };
   private pendingTrail: TrackedBallPoint[] = [];
+  private outlierSeed: TrackedBallPoint | null = null;
   private trail: TrackedBallPoint[] = [];
   private lastBounceAt = 0;
   private lastNetAt = 0;
@@ -1649,6 +1650,7 @@ export class OnDeviceLineJudge {
   clearTrail(): void {
     this.prevLuma = null;
     this.pendingTrail = [];
+    this.outlierSeed = null;
     this.trail = [];
     this.optCount = 0;
     this.lastOptVideoTime = -1;
@@ -1749,6 +1751,7 @@ export class OnDeviceLineJudge {
   reset(): void {
     this.prevLuma = null;
     this.pendingTrail = [];
+    this.outlierSeed = null;
     this.trail = [];
     this.lastBounceAt = 0;
     this.lastNetAt = 0;
@@ -3150,6 +3153,7 @@ export class OnDeviceLineJudge {
       now - this.pendingTrail[this.pendingTrail.length - 1].ts > 650
     ) {
       this.pendingTrail = [];
+      this.outlierSeed = null;
     }
     if (this.trail.length > 0 && now - this.trail[this.trail.length - 1].ts > 1100) {
       this.trail = [];
@@ -3246,7 +3250,7 @@ export class OnDeviceLineJudge {
     const jumpDist = lastPt ? Math.hypot(detX - lastPt.x, detY - lastPt.y) : 0;
     const dtScale = clamp(dtSec / 0.033, 1, 5.5);
     const maxJump = Math.round(clamp(160 * Math.pow(dtScale, 0.68), 160, 420));
-    const maxPredOutlier = Math.round(clamp(135 * Math.pow(dtScale, 0.65), 135, 340));
+    const maxPredOutlier = Math.round(clamp(115 * Math.pow(dtScale, 0.52), 115, 225));
 
     // Constant-velocity prediction outlier gate (scales with dtSec so 10fps club streams don't drop fast serves!)
     let predOutlier = false;
@@ -3254,7 +3258,7 @@ export class OnDeviceLineJudge {
       const predX = lastPt.x + lastPt.vx * (dtSec / 0.033);
       const predY = lastPt.y + lastPt.vy * (dtSec / 0.033);
       const distFromPred = Math.hypot(detX - predX, detY - predY);
-      if (distFromPred > maxPredOutlier && jumpDist > maxJump * 0.72) {
+      if (distFromPred > maxPredOutlier && jumpDist > maxJump * 0.58) {
         predOutlier = true;
       }
     }
@@ -3275,8 +3279,33 @@ export class OnDeviceLineJudge {
         vy: 0,
         ts: now,
       };
-      this.pendingTrail = [freshSeed];
+      if (
+        this.outlierSeed &&
+        now - this.outlierSeed.ts < 380 &&
+        Math.hypot(detX - this.outlierSeed.x, detY - this.outlierSeed.y) <= maxJump
+      ) {
+        const dtSeed = Math.max(0.02, (now - this.outlierSeed.ts) / 1000);
+        const seedNext: TrackedBallPoint = {
+          ...freshSeed,
+          vx: (detX - this.outlierSeed.x) * (0.033 / dtSeed),
+          vy: (detY - this.outlierSeed.y) * (0.033 / dtSeed),
+        };
+        this.pendingTrail = [this.outlierSeed, seedNext];
+        this.outlierSeed = null;
+        const span = Math.hypot(seedNext.x - this.pendingTrail[0].x, seedNext.y - this.pendingTrail[0].y);
+        const minConfirmSpan = isNeuralAnchor || options.hasRecentAnchor ? 8 : 12;
+        if (span >= minConfirmSpan) {
+          this.trail = this.pendingTrail;
+          ball = seedNext;
+          this.confirmedBallSamples += 1;
+        }
+      } else {
+        // Hold single-frame outlier without wiping the active trail!
+        this.outlierSeed = freshSeed;
+        return { ball: null, bounceEvent: null, calibration: this.calibration };
+      }
     } else {
+      this.outlierSeed = null;
       // Skip near-duplicate sub-pixel sample (<2 norm units within 40ms)
       if (lastPt && jumpDist < 2 && now - lastPt.ts < 45) {
         return { ball: this.trail.length >= 2 ? lastPt : null, bounceEvent: null, calibration: this.calibration };
@@ -3340,8 +3369,10 @@ export class OnDeviceLineJudge {
       const g1 = projectFrameToCourt(t1.x / 1000, t1.y / 1000, this.calibration);
       const g2 = projectFrameToCourt(t2.x / 1000, t2.y / 1000, this.calibration);
       const g3 = projectFrameToCourt(t3.x / 1000, t3.y / 1000, this.calibration);
-      const spdIn = Math.hypot(t2.x - t1.x, t2.y - t1.y);
-      const spdOut = Math.hypot(t3.x - t2.x, t3.y - t2.y);
+      const dtIn = Math.max(0.02, (t2.ts - t1.ts) / 1000);
+      const dtOut = Math.max(0.02, (t3.ts - t2.ts) / 1000);
+      const spdIn = (Math.hypot(t2.x - t1.x, t2.y - t1.y) / dtIn) * 0.033;
+      const spdOut = (Math.hypot(t3.x - t2.x, t3.y - t2.y) / dtOut) * 0.033;
       const dvIn = g2.v - g1.v;
       const dvOut = g3.v - g2.v;
 
@@ -3361,8 +3392,10 @@ export class OnDeviceLineJudge {
           g3.v > 36 &&
           g3.v < 64;
         const netStallDrop =
+          dtIn < 0.35 &&
+          dtOut < 0.35 &&
           (spdIn >= 14 || Math.abs(dvIn) >= 3.0) &&
-          spdOut < spdIn * 0.45 &&
+          spdOut < Math.min(12, spdIn * 0.45) &&
           t3.y - t2.y > 4;
         const serveCordClip =
           options.turnPhase === 'serving' &&
@@ -3430,7 +3463,7 @@ export class OnDeviceLineJudge {
       const isVecReversalAccel =
         t3.y < t2.y - 6 &&
         (t2.x - t1.x) * (t3.x - t2.x) < -250 &&
-        spdOut >= 24 &&
+        spdOut >= 16 &&
         spdOut > spdIn * 1.35;
       if (isDepthReversal || isVecReversalAccel) {
         racketHit = {
@@ -3593,6 +3626,8 @@ export class OnDeviceLineJudge {
           this.lastGroundAnchor = { u: projBounce.u, v: projBounce.v, ts: now };
 
           const firstPt = this.trail[0];
+          const firstSide: 'near' | 'far' = firstPt.v < 50 ? 'far' : 'near';
+          const bounceSide: 'near' | 'far' = projBounce.v < 50 ? 'far' : 'near';
           const nearBaselineStart = firstPt.v < 14 || firstPt.v > 86;
           const landedInServiceZone =
             projBounce.v >= 16 && projBounce.v <= 84 && Math.abs(projBounce.v - 50) <= 34;
@@ -3601,7 +3636,9 @@ export class OnDeviceLineJudge {
               ? true
               : options.turnPhase === 'in_rally'
                 ? false
-                : nearBaselineStart && landedInServiceZone && speedMph >= 50;
+                : firstSide !== bounceSide && nearBaselineStart && landedInServiceZone && speedMph >= 50;
+          const effectiveServerSide: 'near' | 'far' | undefined =
+            options.turnPhase === 'serving' ? options.serverSide : firstSide;
 
           const metricMargin = computeMetricLineMargin(
             projBounce.u,
@@ -3617,7 +3654,7 @@ export class OnDeviceLineJudge {
             v: projBounce.v,
             courtMode: options.courtMode,
             isServe,
-            serverSide: options.serverSide,
+            serverSide: effectiveServerSide,
             serveBox: options.serveBox,
             speedMph,
           });

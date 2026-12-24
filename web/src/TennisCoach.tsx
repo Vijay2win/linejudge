@@ -42,6 +42,13 @@ import {
 } from './videoStore';
 import MatchHub, { type DetailTab, type ReplayCacheEntry, type ReplayMode } from './MatchHub';
 import OutCallStream from './OutCallStream';
+import RallyAnnotatorModal from './RallyAnnotatorModal';
+import {
+  downloadAnnotationsJson,
+  loadRallyAnnotations,
+  sanitizeRallyAnnotationsForFirestore,
+  saveRallyAnnotations,
+} from './annotationStore';
 import TennisVideoStudio, {
   type LiveBallSample,
   type StudioSampledFrame,
@@ -364,6 +371,9 @@ export default function TennisCoach({
   const [uploadRate, setUploadRate] = useState<0.25 | 0.5 | 1 | 1.5>(1);
   const [uploadMuted, setUploadMuted] = useState(true);
   const [splitWatchLive, setSplitWatchLive] = useState(false);
+  const [uploadAdvMenuOpen, setUploadAdvMenuOpen] = useState(false);
+  const [uploadAnnotatorOpen, setUploadAnnotatorOpen] = useState(false);
+  const [uploadAnnotationEpoch, setUploadAnnotationEpoch] = useState(0);
   const uploadedFileUrlRef = useRef<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const isUploadedPlaybackRef = useRef(false);
@@ -1162,6 +1172,7 @@ export default function TennisCoach({
           verdict?: 'IN' | 'OUT' | 'FAULT' | 'LET';
           line_name?: 'baseline' | 'sideline' | 'service_line' | 'net';
           is_net?: boolean;
+          court_side?: 'near' | 'far' | 'net';
           court_xy: [number, number];
           bounce_bbox: [number, number, number, number];
           timestamp_sec: number;
@@ -1233,7 +1244,7 @@ export default function TennisCoach({
         lastBounceDetectedAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
 
-        if (ev.is_net) {
+        if (ev.is_net || ev.court_side === 'net') {
           const isLet = ev.verdict === 'LET';
           const { state: nextTurn } = turnTrackerRef.current.onNetContact(isLet, wallNow);
           setMatchTurnState(nextTurn);
@@ -2119,18 +2130,33 @@ export default function TennisCoach({
         notes?: string;
         tags?: string[];
         court_mode?: string;
+        rally_annotations?: import('./types').RallyAnnotation[];
       }
     ) => {
       setStreamArchives((prev) =>
-        prev.map((a) => (a.recording_id === arch.recording_id ? { ...a, ...patch } : a))
+        prev.map((a) =>
+          a.recording_id === arch.recording_id
+            ? {
+                ...a,
+                ...patch,
+                ...(patch.rally_annotations !== undefined
+                  ? { rally_annotation_count: patch.rally_annotations.length }
+                  : {}),
+              }
+            : a
+        )
       );
       if (!bridgeOnline) return;
       try {
+        const cleanPatch: Record<string, unknown> = { ...patch };
+        if (patch.rally_annotations !== undefined) {
+          cleanPatch.rally_annotations = sanitizeRallyAnnotationsForFirestore(patch.rally_annotations);
+        }
         const reqRef = await addDoc(collection(db, 'tennis_requests'), {
           kind: 'update_stream_archive',
           recording_id: arch.recording_id,
           session_id: arch.session_id,
-          ...patch,
+          ...cleanPatch,
           status: 'pending',
           requested_by: userEmail,
           created_at: serverTimestamp(),
@@ -4206,6 +4232,57 @@ export default function TennisCoach({
                       >
                         {uploadMuted ? 'Video Muted' : 'Video Audio'}
                       </button>
+                      {(tennisSettings?.advancedVideoTools ?? true) && (() => {
+                        const uploadKey = `upload:${uploadedFile?.name || 'local'}`;
+                        const uploadAnns = loadRallyAnnotations(uploadKey);
+                        void uploadAnnotationEpoch;
+                        return (
+                          <div className="live-adv-anchor">
+                            <button
+                              type="button"
+                              className={`live-hud-pill ${uploadAdvMenuOpen || uploadAnns.length > 0 ? 'is-tracking' : ''}`}
+                              onClick={() => setUploadAdvMenuOpen((v) => !v)}
+                              title="Advanced video tools & human rally corrections"
+                            >
+                              Advanced{uploadAnns.length > 0 ? ` (${uploadAnns.length})` : ''} ▾
+                            </button>
+                            {uploadAdvMenuOpen && (
+                              <div className="live-adv-popover">
+                                <button
+                                  type="button"
+                                  className="live-adv-item"
+                                  onClick={() => {
+                                    setUploadAdvMenuOpen(false);
+                                    videoRef.current?.pause();
+                                    setUploadPlaying(false);
+                                    setUploadAnnotatorOpen(true);
+                                  }}
+                                >
+                                  <span>🎯 Annotate / Fix Rallies</span>
+                                  {uploadAnns.length > 0 && (
+                                    <span className="live-adv-count">{uploadAnns.length}</span>
+                                  )}
+                                </button>
+                                {uploadAnns.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="live-adv-item"
+                                    onClick={() => {
+                                      setUploadAdvMenuOpen(false);
+                                      downloadAnnotationsJson(
+                                        uploadedFile?.name || 'match.mp4',
+                                        uploadAnns
+                                      );
+                                    }}
+                                  >
+                                    <span>⬇ Export Annotations JSON</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </>
                 ) : null
@@ -5001,6 +5078,7 @@ export default function TennisCoach({
             });
           }}
           onUpdateArchive={(arch, patch) => void updateSparkArchive(arch, patch)}
+          advancedVideoTools={tennisSettings?.advancedVideoTools ?? true}
           onDeleteArchive={(arch, delSess) => void deleteSparkArchive(arch, delSess)}
           onDeleteSession={(sess, delArch) => void deleteMatchSession(sess, delArch)}
           onUpdateSessionMoments={(sess, hi, lo) => void updateSessionMoments(sess, hi, lo)}
@@ -5016,6 +5094,25 @@ export default function TennisCoach({
           onNotify={onNotify}
           onOpenChat={onOpenChat}
           onGoToLiveCourt={() => setSubView('record')}
+        />
+      )}
+
+      {isUploadedPlayback && uploadedFileUrlRef.current && (
+        <RallyAnnotatorModal
+          open={uploadAnnotatorOpen}
+          videoUrl={uploadedFileUrlRef.current}
+          videoName={uploadedFile?.name || 'match.mp4'}
+          defaultCourtMode={matchScore.courtMode}
+          initialTimeSec={uploadCurrentSec}
+          initialAnnotations={loadRallyAnnotations(`upload:${uploadedFile?.name || 'local'}`)}
+          aiCalls={liveLineCalls}
+          syncLabel="Saved on this device"
+          onChangeAnnotations={(next) => {
+            saveRallyAnnotations(`upload:${uploadedFile?.name || 'local'}`, next);
+            setUploadAnnotationEpoch((n) => n + 1);
+          }}
+          onClose={() => setUploadAnnotatorOpen(false)}
+          onNotify={onNotify}
         />
       )}
     </main>

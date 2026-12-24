@@ -888,6 +888,8 @@ class StreamArchiveManager:
                 "overall_grade": str(meta.get("overall_grade") or ""),
                 "highlight_count": int(meta.get("highlight_count", len(meta.get("highlights") or [])) or 0),
                 "lowlight_count": int(meta.get("lowlight_count", len(meta.get("lowlights") or [])) or 0),
+                "rally_annotations": list(meta.get("rally_annotations") or []) if isinstance(meta.get("rally_annotations"), list) else [],
+                "rally_annotation_count": int(meta.get("rally_annotation_count", len(meta.get("rally_annotations") or [])) or 0),
             }
             if not is_active and thumb_count < 16:
                 thumb_bytes = self._ensure_thumbnail_bytes(mp4_path)
@@ -961,6 +963,91 @@ class StreamArchiveManager:
                 out.append(slim)
         return out
 
+    @staticmethod
+    def _strip_rally_annotations(items: Optional[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        if not isinstance(items, list):
+            return []
+        valid_outcomes = {
+            "serve_fault_net",
+            "serve_fault_long",
+            "serve_fault_wide",
+            "serve_fault_wrong_box",
+            "double_fault",
+            "let",
+            "rally_net",
+            "rally_out_long",
+            "rally_out_wide",
+            "double_bounce",
+            "winner",
+            "other",
+        }
+        out: list[dict[str, Any]] = []
+        for it in items[:200]:
+            if not isinstance(it, dict):
+                continue
+            try:
+                start_sec = round(max(0.0, float(it.get("start_sec", 0.0))), 1)
+                end_sec = round(max(0.0, float(it.get("end_sec", 0.0))), 1)
+            except (TypeError, ValueError):
+                continue
+            if end_sec <= start_sec:
+                continue
+            outcome = str(it.get("outcome") or "other").strip().lower()
+            if outcome not in valid_outcomes:
+                outcome = "other"
+            by_side = str(it.get("by_side") or "unknown").strip().lower()
+            if by_side not in ("near", "far", "unknown"):
+                by_side = "unknown"
+            winner_raw = it.get("winner_side")
+            winner_side = str(winner_raw).strip().lower() if winner_raw in ("near", "far") else None
+            server_side = str(it.get("server_side") or "unknown").strip().lower()
+            if server_side not in ("near", "far", "unknown"):
+                server_side = "unknown"
+            serve_box = str(it.get("serve_box") or "unknown").strip().lower()
+            if serve_box not in ("deuce", "ad", "unknown"):
+                serve_box = "unknown"
+            court_mode = "singles" if str(it.get("court_mode") or "doubles").strip().lower() == "singles" else "doubles"
+            serve_number = 2 if it.get("serve_number") == 2 else 1
+            bounces_out: list[dict[str, Any]] = []
+            raw_bounces = it.get("bounces")
+            if isinstance(raw_bounces, list):
+                for b in raw_bounces[:30]:
+                    if not isinstance(b, dict):
+                        continue
+                    try:
+                        ts = round(max(0.0, float(b.get("ts_sec", 0.0))), 1)
+                    except (TypeError, ValueError):
+                        continue
+                    b_side = str(b.get("side") or "near").strip().lower()
+                    if b_side not in ("near", "far", "net"):
+                        b_side = "near"
+                    b_call = str(b.get("call") or "IN").strip().upper()
+                    if b_call not in ("IN", "OUT", "FAULT", "NET"):
+                        b_call = "IN"
+                    bounces_out.append({"ts_sec": ts, "side": b_side, "call": b_call})
+            clean_id = str(it.get("id") or "").strip()[:80]
+            if not clean_id:
+                clean_id = f"r_{len(out) + 1}_{int(start_sec * 10)}"
+            entry: dict[str, Any] = {
+                "id": clean_id,
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "court_mode": court_mode,
+                "server_side": server_side,
+                "serve_number": serve_number,
+                "serve_box": serve_box,
+                "outcome": outcome,
+                "by_side": by_side,
+                "winner_side": winner_side,
+                "bounces": bounces_out,
+                "notes": str(it.get("notes") or "").strip()[:300],
+                "created_at": str(it.get("created_at") or "").strip()[:64],
+            }
+            if it.get("video_file"):
+                entry["video_file"] = str(it.get("video_file"))[:160]
+            out.append(entry)
+        return out
+
     def update_archive(
         self,
         *,
@@ -973,6 +1060,7 @@ class StreamArchiveManager:
         court_mode: Optional[str] = None,
         highlights: Optional[list[dict[str, Any]]] = None,
         lowlights: Optional[list[dict[str, Any]]] = None,
+        rally_annotations: Optional[list[dict[str, Any]]] = None,
         analyzed: Optional[bool] = None,
         overall_grade: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -999,6 +1087,10 @@ class StreamArchiveManager:
             slim_lo = self._strip_moment_list(lowlights)
             meta["lowlights"] = slim_lo
             meta["lowlight_count"] = len(slim_lo)
+        if rally_annotations is not None:
+            slim_ra = self._strip_rally_annotations(rally_annotations)
+            meta["rally_annotations"] = slim_ra
+            meta["rally_annotation_count"] = len(slim_ra)
         if analyzed is not None:
             meta["analyzed"] = bool(analyzed)
         if overall_grade is not None:

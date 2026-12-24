@@ -13,6 +13,7 @@ export interface TennisPreferences {
   noAd: boolean;
   autoCallEnabled: boolean;
   voiceEnabled: boolean;
+  advancedVideoTools: boolean;
   meName: string;
   oppName: string;
 }
@@ -30,6 +31,7 @@ export const DEFAULT_TENNIS_PREFS: TennisPreferences = {
   noAd: false,
   autoCallEnabled: true,
   voiceEnabled: true,
+  advancedVideoTools: true,
   meName: 'ME',
   oppName: 'OPP',
 };
@@ -70,6 +72,10 @@ export function loadTennisPrefs(): TennisPreferences {
           : DEFAULT_TENNIS_PREFS.autoCallEnabled,
       voiceEnabled:
         typeof t.voiceEnabled === 'boolean' ? t.voiceEnabled : DEFAULT_TENNIS_PREFS.voiceEnabled,
+      advancedVideoTools:
+        typeof t.advancedVideoTools === 'boolean'
+          ? t.advancedVideoTools
+          : DEFAULT_TENNIS_PREFS.advancedVideoTools,
       meName:
         typeof t.meName === 'string' && t.meName.trim()
           ? t.meName.trim().slice(0, 12).toUpperCase()

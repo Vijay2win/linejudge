@@ -77,6 +77,43 @@ export interface ArchiveStorageStats {
   active_count: number;
 }
 
+export type RallyOutcome =
+  | 'serve_fault_net'
+  | 'serve_fault_long'
+  | 'serve_fault_wide'
+  | 'serve_fault_wrong_box'
+  | 'double_fault'
+  | 'let'
+  | 'rally_net'
+  | 'rally_out_long'
+  | 'rally_out_wide'
+  | 'double_bounce'
+  | 'winner'
+  | 'other';
+
+export interface RallyBounceAnnotation {
+  ts_sec: number;
+  side: 'near' | 'far' | 'net';
+  call: 'IN' | 'OUT' | 'FAULT' | 'NET';
+}
+
+export interface RallyAnnotation {
+  id: string;
+  video_file?: string;
+  start_sec: number;
+  end_sec: number;
+  court_mode: 'singles' | 'doubles';
+  server_side: 'near' | 'far' | 'unknown';
+  serve_number: 1 | 2;
+  serve_box: 'deuce' | 'ad' | 'unknown';
+  outcome: RallyOutcome;
+  by_side: 'near' | 'far' | 'unknown';
+  winner_side: 'near' | 'far' | null;
+  bounces: RallyBounceAnnotation[];
+  notes: string;
+  created_at: string;
+}
+
 export interface StreamArchiveItem {
   recording_id: string;
   session_id: string;
@@ -99,6 +136,8 @@ export interface StreamArchiveItem {
   overall_grade?: string;
   highlight_count?: number;
   lowlight_count?: number;
+  rally_annotations?: RallyAnnotation[];
+  rally_annotation_count?: number;
   thumbnail_data_url?: string;
 }
 

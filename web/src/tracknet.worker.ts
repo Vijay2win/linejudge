@@ -127,7 +127,7 @@ function isInActiveCourtVolume(nx01: number, ny01: number, nowMs: number): boole
     return [(H[0] * x + H[1] * y + H[2]) / w, (H[3] * x + H[4] * y + H[5]) / w];
   };
 
-  const hasRecent = lastNormX >= 0 && nowMs - lastDetTs < 360;
+  const hasRecent = lastNormX >= 0 && nowMs - lastDetTs < 500;
   const contDist = hasRecent ? Math.hypot(nx01 * 1000 - lastNormX, ny01 * 1000 - lastNormY) : Infinity;
 
   // 1. Direct ground-plane check (our court + immediate OUT surround)
@@ -140,7 +140,7 @@ function isInActiveCourtVolume(nx01: number, ny01: number, nowMs: number): boole
   for (let i = 0; i < activeExcludeBoxes.length; i += 1) {
     const [x1, y1, x2, y2] = activeExcludeBoxes[i];
     if (nx01 >= x1 && nx01 <= x2 && ny01 >= y1 && ny01 <= y2) {
-      if (!hasRecent || contDist > 135) return false;
+      if (!hasRecent || contDist > 210) return false;
     }
   }
 

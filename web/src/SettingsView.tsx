@@ -270,6 +270,25 @@ export default function SettingsView({
             </button>
           </div>
 
+          <div className="settings-row">
+            <div className="settings-row-meta">
+              <div className="settings-row-label">Video Annotator &amp; Human Corrections</div>
+              <div className="settings-row-desc">
+                Show Advanced Video controls on replays and Split Watch to mark rallies, fix AI
+                mistakes, and export ground-truth JSON
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={prefs.advancedVideoTools}
+              className={`settings-switch ${prefs.advancedVideoTools ? 'is-on' : ''}`}
+              onClick={() => update({ advancedVideoTools: !prefs.advancedVideoTools })}
+            >
+              <span className="settings-switch-thumb" />
+            </button>
+          </div>
+
           <div className="settings-row is-stack">
             <div className="settings-row-meta">
               <div className="settings-row-label">Scoreboard Player Labels</div>

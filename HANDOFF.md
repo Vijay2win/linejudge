@@ -7,12 +7,12 @@
 ## 1. Session Snapshot
 
 - **Date**: `2026-12-24`
-- **Branch / HEAD**: `main` @ `3462822` (synced with `origin/main` before this docs commit)
+- **Branch / HEAD**: `main` (includes in-app Rally & Fault Annotator, 10fps tracking fixes, and 11 ground-truth rallies in `eval/annotations.json`)
 - **Firebase Project**: `vijay-linejudge`
 - **Live Deployments**:
-  - **Web PWA**: `https://lj-tennis.web.app` and `https://vijay-linejudge.web.app` — **`3462822`**
-  - **`linejudge-worker`** (`vijay@spark`, `127.0.0.1:8096`): **`c2a2963`** (`nvidia/Qwen4-35B-A3B-NVFP4` healthy)
-  - **`linejudge-bridge`** (`vijay@spark`): **`ba02865`**
+  - **Web PWA**: `https://lj-tennis.web.app` and `https://vijay-linejudge.web.app` — deployed with in-app annotator + `10fps` tracking fixes
+  - **`linejudge-worker`** (`vijay@spark`, `127.0.0.1:8096`): deployed with `rally_annotations` sidecar persistence (`nvidia/Qwen4-35B-A3B-NVFP4` healthy)
+  - **`linejudge-bridge`** (`vijay@spark`): deployed with `rally_annotations` relay forwarding
 - **Protected Recordings on `vijay@spark` (`/app/data/recordings/` — DO NOT DELETE OR MODIFY)**:
   - `20261224_164722_tennis_1798130841553.mp4`
   - `20261224_165114_tennis_1798131074116.mp4` (source of `:50`–`:58` rally trace)
@@ -73,23 +73,23 @@ All paths live under `/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/c
 
 ---
 
-## 5. Active Open Debugging Leads (`:50`–`:58` Rally)
+## 5. Ground-Truth Annotations (`eval/annotations.json`) & Latest Traces
 
-Latest trace of `clip_48_66.mp4` at **`3462822`** (`100` frames at `10 fps`, `100 ms/frame`):
-- Summary: `rawHits: 79, volPass: 66, committed: 60, bounces: 1, nets: 2, rackets: 2`
-- Final state: `Ready: Far 2nd Serve (Ad)` (`serveNumber: 2`, `lastPointReason: '1st Serve Fault → 2nd Serve'`) — no false `Double Fault`, and far-court bogus `RACKET(far, v=-10)` spam dropped from 4× consecutive down to 1 (`t=55.2s`).
+- **Saved ground-truth rallies**: **`eval/annotations.json`** now holds **11 annotated doubles rallies** from `/Users/vijay.parthasarathy/Downloads/tennis_1798131074116.mp4` (`29.2–36.6s`, `48.4–58.3s`, `76.9–81.8s`, `736.5–746.5s`, `763.9–769.8s`, `1115.5–1121.5s`, `1137.1–1145.1s`, `1180.4–1190.2s`, `1266.7–1272.1s`, `1309.1–1315.7s`, `1332.7–1348.5s`).
+- **In-app Rally & Fault Annotator**: Built into LineJudge under **Settings → Video Annotator & Human Corrections** (`advancedVideoTools`, default ON), **MatchHub → Video toolbar `⚙️ Advanced ▾`** (and `⋯` menu), and **Split Watch → `Advanced ▾`**. Saves offline to `localStorage` (`linejudge.rally_annotations.v1`) and syncs to Spark archive sidecars (`rally_annotations`) via `update_stream_archive`.
+- **Standalone local annotator**: `make annotate` (`scripts/annotate-server.mjs` + `tools/annotator/index.html`) streams local videos via HTTP Range at `http://127.0.0.1:8765` and writes atomically to `eval/annotations.json`.
 
-**Known open issues to investigate next:**
-1. **Scratch harness label mismatch (`trace_50_60.mjs` line 139)**:
-   - The script still branches on `if (res.bounceEvent.line_name === 'net')` instead of `if (res.bounceEvent.is_net)`. (The live app in `web/src/TennisCoach.tsx` is already fixed to `if (ev.is_net)`.) Because of this, `t=53.5s` and `t=57.9s` print `NET(FAULT)` in the scratch log even for non-net `OWN_SIDE` faults.
-2. **Near-left serve launch missed (`t=50.3–51.7s`)**:
-   - `t=50.3–51.2s` tracked the toss/launch cleanly, `t=51.4s raw=(626,444)` was dropped across the 200ms gap, and the state stayed `ready_to_serve` instead of transitioning `ready_to_serve → serving`.
-3. **Near-side bounce misclassified as `OWN_SIDE` serve fault (`t=53.5s`)**:
-   - At `t=53.5s`, the ball descending from the far half (`v=47 → 70`) bounced cleanly in the near box `(u=43, v=70)`, but triggered `OWN_SIDE` serve fault (`line_name='net'`) because the tracker was still in `ready_to_serve` with `serverSide='near'` instead of `rally`.
-4. **Late bounce ignored as dead ball (`t=55.7s`)**:
-   - Bounce at `(68, -8)` logged `OUT` + `dead_ball_ignored` because the tracker didn't leave `ready_to_serve` until `t=55.8s`.
+**Latest real-clip traces (with `outlierSeed` 2-frame track switch, time-normalized `spdIn`/`spdOut`, `contDist <= 210`, `< 500ms` window, `lowFallingParallax` guard, and `ev.is_net || ev.court_side === 'net'` routing):**
+- **`1:46`–`1:56` (`tennis_1798131074116.mp4`, 102 frames)**:
+  - `volPass: 54/71` (up from 46; tracks full serve toss `107.5–108.3s`), `committed: 44` (up from 36), `bounces: 4`, `nets: 0`, `rackets: 1`.
+  - Real bounces: `109.4s IN (70,21)` (`dead_ball_ignored`), `111.1s IN (35,70) serve_in`, `113.0s IN (75,16) bounce_in`, `114.4s IN (12,72) bounce_in`.
+  - Eliminated hallucinated far serve (`112.6s`), bogus `FAULT line=net` (`113.0s`, `114.3s`), and bogus `RACKET(near)` (`111.0s`).
+  - Final state: `Rally: 3 shots • → Near`.
+- **`0:50`–`1:00` (`clip_48_66.mp4`, 100 frames)**:
+  - `rawHits: 79, volPass: 66, committed: 60, bounces: 3, nets: 0, rackets: 2`.
+  - Bounces: `53.6s IN (45,70)` (previously `NET(FAULT)`), `55.7s OUT (68,-8)`, `57.9s FAULT (17,7)`.
+  - Final state: `Ready: Far 2nd Serve (Ad)` (no false `Double Fault`).
 
 **Recommended next step for OpenCode:**
-1. Fix `trace_50_60.mjs` to check `res.bounceEvent.is_net` (and log `ev.line_name` + `ev.reason` cleanly).
-2. Inspect why `t=51.2 → 51.4 → 51.7s` dropped `t=51.4s` and didn't fire `serve_flight`.
-3. Check `OWN_SIDE` fault vs rally recovery logic when a ball clearly arrives from the far half (`v=47 → 70`) before a serve was confirmed.
+1. Run an automated eval script over all 11 annotated rallies in `eval/annotations.json` against `tennis_1798131074116.mp4` comparing predicted rally start/end, outcome, and side (`rally_out_long`, `rally_out_wide`, `rally_net`, `winner`).
+2. Focus on why `t=109.4s` (`ev=dead_ball_ignored`) and `t=53.6s` (`ev=dead_ball_ignored`) landed right before the `serve_flight` transition.

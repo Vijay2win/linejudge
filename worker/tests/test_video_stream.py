@@ -243,6 +243,23 @@ def test_stream_archive_update_storage_and_delete():
                     "thumbnail_data_url": "data:image/jpeg;base64,STRIP_ME",
                 }
             ],
+            rally_annotations=[
+                {
+                    "id": "r_test_1",
+                    "start_sec": 48.4,
+                    "end_sec": 58.3,
+                    "court_mode": "doubles",
+                    "server_side": "near",
+                    "serve_number": 1,
+                    "serve_box": "unknown",
+                    "outcome": "winner",
+                    "by_side": "far",
+                    "winner_side": "near",
+                    "bounces": [{"ts_sec": 53.5, "side": "near", "call": "IN"}],
+                    "notes": "Cross-court pass",
+                },
+                {"id": "bad_range", "start_sec": 10.0, "end_sec": 9.0, "outcome": "winner"},
+            ],
         )
         assert upd["ok"] is True
         items = mgr.list_archives()
@@ -252,6 +269,10 @@ def test_stream_archive_update_storage_and_delete():
         assert it["starred"] is True
         assert it["tags"] == ["doubles", "night"]
         assert it["highlight_count"] == 1
+        assert it["rally_annotation_count"] == 1
+        assert len(it["rally_annotations"]) == 1
+        assert it["rally_annotations"][0]["outcome"] == "winner"
+        assert it["rally_annotations"][0]["bounces"] == [{"ts_sec": 53.5, "side": "near", "call": "IN"}]
         meta_raw = (rec_dir / "20261224_140000_mgmt.meta.json").read_text(encoding="utf-8")
         assert "STRIP_ME" not in meta_raw
 

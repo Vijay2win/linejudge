@@ -516,7 +516,7 @@ class LineJudgeFirestoreBridge:
                         "recording_id": str(claimed.get("recording_id") or "").strip(),
                         "session_id": sid,
                     }
-                    for k in ("title", "starred", "notes", "tags", "court_mode", "highlights", "lowlights"):
+                    for k in ("title", "starred", "notes", "tags", "court_mode", "highlights", "lowlights", "rally_annotations"):
                         if k in claimed:
                             patch[k] = claimed[k]
                     res = await self._worker_post("/tennis/archive/update", patch, timeout_s=15.0)

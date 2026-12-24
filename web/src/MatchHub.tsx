@@ -1,9 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CourtHeatmap from './CourtHeatmap';
 import OutCallStream from './OutCallStream';
+import RallyAnnotatorModal from './RallyAnnotatorModal';
+import {
+  downloadAnnotationsJson,
+  loadRallyAnnotations,
+  mergeRallyAnnotations,
+  saveRallyAnnotations,
+} from './annotationStore';
 import { isNativeIOS, nativeSaveVideoBlob } from './nativeBridge';
 import type {
   ArchiveStorageStats,
+  RallyAnnotation,
   StreamArchiveItem,
   TennisHighlightItem,
   TennisLineCall,
@@ -60,8 +68,10 @@ export interface MatchHubProps {
       notes?: string;
       tags?: string[];
       court_mode?: string;
+      rally_annotations?: RallyAnnotation[];
     }
   ) => void;
+  advancedVideoTools?: boolean;
   onDeleteArchive: (arch: StreamArchiveItem, deleteSession: boolean) => void;
   onDeleteSession: (session: TennisSessionRecord, deleteArchive: boolean) => void;
   onUpdateSessionMoments: (
@@ -265,6 +275,7 @@ export default function MatchHub({
   onNotify,
   onOpenChat,
   onGoToLiveCourt,
+  advancedVideoTools = true,
 }: MatchHubProps) {
   const [selectedKey, setSelectedKey] = useState<string | null>(initialSelectedSessionId || null);
   const [detailTab, setDetailTab] = useState<DetailTab>(initialDetailTab || 'video');
@@ -293,6 +304,9 @@ export default function MatchHub({
   const [newMomentTime, setNewMomentTime] = useState('');
   const [newMomentTitle, setNewMomentTitle] = useState('');
   const [newMomentNote, setNewMomentNote] = useState('');
+  const [advMenuOpen, setAdvMenuOpen] = useState(false);
+  const [annotatorOpen, setAnnotatorOpen] = useState(false);
+  const [annotationEpoch, setAnnotationEpoch] = useState(0);
 
   useEffect(() => {
     if (initialSelectedSessionId) {
@@ -505,6 +519,28 @@ export default function MatchHub({
             🧠 {m.isAnalyzed ? 'Re-analyze on Spark' : 'Analyze on Spark'}
           </button>
         )}
+        {inDetail && advancedVideoTools && (
+          <button
+            type="button"
+            className="mh-menu-item"
+            onClick={() => {
+              setMenuOpenKey(null);
+              const replayKey = m.recordingId || m.sessionId;
+              const url =
+                modeReplays[`${replayKey}:${videoMode}`]?.url ||
+                (videoMode === 'full' ? recordedVideos[m.sessionId] : undefined) ||
+                recordedVideos[m.sessionId];
+              if (!url) {
+                onNotify('info', 'Load the match video first to open the annotator.');
+                return;
+              }
+              videoRef.current?.pause();
+              setAnnotatorOpen(true);
+            }}
+          >
+            🎯 Annotate / Fix Rallies
+          </button>
+        )}
         {recordedVideos[m.sessionId] && (
           <a
             href={recordedVideos[m.sessionId]}
@@ -686,6 +722,12 @@ export default function MatchHub({
 
     const allCalls: TennisLineCall[] = s?.line_calls || [];
     const faultCalls = allCalls.filter((c) => isFaultOrOut(c));
+    const annStorageKey = m.recordingId || m.sessionId;
+    const matchAnnotations = mergeRallyAnnotations(
+      loadRallyAnnotations(annStorageKey),
+      m.archive?.rally_annotations
+    );
+    void annotationEpoch;
 
     // Unified timeline & filterable playlist
     const timelineItems: Array<{
@@ -766,7 +808,13 @@ export default function MatchHub({
     };
 
     return (
-      <div className="mh-root" onClick={() => setMenuOpenKey(null)}>
+      <div
+        className="mh-root"
+        onClick={() => {
+          setMenuOpenKey(null);
+          setAdvMenuOpen(false);
+        }}
+      >
         {analyzing && (
           <div className="tennis-analyzing-bar">
             <div className="spinner-sm" />
@@ -1052,6 +1100,51 @@ export default function MatchHub({
                     >
                       ⬇ Save MP4
                     </a>
+                  )}
+                  {advancedVideoTools && (
+                    <div className="mh-adv-anchor" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className={`mh-ctrl-btn ${advMenuOpen || matchAnnotations.length > 0 ? 'is-selected' : ''}`}
+                        onClick={() => setAdvMenuOpen((v) => !v)}
+                        title="Advanced video tools & human rally corrections"
+                      >
+                        ⚙️ Advanced{matchAnnotations.length > 0 ? ` (${matchAnnotations.length})` : ''} ▾
+                      </button>
+                      {advMenuOpen && (
+                        <div className="mh-adv-menu">
+                          <button
+                            type="button"
+                            className="live-adv-item"
+                            onClick={() => {
+                              setAdvMenuOpen(false);
+                              videoRef.current?.pause();
+                              setAnnotatorOpen(true);
+                            }}
+                          >
+                            <span>🎯 Annotate / Fix Rallies</span>
+                            {matchAnnotations.length > 0 && (
+                              <span className="live-adv-count">{matchAnnotations.length}</span>
+                            )}
+                          </button>
+                          {matchAnnotations.length > 0 && (
+                            <button
+                              type="button"
+                              className="live-adv-item"
+                              onClick={() => {
+                                setAdvMenuOpen(false);
+                                downloadAnnotationsJson(
+                                  m.archive?.filename || `${m.sessionId}.mp4`,
+                                  matchAnnotations
+                                );
+                              }}
+                            >
+                              <span>⬇ Export Annotations JSON</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1553,6 +1646,28 @@ export default function MatchHub({
               </div>
             )}
           </div>
+        )}
+
+        {activeVideoUrl && (
+          <RallyAnnotatorModal
+            open={annotatorOpen}
+            videoUrl={activeVideoUrl}
+            videoName={m.archive?.filename || `${m.sessionId}.mp4`}
+            defaultCourtMode={m.courtMode === 'singles' ? 'singles' : 'doubles'}
+            initialTimeSec={curSec}
+            initialAnnotations={matchAnnotations}
+            aiCalls={allCalls}
+            syncLabel={m.archive ? (bridgeOnline ? 'Synced to Spark archive' : 'Saved on this device') : 'Saved on this device'}
+            onChangeAnnotations={(next) => {
+              saveRallyAnnotations(annStorageKey, next);
+              setAnnotationEpoch((n) => n + 1);
+              if (m.archive) {
+                onUpdateArchive(m.archive, { rally_annotations: next });
+              }
+            }}
+            onClose={() => setAnnotatorOpen(false)}
+            onNotify={onNotify}
+          />
         )}
       </div>
     );

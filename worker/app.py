@@ -481,6 +481,7 @@ class LineJudgeWorker:
             court_mode=body.get("court_mode") if "court_mode" in body else None,
             highlights=body.get("highlights") if isinstance(body.get("highlights"), list) else None,
             lowlights=body.get("lowlights") if isinstance(body.get("lowlights"), list) else None,
+            rally_annotations=body.get("rally_annotations") if isinstance(body.get("rally_annotations"), list) else None,
             analyzed=bool(body["analyzed"]) if "analyzed" in body and body["analyzed"] is not None else None,
             overall_grade=body.get("overall_grade") if "overall_grade" in body else None,
         )
