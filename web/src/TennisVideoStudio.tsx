@@ -379,18 +379,23 @@ function CourtMap2D({
   const leftLabel = orientation === 1 ? 'NEAR' : orientation === 3 ? 'FAR' : '';
   const rightLabel = orientation === 1 ? 'FAR' : orientation === 3 ? 'NEAR' : '';
 
+  const inCnt = bounces.filter((b) => b.label === 'IN').length;
+  const outCnt = bounces.filter((b) => b.label === 'OUT').length;
+  const faultCnt = bounces.filter((b) => b.label === 'FAULT').length;
+  const netCnt = bounces.filter((b) => b.label === 'NET').length;
+
   return (
     <div className="studio-companion-box is-2d-court-box">
       <div className="studio-2d-header">
         <div className="studio-window-badge">
           <span>
-            {windowLabel ||
-              `${bounces.length + liveDetectedBounces.length} bounce${bounces.length + liveDetectedBounces.length === 1 ? '' : 's'}`}
+            {windowLabel || `${bounces.length} bounce${bounces.length === 1 ? '' : 's'}`}
           </span>
           <span className="studio-legend-dots">
-            <em className="dot-in">● IN</em>
-            <em className="dot-out">● OUT</em>
-            <em className="dot-fault">● FAULT</em>
+            <em className="dot-in">● IN ({inCnt})</em>
+            <em className="dot-out">● OUT ({outCnt})</em>
+            <em className="dot-fault">● FAULT ({faultCnt})</em>
+            {netCnt > 0 && <em style={{ color: '#facc15' }}>● NET ({netCnt})</em>}
           </span>
         </div>
 
@@ -785,7 +790,7 @@ function CourtMap2D({
             />
           )}
 
-          {/* Verified IN / OUT / FAULT / NET bounce markers */}
+          {/* Unified numbered IN / OUT / FAULT / NET bounce markers */}
           {bounces.map((b, idx) => {
             const [cx, cy] = toXY(b.x, b.y);
             const isSel = idx === selectedIdx;
@@ -796,12 +801,18 @@ function CourtMap2D({
                   ? '#f97316'
                   : b.label === 'OUT'
                     ? '#ef4444'
-                    : '#4ade80';
+                    : '#22c55e';
+            const numColor = b.label === 'NET' || b.label === 'IN' ? '#0b1018' : '#ffffff';
             let dotOpacity = 1;
             if (!isSel && nowMs && b.capturedAtMs) {
               const ageRatio = Math.max(0, Math.min(1, (nowMs - b.capturedAtMs) / (10 * 60 * 1000)));
-              dotOpacity = Number((1 - ageRatio * 0.55).toFixed(2));
+              dotOpacity = Number((1 - ageRatio * 0.42).toFixed(2));
             }
+            const showPill =
+              isSel || b.label === 'OUT' || b.label === 'FAULT' || b.label === 'NET';
+            const pillW = Math.max(22, b.label.length * 6.2 + 8);
+            const pillX = Math.max(12, Math.min(vbW - 12 - pillW, cx - pillW / 2));
+            const pillY = cy < 34 ? cy + 11 : cy - 23;
             return (
               <g
                 key={b.id}
@@ -816,37 +827,69 @@ function CourtMap2D({
                   <circle
                     cx={cx}
                     cy={cy}
-                    r="11"
-                    fill={b.label === 'OUT' || b.label === 'FAULT' ? 'rgba(239,68,68,0.22)' : 'rgba(74,222,128,0.18)'}
+                    r="11.5"
+                    fill={
+                      b.label === 'OUT'
+                        ? 'rgba(239,68,68,0.26)'
+                        : b.label === 'FAULT'
+                          ? 'rgba(249,115,22,0.24)'
+                          : b.label === 'NET'
+                            ? 'rgba(250,204,21,0.22)'
+                            : 'rgba(34,197,94,0.22)'
+                    }
                     stroke={b.label === 'IN' ? '#fde047' : fill}
                     strokeWidth="2.1"
-                    opacity="0.95"
+                    opacity="0.96"
                   />
                 )}
                 <circle
                   cx={cx}
                   cy={cy}
-                  r={isSel ? 6 : 4.5}
+                  r={isSel ? 7 : 5.8}
                   fill={fill}
                   stroke="#0f172a"
                   strokeWidth="1.4"
                 />
-                {isSel && (b.label === 'OUT' || b.label === 'FAULT' || b.label === 'NET') && (
-                  <text
-                    x={cx}
-                    y={cy - 14}
-                    textAnchor="middle"
-                    fill="#ffffff"
-                    stroke="#0f172a"
-                    strokeWidth="2.6"
-                    paintOrder="stroke"
-                    fontSize="10"
-                    fontWeight="900"
-                    fontFamily="system-ui, -apple-system, sans-serif"
-                  >
-                    {b.label}
-                  </text>
+                <text
+                  x={cx}
+                  y={cy + 2.6}
+                  textAnchor="middle"
+                  fill={numColor}
+                  fontSize={isSel ? '7.8' : '6.8'}
+                  fontWeight="900"
+                  fontFamily="system-ui, -apple-system, sans-serif"
+                  style={{ pointerEvents: 'none' }}
+                >
+                  {idx + 1}
+                </text>
+                {showPill && (
+                  <g style={{ pointerEvents: 'none' }}>
+                    <rect
+                      x={pillX}
+                      y={pillY}
+                      width={pillW}
+                      height="12.5"
+                      rx="4"
+                      fill={b.label === 'IN' ? 'rgba(20,83,45,0.92)' : 'rgba(15,23,42,0.92)'}
+                      stroke={fill}
+                      strokeWidth="1"
+                    />
+                    <text
+                      x={pillX + pillW / 2}
+                      y={pillY + 9}
+                      textAnchor="middle"
+                      fill={b.label === 'IN' ? '#86efac' : '#ffffff'}
+                      fontSize="7.6"
+                      fontWeight="900"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                    >
+                      {b.label}
+                    </text>
+                  </g>
                 )}
+                <title>
+                  {`#${idx + 1} ${b.label}${b.margin ? ` • ${b.margin}` : ''}${b.speedMph ? ` • ~${b.speedMph} mph` : ''}`}
+                </title>
               </g>
             );
           })}
@@ -1180,15 +1223,42 @@ export default function TennisVideoStudio({
     });
   }, [liveDetectedBounces, bounces, bounceWindowMinutes, nowMs]);
 
-  const totalBounceCount = bounces.length + uniqueLiveBounces.length;
+  const mergedBounces = useMemo<BouncePoint[]>(() => {
+    const liveAsPoints: BouncePoint[] = uniqueLiveBounces.map((lb, idx) => {
+      const lu = typeof lb.u === 'number' ? lb.u : lb.x / 10;
+      const lv = typeof lb.v === 'number' ? lb.v : lb.y / 10;
+      const lbl = lb.label || 'IN';
+      return {
+        id: `live_${lb.ts}_${idx}`,
+        x: lu,
+        y: lv,
+        label: lbl,
+        timestampSec: typeof lb.timestampSec === 'number' ? lb.timestampSec : idx * 2,
+        shotType: lbl === 'FAULT' && lv !== 50 ? 'serve' : lbl === 'NET' ? 'serve' : 'groundstroke',
+        speedMph: lb.speedMph || 0,
+        lineName: lbl === 'NET' || lv === 50 ? 'net' : 'baseline',
+        margin: lb.margin || '',
+        confidence: 0.86,
+        capturedAtMs: lb.ts,
+      };
+    });
+    const combined = [...bounces, ...liveAsPoints].sort((a, b) => {
+      const ta = a.capturedAtMs || a.timestampSec * 1000;
+      const tb = b.capturedAtMs || b.timestampSec * 1000;
+      return ta - tb;
+    });
+    return mode === 'live' ? combined.slice(-40) : combined;
+  }, [bounces, uniqueLiveBounces, mode]);
+
+  const totalBounceCount = mergedBounces.length;
 
   useEffect(() => {
-    if (bounces.length > 0) {
-      setSelectedBounceIdx(bounces.length - 1);
+    if (mergedBounces.length > 0) {
+      setSelectedBounceIdx(mergedBounces.length - 1);
     } else {
       setSelectedBounceIdx(0);
     }
-  }, [bounces.length]);
+  }, [mergedBounces.length]);
 
   // Dynamic "Jump to" quick links (Serve, Fault, Out, Highlights, Final shot)
   const jumpEvents = useMemo<StudioJumpEvent[]>(() => {
@@ -1475,7 +1545,7 @@ export default function TennisVideoStudio({
           <div className={`studio-companion-col ${fullScreenLive ? 'is-fs-court' : ''}`}>
             {(tab === 'ball_path' || tab === 'bounces') && (
               <CourtMap2D
-                bounces={bounces}
+                bounces={mergedBounces}
                 selectedIdx={selectedBounceIdx}
                 orientation={activeOrientation}
                 camOffsetNorm={manualOrientation === null ? inferredCam.camOffsetNorm : 0.5}
@@ -1496,7 +1566,7 @@ export default function TennisVideoStudio({
                 }
                 liveBallTrail={liveBallTrail}
                 liveBallTrailRef={liveBallTrailRef}
-                liveDetectedBounces={uniqueLiveBounces}
+                liveDetectedBounces={[]}
                 nowMs={nowMs}
                 matchTurnState={matchTurnState}
                 distanceMetrics={distanceMetrics}
@@ -1507,7 +1577,7 @@ export default function TennisVideoStudio({
                 onResetAutoOrientation={() => setManualOrientation(null)}
                 onSelectIdx={(idx) => {
                   setSelectedBounceIdx(idx);
-                  const b = bounces[idx];
+                  const b = mergedBounces[idx];
                   if (b && onSeekTo) {
                     onSeekTo(Math.max(0, b.timestampSec - 0.8));
                   }

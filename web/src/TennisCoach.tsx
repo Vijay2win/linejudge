@@ -1263,10 +1263,15 @@ export default function TennisCoach({
           const isDeadBall =
             bounceEvents.length > 0 && bounceEvents.every((e) => e.type === 'dead_ball_ignored');
           const isDup = bounceEvents.some((e) => e.type === 'duplicate_bounce_ignored');
-          if (!isDeadBall && !isDup) {
-            recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
-            const mappedLabel: 'IN' | 'OUT' | 'FAULT' | 'NET' =
-              bounceEvents.some((e) => e.type === 'fault' || e.type === 'double_fault')
+          // Keep dead-ball gating strictly for loud shouts & scoreboard points — ALWAYS mark every
+          // non-duplicate detected bounce on the 2D court map so IN/OUT is visible on every bounce!
+          if (!isDup) {
+            if (!isDeadBall) {
+              recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
+            }
+            const mappedLabel: 'IN' | 'OUT' | 'FAULT' | 'NET' = isDeadBall
+              ? ev.call_label || 'IN'
+              : bounceEvents.some((e) => e.type === 'fault' || e.type === 'double_fault')
                 ? 'FAULT'
                 : bounceEvents.some((e) => e.reason === 'out')
                   ? 'OUT'
