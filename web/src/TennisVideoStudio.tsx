@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { MatchTurnState } from './matchTurnTracker';
 import type { CourtCalibration, DistanceMetricsSnapshot } from './onDeviceJudge';
-import type { TennisHighlightItem, TennisLineCall, TennisShotPlacement } from './types';
+import type {
+  RallyTimelineEvent,
+  TennisHighlightItem,
+  TennisLineCall,
+  TennisShotPlacement,
+} from './types';
 import { announceUmpireCall, getCallLabel, isFaultOrOut, unlockUmpireAudio } from './umpireAudio';
 
-export type StudioTab = 'ball_path' | 'bounces' | 'sounds';
+export type StudioTab = 'ball_path' | 'bounces' | 'sounds' | 'timeline';
 export type VideoPreviewMode = 'thumbnail' | 'full' | 'hidden';
 export type CourtOrientation2D = 0 | 1 | 2 | 3; // 0=Behind Near, 1=Sideline Right, 2=Behind Far, 3=Sideline Left
 
@@ -81,6 +86,10 @@ interface TennisVideoStudioProps {
   liveBallTrail?: LiveBallSample[];
   liveBallTrailRef?: React.MutableRefObject<LiveBallSample[]>;
   liveDetectedBounces?: LiveBallSample[];
+  rallyStartMs?: number;
+  timelineEvents?: RallyTimelineEvent[];
+  onClearTimeline?: () => void;
+  onClearCourtMap?: () => void;
   courtCalibration?: CourtCalibration | null;
   courtMode?: 'singles' | 'doubles';
   matchTurnState?: MatchTurnState | null;
@@ -175,6 +184,9 @@ function CourtMap2D({
   onToggleServerSide,
   onCycleOrientation,
   onResetAutoOrientation,
+  mapScope = 'rally',
+  onToggleMapScope,
+  onClearMap,
   onSelectIdx,
   onInspectBounce,
 }: {
@@ -198,6 +210,9 @@ function CourtMap2D({
   onToggleServerSide?: () => void;
   onCycleOrientation: () => void;
   onResetAutoOrientation?: () => void;
+  mapScope?: 'rally' | 'all';
+  onToggleMapScope?: () => void;
+  onClearMap?: () => void;
   onSelectIdx: (idx: number) => void;
   onInspectBounce?: (b: BouncePoint) => void;
 }) {
@@ -400,6 +415,30 @@ function CourtMap2D({
         </div>
 
         <div className="studio-2d-orient-controls">
+          {onToggleMapScope && (
+            <button
+              type="button"
+              className={`studio-orient-btn ${mapScope === 'rally' ? 'is-active-scope' : ''}`}
+              onClick={onToggleMapScope}
+              title={
+                mapScope === 'rally'
+                  ? 'Auto-clears when each new rally starts — tap to show all bounces'
+                  : 'Showing all recent bounces — tap to auto-clear per rally'
+              }
+            >
+              {mapScope === 'rally' ? 'This Rally' : 'All'}
+            </button>
+          )}
+          {onClearMap && bounces.length > 0 && (
+            <button
+              type="button"
+              className="studio-orient-btn"
+              onClick={onClearMap}
+              title="Clear 2D court map"
+            >
+              Clear
+            </button>
+          )}
           {!isAutoOriented && onResetAutoOrientation && (
             <button
               type="button"
@@ -1071,6 +1110,100 @@ function SoundsEventTracks({
   );
 }
 
+function formatTimeSecTenths(sec: number): string {
+  const s = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const m = Math.floor(s / 60);
+  const rem = s - m * 60;
+  return `${String(m).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+}
+
+function RallyTimeSeries({
+  events,
+  compact = false,
+  onSeekTo,
+  onClear,
+}: {
+  events: RallyTimelineEvent[];
+  compact?: boolean;
+  onSeekTo?: (sec: number) => void;
+  onClear?: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const newestFirst = useMemo(() => [...events].reverse(), [events]);
+
+  const handleCopy = async () => {
+    const lines = events
+      .map(
+        (ev) =>
+          `${formatTimeSecTenths(ev.timestampSec)}  [${ev.badge}]  Pt #${ev.pointNumber}  ${ev.detail}`
+      )
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(lines);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <div className={`studio-ts-panel ${compact ? 'is-compact' : 'is-full'}`}>
+      <div className="studio-ts-head">
+        <span className="studio-ts-title">
+          Rally Time-Series ({events.length})
+        </span>
+        <div className="studio-ts-actions">
+          {events.length > 0 && (
+            <button
+              type="button"
+              className="studio-orient-btn"
+              onClick={() => void handleCopy()}
+              title="Copy timestamped event log"
+            >
+              {copied ? 'Copied!' : 'Copy Log'}
+            </button>
+          )}
+          {onClear && events.length > 0 && (
+            <button
+              type="button"
+              className="studio-orient-btn"
+              onClick={onClear}
+              title="Clear event timeline"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="studio-ts-list">
+        {newestFirst.length === 0 ? (
+          <div className="studio-ts-empty">
+            Events will appear here with exact timestamps when each rally starts, bounces, hits racket/net, or ends.
+          </div>
+        ) : (
+          newestFirst.map((ev) => (
+            <button
+              key={ev.id}
+              type="button"
+              className={`studio-ts-row is-${ev.kind} ${onSeekTo ? 'is-clickable' : ''}`}
+              onClick={() => {
+                if (onSeekTo) onSeekTo(Math.max(0, ev.timestampSec - 0.5));
+              }}
+              title={onSeekTo ? `Jump to ${formatTimeSecTenths(ev.timestampSec)}` : ev.detail}
+            >
+              <span className="studio-ts-time">{formatTimeSecTenths(ev.timestampSec)}</span>
+              <span className={`studio-ts-badge is-${ev.kind}`}>{ev.badge}</span>
+              <span className="studio-ts-pt">P{ev.pointNumber}</span>
+              <span className="studio-ts-detail">{ev.detail}</span>
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function TennisVideoStudio({
   mode,
   active,
@@ -1114,6 +1247,10 @@ export default function TennisVideoStudio({
   liveBallTrail = [],
   liveBallTrailRef,
   liveDetectedBounces = [],
+  rallyStartMs = 0,
+  timelineEvents = [],
+  onClearTimeline,
+  onClearCourtMap,
   courtCalibration = null,
   courtMode = 'doubles',
   matchTurnState = null,
@@ -1121,6 +1258,7 @@ export default function TennisVideoStudio({
   onToggleServerSide,
 }: TennisVideoStudioProps) {
   const [tab, setTab] = useState<StudioTab>(defaultTab);
+  const [mapScope, setMapScope] = useState<'rally' | 'all'>('rally');
   const [manualOrientation, setManualOrientation] = useState<CourtOrientation2D | null>(null);
   const [selectedBounceIdx, setSelectedBounceIdx] = useState<number>(0);
   const [framesOpen, setFramesOpen] = useState<boolean>(false);
@@ -1130,11 +1268,17 @@ export default function TennisVideoStudio({
   const inferredCam = useMemo(() => inferCameraOrientation2D(courtCalibration), [courtCalibration]);
   const activeOrientation: CourtOrientation2D = manualOrientation ?? inferredCam.orientation;
 
-  // Merge lineCalls & placements into a clean ordered list of bounces (optionally scoped to last N minutes)
+  const windowCutoffMs =
+    bounceWindowMinutes && nowMs ? nowMs - bounceWindowMinutes * 60 * 1000 : 0;
+  const effectiveCutoffMs =
+    mode === 'live' && mapScope === 'rally' && rallyStartMs > 0
+      ? Math.max(windowCutoffMs, rallyStartMs)
+      : windowCutoffMs;
+
+  // Merge lineCalls & placements into a clean ordered list of bounces (scoped to active rally or last N minutes)
   const bounces = useMemo<BouncePoint[]>(() => {
     const out: BouncePoint[] = [];
-    const cutoffMs =
-      bounceWindowMinutes && nowMs ? nowMs - bounceWindowMinutes * 60 * 1000 : 0;
+    const cutoffMs = effectiveCutoffMs;
     const chronologicalCalls = [...lineCalls].reverse();
     chronologicalCalls.forEach((c, idx) => {
       if (cutoffMs > 0 && c.captured_at_ms && c.captured_at_ms < cutoffMs) {
@@ -1203,11 +1347,11 @@ export default function TennisVideoStudio({
       });
     }
     return out;
-  }, [lineCalls, placements, bounceWindowMinutes, nowMs]);
+  }, [lineCalls, placements, effectiveCutoffMs]);
 
   // Deduplicate live on-device bounces against verified Qwen4 calls (within 1.4s & 12 court units)
   const uniqueLiveBounces = useMemo<LiveBallSample[]>(() => {
-    const cutoffMs = bounceWindowMinutes && nowMs ? nowMs - bounceWindowMinutes * 60 * 1000 : 0;
+    const cutoffMs = effectiveCutoffMs;
     return liveDetectedBounces.filter((lb) => {
       if (cutoffMs > 0 && lb.ts < cutoffMs) return false;
       const lu = typeof lb.u === 'number' ? lb.u : lb.x / 10;
@@ -1221,7 +1365,7 @@ export default function TennisVideoStudio({
         return closeTime && closeSpace;
       });
     });
-  }, [liveDetectedBounces, bounces, bounceWindowMinutes, nowMs]);
+  }, [liveDetectedBounces, bounces, effectiveCutoffMs]);
 
   const mergedBounces = useMemo<BouncePoint[]>(() => {
     const liveAsPoints: BouncePoint[] = uniqueLiveBounces.map((lb, idx) => {
@@ -1389,6 +1533,15 @@ export default function TennisVideoStudio({
               onClick={() => setTab('bounces')}
             >
               Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'timeline'}
+              className={`live-fs-seg-btn ${tab === 'timeline' ? 'is-active' : ''}`}
+              onClick={() => setTab('timeline')}
+            >
+              Timeline{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
             </button>
             </div>
             <div className="live-fs-hud-right">{liveHudRight}</div>
@@ -1560,9 +1713,11 @@ export default function TennisVideoStudio({
                 showShotArrow={false}
                 showStepper={tab === 'bounces'}
                 windowLabel={
-                  bounceWindowMinutes
-                    ? `Last ${bounceWindowMinutes} min • ${totalBounceCount} bounce${totalBounceCount === 1 ? '' : 's'}`
-                    : `${totalBounceCount} bounce${totalBounceCount === 1 ? '' : 's'}`
+                  mode === 'live' && mapScope === 'rally'
+                    ? `Pt #${matchTurnState?.pointNumber || 1} • This Rally (${totalBounceCount})`
+                    : bounceWindowMinutes
+                      ? `Last ${bounceWindowMinutes} min • ${totalBounceCount} bounce${totalBounceCount === 1 ? '' : 's'}`
+                      : `${totalBounceCount} bounce${totalBounceCount === 1 ? '' : 's'}`
                 }
                 liveBallTrail={liveBallTrail}
                 liveBallTrailRef={liveBallTrailRef}
@@ -1575,6 +1730,13 @@ export default function TennisVideoStudio({
                   setManualOrientation(((activeOrientation + 1) % 4) as CourtOrientation2D)
                 }
                 onResetAutoOrientation={() => setManualOrientation(null)}
+                mapScope={mode === 'live' ? mapScope : undefined}
+                onToggleMapScope={
+                  mode === 'live'
+                    ? () => setMapScope((prev) => (prev === 'rally' ? 'all' : 'rally'))
+                    : undefined
+                }
+                onClearMap={mode === 'live' ? onClearCourtMap : undefined}
                 onSelectIdx={(idx) => {
                   setSelectedBounceIdx(idx);
                   const b = mergedBounces[idx];
@@ -1591,6 +1753,23 @@ export default function TennisVideoStudio({
                     onSeekTo(Math.max(0, b.timestampSec - 0.8));
                   }
                 }}
+              />
+            )}
+
+            {tab === 'ball_path' && fullScreenLive && (
+              <RallyTimeSeries
+                events={timelineEvents}
+                compact
+                onSeekTo={onSeekTo}
+                onClear={onClearTimeline}
+              />
+            )}
+
+            {tab === 'timeline' && (
+              <RallyTimeSeries
+                events={timelineEvents}
+                onSeekTo={onSeekTo}
+                onClear={onClearTimeline}
               />
             )}
 

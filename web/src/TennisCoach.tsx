@@ -24,6 +24,7 @@ import CourtHeatmap from './CourtHeatmap';
 import { IconCamera, IconChevronRight, IconStream, IconUpload } from './Icons';
 import LiveVideoBallOverlay from './LiveVideoBallOverlay';
 import { MatchTurnTracker, type MatchTurnState } from './matchTurnTracker';
+import type { PointEvent } from './pointEngine';
 import {
   OnDeviceLineJudge,
   projectFrameToCourt,
@@ -80,6 +81,7 @@ import {
 import type { TennisPreferences, VideoSourceMode } from './settingsStore';
 import type {
   ArchiveStorageStats,
+  RallyTimelineEvent,
   ResolvedStreamResult,
   StreamArchiveItem,
   TennisHighlightItem,
@@ -313,6 +315,12 @@ export default function TennisCoach({
   const rawCanvasRingRef = useRef<Array<{ canvas: HTMLCanvasElement; timestamp_sec: number; label: string }>>([]);
   const rawRingIdxRef = useRef<number>(0);
   const [liveDetectedBounces, setLiveDetectedBounces] = useState<LiveBallSample[]>([]);
+  const [rallyTimelineEvents, setRallyTimelineEvents] = useState<RallyTimelineEvent[]>([]);
+  const [rallyStartWallMs, setRallyStartWallMs] = useState<number>(0);
+  const rallyStartWallMsRef = useRef<number>(0);
+  const lastTurnPhaseRef = useRef<MatchTurnState['phase']>('ready_to_serve');
+  const lastRacketLogAtRef = useRef<number>(0);
+  const timelineSeqRef = useRef<number>(0);
   const [onDeviceFps, setOnDeviceFps] = useState<number>(0);
   const [onDeviceRtf, setOnDeviceRtf] = useState<number>(0);
   const [trackerBackend, setTrackerBackend] = useState<string>('loading');
@@ -1161,6 +1169,137 @@ export default function TennisCoach({
       }
     };
 
+    const getCurrentEventSec = (wallNow: number): number => {
+      const v = videoRef.current;
+      if (isUploadedPlaybackRef.current && v && Number.isFinite(v.currentTime)) {
+        return Number(Math.max(0, v.currentTime || 0).toFixed(1));
+      }
+      return Number(Math.max(0, (wallNow - startedAtRef.current) / 1000).toFixed(1));
+    };
+
+    const appendTimelineEvent = (ev: Omit<RallyTimelineEvent, 'id'>) => {
+      const id = `tev_${++timelineSeqRef.current}`;
+      setRallyTimelineEvents((prev) => [...prev.slice(-159), { ...ev, id }]);
+    };
+
+    const syncTurnTransitionAndLog = (
+      events: PointEvent[],
+      nextTurn: MatchTurnState,
+      videoSec: number,
+      wallNow: number
+    ) => {
+      const prevPhase = lastTurnPhaseRef.current;
+      const startedFromIdle =
+        (prevPhase === 'ready_to_serve' || prevPhase === 'point_over') &&
+        (nextTurn.phase === 'serving' || nextTurn.phase === 'in_rally');
+      const explicitStart = events.some(
+        (e) => e.type === 'serve_started' || e.type === 'rally_confirmed'
+      );
+
+      if (startedFromIdle || explicitStart) {
+        rallyStartWallMsRef.current = wallNow;
+        setRallyStartWallMs(wallNow);
+        setLiveDetectedBounces([]);
+        const startEv = events.find(
+          (e) => e.type === 'serve_started' || e.type === 'rally_confirmed'
+        );
+        const startDetail = startEv?.detail
+          ? `${startEv.detail} • 2D map cleared`
+          : `${nextTurn.statusLine} • 2D map cleared`;
+        appendTimelineEvent({
+          timestampSec: videoSec,
+          wallMs: wallNow,
+          pointNumber: nextTurn.pointNumber,
+          kind: 'rally_start',
+          badge: 'RALLY START',
+          detail: startDetail,
+          side: nextTurn.serverSide,
+        });
+      }
+
+      lastTurnPhaseRef.current = nextTurn.phase;
+
+      for (const e of events) {
+        if (e.type === 'serve_started' || e.type === 'rally_confirmed') continue;
+        if (e.type === 'dead_ball_ignored' || e.type === 'duplicate_bounce_ignored') continue;
+        if (e.type === 'serve_in') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'serve_in',
+            badge: 'SERVE IN',
+            detail: e.detail || 'Good serve',
+            side: e.classification?.side,
+          });
+        } else if (e.type === 'bounce_in') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'bounce_in',
+            badge: 'BOUNCE IN',
+            detail: e.detail || 'In',
+            side: e.classification?.side,
+          });
+        } else if (e.type === 'fault') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'fault',
+            badge: 'FAULT',
+            detail: e.detail || 'Serve fault',
+            side: e.classification?.side,
+          });
+        } else if (e.type === 'double_fault') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'fault',
+            badge: 'DBL FAULT',
+            detail: nextTurn.lastPointReason || e.detail || 'Double fault',
+            side: nextTurn.serverSide,
+          });
+        } else if (e.type === 'let') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'net',
+            badge: 'LET',
+            detail: e.detail || 'Net cord — replay serve',
+            side: 'net',
+          });
+        } else if (e.type === 'net') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'net',
+            badge: 'NET',
+            detail: e.detail || 'Into the net',
+            side: 'net',
+          });
+        } else if (e.type === 'point_end') {
+          const winnerLabel = nextTurn.lastPointWinnerSide
+            ? ` → ${nextTurn.lastPointWinnerSide === 'near' ? 'Near' : 'Far'} wins`
+            : '';
+          const reason = nextTurn.lastPointReason || e.detail || 'Point ended';
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: e.reason === 'out' ? 'out' : 'point_end',
+            badge: e.reason === 'out' ? 'OUT' : 'POINT END',
+            detail: `${reason}${winnerLabel}`,
+            side: e.classification?.side,
+          });
+        }
+      }
+    };
+
     const applyTrackerResult = (
       res: {
         ball: {
@@ -1184,13 +1323,31 @@ export default function TennisCoach({
       },
       wallNow: number
     ) => {
+      const evSec = getCurrentEventSec(wallNow);
       if (res.racketHit) {
         const hitTurn = turnTrackerRef.current.onRacketHit(
           res.racketHit.u,
           res.racketHit.v,
           res.racketHit.ts || wallNow
         );
-        if (hitTurn) setMatchTurnState(hitTurn);
+        if (hitTurn) {
+          syncTurnTransitionAndLog(turnTrackerRef.current.lastEvents, hitTurn, evSec, wallNow);
+          setMatchTurnState(hitTurn);
+        }
+        if (wallNow - lastRacketLogAtRef.current >= 350) {
+          lastRacketLogAtRef.current = wallNow;
+          const tNow = hitTurn || turnTrackerRef.current.getState();
+          appendTimelineEvent({
+            timestampSec: evSec,
+            wallMs: wallNow,
+            pointNumber: tNow.pointNumber,
+            kind: 'racket',
+            badge: 'RACKET',
+            detail: `${res.racketHit.side === 'near' ? 'Near' : 'Far'} hit (${Math.round(res.racketHit.u)}, ${Math.round(res.racketHit.v)})`,
+            side: res.racketHit.side,
+            courtXY: [Math.round(res.racketHit.u), Math.round(res.racketHit.v)],
+          });
+        }
       }
       if (res.ball) {
         lastMotionAtRef.current = wallNow;
@@ -1209,6 +1366,7 @@ export default function TennisCoach({
             : 16 / 9,
         });
         if (nextTurn) {
+          syncTurnTransitionAndLog(turnTrackerRef.current.lastEvents, nextTurn, evSec, wallNow);
           setMatchTurnState(nextTurn);
         }
       }
@@ -1247,6 +1405,7 @@ export default function TennisCoach({
         if (ev.is_net || ev.court_side === 'net') {
           const isLet = ev.verdict === 'LET';
           const { state: nextTurn } = turnTrackerRef.current.onNetContact(isLet, wallNow);
+          syncTurnTransitionAndLog(turnTrackerRef.current.lastEvents, nextTurn, ev.timestamp_sec || evSec, wallNow);
           setMatchTurnState(nextTurn);
           setLiveDetectedBounces((prev) => [
             ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
@@ -1270,10 +1429,24 @@ export default function TennisCoach({
             ev.court_xy[1],
             wallNow
           );
+          syncTurnTransitionAndLog(bounceEvents, nextTurn, ev.timestamp_sec || evSec, wallNow);
           setMatchTurnState(nextTurn);
           const isDeadBall =
             bounceEvents.length > 0 && bounceEvents.every((e) => e.type === 'dead_ball_ignored');
           const isDup = bounceEvents.some((e) => e.type === 'duplicate_bounce_ignored');
+          if (isDeadBall && !isDup) {
+            const sideLbl = ev.court_xy[1] < 50 ? 'far' : 'near';
+            appendTimelineEvent({
+              timestampSec: ev.timestamp_sec || evSec,
+              wallMs: wallNow,
+              pointNumber: nextTurn.pointNumber,
+              kind: 'dead_ball',
+              badge: `IDLE ${ev.call_label || 'IN'}`,
+              detail: `${sideLbl === 'near' ? 'Near' : 'Far'} bounce (${ev.court_xy[0]}, ${ev.court_xy[1]})${ev.margin ? ` • ${ev.margin}` : ''}`,
+              side: sideLbl,
+              courtXY: [ev.court_xy[0], ev.court_xy[1]],
+            });
+          }
           // Keep dead-ball gating strictly for loud shouts & scoreboard points — ALWAYS mark every
           // non-duplicate detected bounce on the 2D court map so IN/OUT is visible on every bounce!
           if (!isDup) {
@@ -1553,6 +1726,12 @@ export default function TennisCoach({
       }
       const tickTurn = turnTrackerRef.current.onTick(now);
       if (tickTurn) {
+        syncTurnTransitionAndLog(
+          turnTrackerRef.current.lastEvents,
+          tickTurn,
+          getCurrentEventSec(now),
+          now
+        );
         setMatchTurnState(tickTurn);
       }
     }, 350);
@@ -2855,6 +3034,11 @@ export default function TennisCoach({
     setLiveLineCalls([]);
     setLastVerdict(null);
     setMarkedMoments([]);
+    setLiveDetectedBounces([]);
+    setRallyTimelineEvents([]);
+    rallyStartWallMsRef.current = 0;
+    setRallyStartWallMs(0);
+    lastTurnPhaseRef.current = 'ready_to_serve';
     sessionIdRef.current = `tennis_${Date.now()}`;
     startedAtRef.current = Date.now();
     setNowMs(Date.now());
@@ -3177,6 +3361,13 @@ export default function TennisCoach({
     tracknetRef.current?.reset();
     pendingVideoClipsRef.current = [];
     liveBallTrailRef.current = [];
+    const nowSeek = Date.now();
+    rallyStartWallMsRef.current = nowSeek;
+    setRallyStartWallMs(nowSeek);
+    setLiveDetectedBounces([]);
+    turnTrackerRef.current.reset(matchTurnState.serverSide);
+    setMatchTurnState(turnTrackerRef.current.getState());
+    lastTurnPhaseRef.current = 'ready_to_serve';
   };
 
   const toggleUploadPlayPause = () => {
@@ -3449,6 +3640,11 @@ export default function TennisCoach({
     setLiveLineCalls([]);
     setLastVerdict(null);
     setMarkedMoments([]);
+    setLiveDetectedBounces([]);
+    setRallyTimelineEvents([]);
+    rallyStartWallMsRef.current = 0;
+    setRallyStartWallMs(0);
+    lastTurnPhaseRef.current = 'ready_to_serve';
     sessionFramesRef.current = [];
     startedAtRef.current = Date.now();
     setNowMs(Date.now());
@@ -3967,6 +4163,15 @@ export default function TennisCoach({
               previewLabel={activeStreamMeta ? 'Mini Stream' : 'Mini Cam'}
               liveBallTrailRef={liveBallTrailRef}
               liveDetectedBounces={liveDetectedBounces}
+              rallyStartMs={rallyStartWallMs}
+              timelineEvents={rallyTimelineEvents}
+              onClearTimeline={() => setRallyTimelineEvents([])}
+              onClearCourtMap={() => {
+                const t = Date.now();
+                rallyStartWallMsRef.current = t;
+                setRallyStartWallMs(t);
+                setLiveDetectedBounces([]);
+              }}
               courtCalibration={courtCalib}
               courtMode={matchScore.courtMode}
               matchTurnState={matchTurnState}

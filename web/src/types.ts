@@ -97,6 +97,30 @@ export interface RallyBounceAnnotation {
   call: 'IN' | 'OUT' | 'FAULT' | 'NET';
 }
 
+export type RallyTimelineKind =
+  | 'rally_start'
+  | 'serve_in'
+  | 'racket'
+  | 'bounce_in'
+  | 'out'
+  | 'fault'
+  | 'net'
+  | 'point_end'
+  | 'dead_ball'
+  | 'spark_call';
+
+export interface RallyTimelineEvent {
+  id: string;
+  timestampSec: number;
+  wallMs: number;
+  pointNumber: number;
+  kind: RallyTimelineKind;
+  badge: string;
+  detail: string;
+  side?: 'near' | 'far' | 'net';
+  courtXY?: [number, number];
+}
+
 export interface RallyAnnotation {
   id: string;
   video_file?: string;
