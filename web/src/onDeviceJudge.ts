@@ -1561,6 +1561,14 @@ export class OnDeviceLineJudge {
   private calibration: CourtCalibration = { ...DEFAULT_CALIBRATION };
   private pendingTrail: TrackedBallPoint[] = [];
   private outlierSeed: TrackedBallPoint | null = null;
+  private tossTrack: Array<{ x: number; y: number; ts: number }> = [];
+  private armedServeToss: {
+    side: 'near' | 'far';
+    tossX: number;
+    tossY: number;
+    serverU: number;
+    armedAtMs: number;
+  } | null = null;
   private trail: TrackedBallPoint[] = [];
   private lastBounceAt = 0;
   private lastNetAt = 0;
@@ -1651,6 +1659,8 @@ export class OnDeviceLineJudge {
     this.prevLuma = null;
     this.pendingTrail = [];
     this.outlierSeed = null;
+    this.tossTrack = [];
+    this.armedServeToss = null;
     this.trail = [];
     this.optCount = 0;
     this.lastOptVideoTime = -1;
@@ -1752,6 +1762,8 @@ export class OnDeviceLineJudge {
     this.prevLuma = null;
     this.pendingTrail = [];
     this.outlierSeed = null;
+    this.tossTrack = [];
+    this.armedServeToss = null;
     this.trail = [];
     this.lastBounceAt = 0;
     this.lastNetAt = 0;
@@ -2854,6 +2866,7 @@ export class OnDeviceLineJudge {
     ball: TrackedBallPoint | null;
     bounceEvent: InstantOnDeviceCall | null;
     racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
+    serveLaunch?: { side: 'near' | 'far'; u: number; ts: number } | null;
     calibration: CourtCalibration;
   } {
     const now = options.nowMs ?? Date.now();
@@ -3124,6 +3137,7 @@ export class OnDeviceLineJudge {
     ball: TrackedBallPoint | null;
     bounceEvent: InstantOnDeviceCall | null;
     racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
+    serveLaunch?: { side: 'near' | 'far'; u: number; ts: number } | null;
     calibration: CourtCalibration;
   } {
     const now = options.nowMs ?? Date.now();
@@ -3188,6 +3202,7 @@ export class OnDeviceLineJudge {
     ball: TrackedBallPoint | null;
     bounceEvent: InstantOnDeviceCall | null;
     racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
+    serveLaunch?: { side: 'near' | 'far'; u: number; ts: number } | null;
     calibration: CourtCalibration;
   } {
     const now = options.nowMs;
@@ -3266,6 +3281,111 @@ export class OnDeviceLineJudge {
     let ball: TrackedBallPoint | null = null;
     let bounceEvent: InstantOnDeviceCall | null = null;
     let racketHit: { u: number; v: number; side: 'near' | 'far'; ts: number } | null = null;
+    let serveLaunch: { side: 'near' | 'far'; u: number; ts: number } | null = null;
+
+    // Overhead serve toss + strike detector (near & far baselines)
+    if (this.calibration.locked && this.calibration.quad && options.turnPhase !== 'in_rally') {
+      const q = this.calibration.quad;
+      if (this.armedServeToss && now - this.armedServeToss.armedAtMs > 1800) {
+        this.armedServeToss = null;
+      }
+
+      // First check if an armed overhead toss is now struck into the court
+      if (this.armedServeToss) {
+        const armed = this.armedServeToss;
+        const dxT = detX - armed.tossX;
+        const dyT = detY - armed.tossY;
+        const distT = Math.hypot(dxT, dyT);
+        const nearLaunch =
+          armed.side === 'near' &&
+          (dxT >= 55 || (distT >= 85 && rawCourt.v < 82 && detY < 560));
+        const farLaunch =
+          armed.side === 'far' &&
+          (armed.tossX - detX >= 35 || dyT >= 28) &&
+          distT >= 42 &&
+          rawCourt.v > 6;
+        if (nearLaunch || farLaunch) {
+          serveLaunch = { side: armed.side, u: armed.serverU, ts: now };
+          this.armedServeToss = null;
+          this.tossTrack = [];
+        }
+      }
+
+      if (!serveLaunch) {
+        const lastT = this.tossTrack.length > 0 ? this.tossTrack[this.tossTrack.length - 1] : null;
+        if (!lastT || now - lastT.ts > 450 || Math.abs(detX - this.tossTrack[0].x) > 55) {
+          this.tossTrack = [{ x: detX, y: detY, ts: now }];
+        } else {
+          this.tossTrack.push({ x: detX, y: detY, ts: now });
+          if (this.tossTrack.length > 14) this.tossTrack.shift();
+        }
+        let minY = this.tossTrack[0].y;
+        let apexX = this.tossTrack[0].x;
+        for (const tp of this.tossTrack) {
+          if (tp.y < minY) {
+            minY = tp.y;
+            apexX = tp.x;
+          }
+        }
+        const startY = this.tossTrack[0].y;
+        const totalRise = startY - minY;
+        const activePlayers = this.playerDepth.getPlayers(now);
+        const overheadPlayer = activePlayers.some(
+          (p) =>
+            (p.v > 75 || p.v < 25) &&
+            detY <= p.bbox[1] + 25 &&
+            detX >= p.bbox[0] - 50 &&
+            detX <= p.bbox[2] + 50
+        );
+        const nearBaselineToss =
+          startY >= (this.calibration.farY + (this.calibration.nearY - this.calibration.farY) * 0.22) * 1000 &&
+          ((this.tossTrack.length >= 3 && totalRise >= 42) || (overheadPlayer && totalRise >= 20));
+        const farBaselineToss =
+          minY <= (this.calibration.farY + 0.03) * 1000 &&
+          apexX / 1000 >= this.calibration.farLeftX - 0.1 &&
+          apexX / 1000 <= this.calibration.farRightX + 0.1 &&
+          ((this.tossTrack.length >= 2 && totalRise >= 22) || (overheadPlayer && totalRise >= 20));
+
+        if (nearBaselineToss || farBaselineToss) {
+          const side: 'near' | 'far' = farBaselineToss && !nearBaselineToss ? 'far' : 'near';
+          const serverU =
+            side === 'near'
+              ? Math.round(clamp(((apexX / 1000 - q.nl[0]) / Math.max(0.08, q.nr[0] - q.nl[0])) * 100, 0, 100))
+              : Math.round(clamp(((apexX / 1000 - q.fl[0]) / Math.max(0.08, q.fr[0] - q.fl[0])) * 100, 0, 100));
+          this.armedServeToss = {
+            side,
+            tossX: apexX,
+            tossY: minY,
+            serverU,
+            armedAtMs: now,
+          };
+        }
+      }
+    } else if (options.turnPhase === 'in_rally') {
+      this.tossTrack = [];
+      this.armedServeToss = null;
+    }
+
+    if (serveLaunch) {
+      // Bypass outlier hold so the overhead serve strike commits immediately into the flight trail
+      const seedPt: TrackedBallPoint = {
+        x: detX,
+        y: detY,
+        u,
+        v,
+        z: clamp((1 - fy) * 26, 1.5, 30),
+        heightM,
+        vx: 0,
+        vy: 0,
+        ts: now,
+      };
+      this.outlierSeed = null;
+      this.pendingTrail = [seedPt];
+      this.trail = [seedPt];
+      ball = seedPt;
+      this.confirmedBallSamples += 1;
+      return { ball, bounceEvent: null, racketHit: null, serveLaunch, calibration: this.calibration };
+    }
 
     if (lastPt && (jumpDist > maxJump || predOutlier)) {
       const freshSeed: TrackedBallPoint = {
@@ -3450,22 +3570,38 @@ export class OnDeviceLineJudge {
       }
 
       // (2) Physics-based RACKET HIT check:
-      // - Never fire on clamped airborne far-court projections (v <= 2 or >= 98)
+      // - Never fire on clamped airborne far-court projections (u outside 0..100 or v <= 2 / >= 98)
       // - Require genuine vector-direction reversal when accelerating (never fire on falling gravity arcs!)
-      const allInsideDepth =
-        g1.v >= 2 && g1.v <= 98 && g2.v >= 2 && g2.v <= 98 && g3.v >= 2 && g3.v <= 98;
+      // - Do not fire a bogus racket hit while an overhead serve toss is armed
+      const allInsideCourt =
+        g1.u >= 0 &&
+        g1.u <= 100 &&
+        g2.u >= 0 &&
+        g2.u <= 100 &&
+        g3.u >= 0 &&
+        g3.u <= 100 &&
+        g1.v >= 2 &&
+        g1.v <= 98 &&
+        g2.v >= 2 &&
+        g2.v <= 98 &&
+        g3.v >= 2 &&
+        g3.v <= 98;
       const isDepthReversal =
-        allInsideDepth &&
+        allInsideCourt &&
         Math.abs(dvIn) >= 5.0 &&
         Math.abs(dvOut) >= 5.0 &&
         dvIn * dvOut < 0 &&
         (g2.v < 38 || g2.v > 62);
       const isVecReversalAccel =
+        g2.u >= -5 &&
+        g2.u <= 105 &&
+        g2.v >= -2 &&
+        g2.v <= 102 &&
         t3.y < t2.y - 6 &&
         (t2.x - t1.x) * (t3.x - t2.x) < -250 &&
         spdOut >= 16 &&
         spdOut > spdIn * 1.35;
-      if (isDepthReversal || isVecReversalAccel) {
+      if (!this.armedServeToss && !serveLaunch && (isDepthReversal || isVecReversalAccel)) {
         racketHit = {
           u: Math.round(clamp(g2.u, -10, 110) * 10) / 10,
           v: Math.round(clamp(g2.v, -10, 110) * 10) / 10,
@@ -3473,7 +3609,7 @@ export class OnDeviceLineJudge {
           ts: t2.ts,
         };
         this.lastGroundAnchor = { u: racketHit.u, v: racketHit.v, ts: now };
-        return { ball, bounceEvent: null, racketHit, calibration: this.calibration };
+        return { ball, bounceEvent: null, racketHit, serveLaunch, calibration: this.calibration };
       }
     }
 
@@ -3505,7 +3641,9 @@ export class OnDeviceLineJudge {
       // (vs ~35 near), so judge the fall over 2 frames (p0->p2 >= 3.5) with
       // p2 a local max, instead of a per-frame threshold that never fires.
       const fallingA = isFarApex
-        ? dyInA >= minFallA && p2.y - p0.y >= 3.5 && p2.y >= p1.y && p2.y >= p0.y
+        ? dyOutA >= 7.0
+          ? dyInA >= 0.8 && p2.y >= p1.y
+          : dyInA >= minFallA && p2.y - p0.y >= 2.5 && p2.y >= p1.y && p2.y >= p0.y
         : dyInA >= minFallA && (p2.y - p0.y >= 9.0 || dyInA >= 10.0);
       const risingA = p3.y - p2.y <= minRiseA;
 
@@ -3546,7 +3684,7 @@ export class OnDeviceLineJudge {
         const d2x = p3.x - p2.x;
         const d2y = p3.y - p2.y;
         const p1Ground = projectFrameToCourt(p1.x / 1000, p1.y / 1000, this.calibration);
-        const isFarBracket = Math.min(p1Ground.v, p2Ground.v) < 52;
+        const isFarBracket = Math.min(p1.v, p2.v, p1Ground.v, p2Ground.v) < 52;
         const minFallB = isFarBracket ? 2.5 : 6.5;
         const minRiseB = isFarBracket ? -2.0 : -5.5;
         const horizReverseB = Math.abs(d1x) > 16 && Math.abs(d2x) > 16 && d1x * d2x < -420;
@@ -3698,6 +3836,7 @@ export class OnDeviceLineJudge {
       ball,
       bounceEvent,
       racketHit,
+      serveLaunch,
       calibration: this.calibration,
     };
   }

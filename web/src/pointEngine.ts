@@ -167,6 +167,7 @@ export class PointEngine {
   private ballHeadingTo: CourtHalf | null = null;
   private lastHitterSide: CourtHalf | null = null;
   private lastBounceSide: CourtHalf | null = null;
+  private lastBounceUv: { u: number; v: number } | null = null;
   private bounceCountThisShot = 0;
   private lastBounceAtMs = 0;
   private pointNumber = 1;
@@ -342,6 +343,7 @@ export class PointEngine {
     this.ballHeadingTo = null;
     this.lastHitterSide = null;
     this.lastBounceSide = null;
+    this.lastBounceUv = null;
     this.bounceCountThisShot = 0;
     this.pointNumber = 1;
     this.lastPointReason = '';
@@ -359,6 +361,41 @@ export class PointEngine {
     this.serverSide = side;
     this.serveNumber = 1;
     this.updatedAtMs = nowMs;
+  }
+
+  /**
+   * Explicit overhead serve trigger from visual toss + strike detection.
+   * Starts serve_flight immediately when between points or right after cooldown.
+   */
+  onServeLaunch(side: CourtHalf, u: number, ts: number): PointEvent[] {
+    if (this.phase !== 'between_points' && this.phase !== 'point_over') {
+      return [];
+    }
+    this.serverSide = side;
+    if (!this.score && Math.abs(u - 50) >= 8) {
+      this.serveBox = side === 'near' ? (u >= 50 ? 'deuce' : 'ad') : u < 50 ? 'deuce' : 'ad';
+    }
+    this.phase = 'serve_flight';
+    this.rallyShots = 1;
+    this.lastHitterSide = side;
+    this.ballHeadingTo = side === 'near' ? 'far' : 'near';
+    this.bounceCountThisShot = 0;
+    this.lastBounceSide = null;
+    this.lastBounceUv = null;
+    this.netTouchedThisServe = false;
+    this.lastSideConfirmed = side;
+    this.candidateCrossings = 0;
+    this.candidateBounceIn = false;
+    this.lastBallAtMs = ts;
+    this.clearPrediction();
+    this.updatedAtMs = ts;
+    return [
+      {
+        type: 'serve_started',
+        ts,
+        detail: `${side} overhead ${this.serveNumber === 1 ? '1st' : '2nd'} serve (${this.serveBox})`,
+      },
+    ];
   }
 
   /** Sync serve box / server alternation from an external scoreboard. */
@@ -449,8 +486,8 @@ export class PointEngine {
       const nearBaseline = Math.abs(y) > 8.0;
       const towardNet = (y > 0 && vySign < 0) || (y < 0 && vySign > 0);
       const hasHeight = typeof obs.zM === 'number';
-      const highContact = hasHeight && obs.zM! >= 1.35;
-      const lowFallingParallax = hasHeight && obs.zM! < 1.15;
+      const highContact = hasHeight && obs.zM! >= 1.75;
+      const lowFallingParallax = hasHeight && obs.zM! < 1.45;
       if (
         nearBaseline &&
         towardNet &&
@@ -585,7 +622,25 @@ export class PointEngine {
           ? Math.max(0.12, this.armedPrediction.bounce.sigmaAlongM)
           : undefined),
     });
+    // Guard against double-counting a single noisy bounce cusp as a double_bounce
+    if (
+      this.phase === 'rally' &&
+      this.bounceCountThisShot >= 1 &&
+      this.lastBounceSide === cls.side &&
+      ts - this.lastBounceAtMs < 550 &&
+      this.lastBounceUv
+    ) {
+      const a = uvToCourtM(u, v);
+      const b = uvToCourtM(this.lastBounceUv.u, this.lastBounceUv.v);
+      if (Math.hypot(a.x - b.x, a.y - b.y) <= 1.8) {
+        return [{
+          type: 'duplicate_bounce_ignored', ts,
+          detail: 'Near-duplicate bounce cusp ignored',
+        }];
+      }
+    }
     this.lastBounceSide = cls.side;
+    this.lastBounceUv = { u, v };
     this.lastBounceAtMs = ts;
     this.bounceCountThisShot += 1;
 

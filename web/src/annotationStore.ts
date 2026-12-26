@@ -108,6 +108,8 @@ export function normalizeRallyAnnotation(raw: unknown): RallyAnnotation | null {
       typeof r.created_at === 'string' && r.created_at.trim()
         ? r.created_at.trim()
         : new Date().toISOString(),
+    ...(r.source === 'auto_draft' || r.source === 'human' ? { source: r.source } : {}),
+    ...(typeof r.verified === 'boolean' ? { verified: r.verified } : {}),
   };
 }
 
@@ -139,6 +141,8 @@ export function sanitizeRallyAnnotationsForFirestore(
       created_at: r.created_at || new Date().toISOString(),
     };
     if (r.video_file) out.video_file = r.video_file.slice(0, 160);
+    if (r.source === 'auto_draft' || r.source === 'human') out.source = r.source;
+    if (typeof r.verified === 'boolean') out.verified = r.verified;
     return out;
   });
 }

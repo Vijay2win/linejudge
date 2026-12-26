@@ -467,6 +467,7 @@
     </div>
     <div class="header-actions">
       <span id="videoNameBadge" class="badge">No video loaded</span>
+      <button id="reloadBtn" class="btn sm" title="Reload fresh AI drafts from eval/annotations.json">↻ Reload</button>
       <label class="btn file-label">
         Load Local Video…
         <input id="fileInput" type="file" accept="video/*" />
@@ -659,6 +660,11 @@
           <span>Saved Rallies (<span id="savedCount">0</span>)</span>
           <span class="muted" style="text-transform:none;">Sorted by start time</span>
         </div>
+        <div id="listFilterRow" class="pill-row" style="margin-bottom:8px;">
+          <button type="button" class="pill selected" data-filter="all">All (0)</button>
+          <button type="button" class="pill" data-filter="draft">AI Drafts (0)</button>
+          <button type="button" class="pill" data-filter="verified">✓ Verified (0)</button>
+        </div>
         <div id="rallyList" class="rally-list">
           <div class="muted" style="font-size:12px;">No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].</div>
         </div>
@@ -707,6 +713,7 @@
   let currentObjectUrl = null;
   let loopEnabled = false;
   let editingId = null;
+  let listFilter = 'all';
 
   let draft = makeEmptyDraft();
 
@@ -927,20 +934,44 @@
   function renderRallyList() {
     const sorted = [...state.rallies].sort((a, b) => a.start_sec - b.start_sec);
     state.rallies = sorted;
+    const isDraftFn = (r) => r.source === 'auto_draft' && !r.verified;
+    const draftCnt = sorted.filter(isDraftFn).length;
+    const verCnt = sorted.length - draftCnt;
     $('savedCount').textContent = String(sorted.length);
-    progressBadge.textContent = `Annotated: ${sorted.length} / 10 rallies`;
-    progressBadge.className = sorted.length >= 10 ? 'badge ok' : 'badge progress';
+    progressBadge.textContent = `Verified: ${verCnt} · Drafts: ${draftCnt}`;
+    progressBadge.className = verCnt >= 10 ? 'badge ok' : 'badge progress';
+
+    const fRow = $('listFilterRow');
+    if (fRow) {
+      fRow.querySelectorAll('button[data-filter]').forEach((btn) => {
+        const f = btn.dataset.filter;
+        btn.classList.toggle('selected', f === listFilter);
+        if (f === 'all') btn.textContent = `All (${sorted.length})`;
+        if (f === 'draft') btn.textContent = `AI Drafts (${draftCnt})`;
+        if (f === 'verified') btn.textContent = `✓ Verified (${verCnt})`;
+      });
+    }
+
+    const visible = sorted.filter((r) => {
+      const d = isDraftFn(r);
+      if (listFilter === 'draft') return d;
+      if (listFilter === 'verified') return !d;
+      return true;
+    });
 
     const list = $('rallyList');
-    if (sorted.length === 0) {
-      list.innerHTML = '<div class="muted" style="font-size:12px;">No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].</div>';
+    if (visible.length === 0) {
+      list.innerHTML = sorted.length === 0
+        ? '<div class="muted" style="font-size:12px;">No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].</div>'
+        : '<div class="muted" style="font-size:12px;">No rallies match this filter.</div>';
       renderTimeline();
       return;
     }
 
     list.innerHTML = '';
-    sorted.forEach((r, idx) => {
+    visible.forEach((r, idx) => {
       const meta = OUTCOME_MAP[r.outcome] || { label: r.outcome || 'unknown', cat: 'let' };
+      const isDraft = isDraftFn(r);
       const card = document.createElement('div');
       card.className = `rally-item${editingId === r.id ? ' editing' : ''}`;
 
@@ -972,6 +1003,11 @@
 
       const tags = document.createElement('div');
       tags.className = 'row';
+      const srcTag = document.createElement('span');
+      srcTag.className = `tag ${isDraft ? 'serve' : 'win'}`;
+      srcTag.textContent = isDraft ? 'AI Draft' : '✓ Verified';
+      tags.appendChild(srcTag);
+
       const outTag = document.createElement('span');
       outTag.className = `tag ${meta.cat}`;
       outTag.textContent = meta.label;
@@ -1135,6 +1171,8 @@
         .map((b) => ({ ts_sec: round1(b.ts_sec), side: b.side, call: b.call })),
       notes: (draft.notes || '').trim(),
       created_at: new Date().toISOString(),
+      source: 'human',
+      verified: true,
     };
 
     if (editingId) {
@@ -1348,6 +1386,30 @@
       saveDraft();
     }
   });
+
+  if ($('listFilterRow')) {
+    $('listFilterRow').querySelectorAll('button[data-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        listFilter = btn.dataset.filter;
+        renderRallyList();
+      });
+    });
+  }
+  if ($('reloadBtn')) {
+    $('reloadBtn').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/annotations', { cache: 'no-store' });
+        const ann = await res.json();
+        if (ann && Array.isArray(ann.rallies)) {
+          state = ann;
+          renderRallyList();
+          toast(`Reloaded ${state.rallies.length} rallies`);
+        }
+      } catch {
+        toast('Reload failed');
+      }
+    });
+  }
 
   // Boot
   buildOutcomeGrid();

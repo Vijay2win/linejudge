@@ -1178,8 +1178,16 @@ export default function TennisCoach({
     };
 
     const appendTimelineEvent = (ev: Omit<RallyTimelineEvent, 'id'>) => {
-      const id = `tev_${++timelineSeqRef.current}`;
-      setRallyTimelineEvents((prev) => [...prev.slice(-159), { ...ev, id }]);
+      setRallyTimelineEvents((prev) => {
+        const isDup = prev.some(
+          (existing) =>
+            (existing.kind === ev.kind || existing.badge === ev.badge) &&
+            Math.abs(existing.timestampSec - ev.timestampSec) <= 1.2
+        );
+        if (isDup) return prev;
+        const id = `tev_${++timelineSeqRef.current}`;
+        return [...prev.slice(-159), { ...ev, id }];
+      });
     };
 
     const syncTurnTransitionAndLog = (
@@ -1320,10 +1328,22 @@ export default function TennisCoach({
           margin?: string;
         } | null;
         racketHit?: { u: number; v: number; side: 'near' | 'far'; ts: number } | null;
+        serveLaunch?: { side: 'near' | 'far'; u: number; ts: number } | null;
       },
       wallNow: number
     ) => {
       const evSec = getCurrentEventSec(wallNow);
+      if (res.serveLaunch) {
+        const srvTurn = turnTrackerRef.current.onServeLaunch(
+          res.serveLaunch.side,
+          res.serveLaunch.u,
+          res.serveLaunch.ts || wallNow
+        );
+        if (srvTurn) {
+          syncTurnTransitionAndLog(turnTrackerRef.current.lastEvents, srvTurn, evSec, wallNow);
+          setMatchTurnState(srvTurn);
+        }
+      }
       if (res.racketHit) {
         const hitTurn = turnTrackerRef.current.onRacketHit(
           res.racketHit.u,

@@ -1,4 +1,4 @@
-.PHONY: help test test-python test-web test-e2e test-regression watch-regression check-secrets validate-caltennis annotate ios-build ios-open deploy-web deploy-worker deploy-bridge
+.PHONY: help test test-python test-web test-e2e test-regression watch-regression check-secrets validate-caltennis annotate auto-annotate eval-annotations ios-build ios-open deploy-web deploy-worker deploy-bridge
 
 help:
 	@echo "LineJudge — Available Targets:"
@@ -8,6 +8,8 @@ help:
 	@echo "  make watch-regression    Open Chrome live watch mode to view game + real-time ball tracker"
 	@echo "  make validate-caltennis  Run live Spark line-call accuracy benchmark on demalenk/caltennis"
 	@echo "  make annotate            Launch local rally & fault annotation tool (http://127.0.0.1:8765)"
+	@echo "  make auto-annotate       Auto-annotate full match video into eval/annotations.json drafts"
+	@echo "  make eval-annotations    Evaluate TrackNet + judge pipeline against eval/annotations.json"
 	@echo "  make ios-build           Generate & compile the native LineJudge iPhone app (ios/LineJudge.xcodeproj)"
 	@echo "  make ios-open            Open LineJudge.xcodeproj in Xcode to run/install on your iPhone"
 	@echo "  make deploy-web          Build and deploy Firebase Hosting + Firestore rules"
@@ -40,6 +42,12 @@ validate-caltennis:
 
 annotate:
 	node scripts/annotate-server.mjs
+
+auto-annotate:
+	node scripts/auto-annotate-video.mjs
+
+eval-annotations:
+	node scripts/eval-annotations.mjs
 
 ios-build:
 	cd ios && xcodegen generate && xcodebuild -project LineJudge.xcodeproj -scheme LineJudge -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build

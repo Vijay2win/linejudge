@@ -82,6 +82,16 @@ export class MatchTurnTracker {
     this.engine.setCourtMode(mode);
   }
 
+  onServeLaunch(side: CourtHalf, u: number, nowMs = Date.now()): MatchTurnState | null {
+    const events = this.engine.onServeLaunch(side, u, nowMs);
+    if (events.length > 0) {
+      this.predictor.resetShot();
+      this.lastEvents = events;
+      return this.mapState();
+    }
+    return null;
+  }
+
   onRacketHit(u: number, v: number, nowMs = Date.now()): MatchTurnState | null {
     const events = this.engine.onRacketHit(u, v, nowMs);
     if (events.length > 0) {

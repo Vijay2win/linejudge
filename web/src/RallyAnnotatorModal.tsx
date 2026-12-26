@@ -135,6 +135,7 @@ export default function RallyAnnotatorModal({
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<0.25 | 0.5 | 1 | 1.5 | 2>(1);
   const [loopEnabled, setLoopEnabled] = useState(false);
+  const [listFilter, setListFilter] = useState<'all' | 'draft' | 'verified'>('all');
   const [localToast, setLocalToast] = useState<string>('');
   const toastTimerRef = useRef<number | null>(null);
 
@@ -245,6 +246,8 @@ export default function RallyAnnotatorModal({
         .map((b) => ({ ts_sec: round1(b.ts_sec), side: b.side, call: b.call })),
       notes: draft.notes.trim().slice(0, 300),
       created_at: new Date().toISOString(),
+      source: 'human',
+      verified: true,
     };
     const next = editingId
       ? rallies.map((r) => (r.id === editingId ? record : r))
@@ -939,71 +942,114 @@ export default function RallyAnnotatorModal({
                 <span>Saved Rallies ({rallies.length})</span>
                 <span className="lj-ann-muted-xs">Sorted by start time</span>
               </div>
-              <div className="lj-ann-list">
-                {rallies.length === 0 ? (
-                  <div className="lj-ann-muted-xs">
-                    No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].
-                  </div>
-                ) : (
-                  rallies.map((r, idx) => {
-                    const meta = OUTCOME_MAP[r.outcome];
-                    return (
-                      <div
-                        key={r.id}
-                        className={`lj-ann-item ${editingId === r.id ? 'editing' : ''}`}
+              {(() => {
+                const draftCount = rallies.filter((x) => x.source === 'auto_draft' && !x.verified).length;
+                const verifiedCount = rallies.length - draftCount;
+                const visibleRallies = rallies.filter((x) => {
+                  const isDraft = x.source === 'auto_draft' && !x.verified;
+                  if (listFilter === 'draft') return isDraft;
+                  if (listFilter === 'verified') return !isDraft;
+                  return true;
+                });
+                return (
+                  <>
+                    <div className="lj-ann-pill-row" style={{ marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        className={`lj-ann-pill ${listFilter === 'all' ? 'selected' : ''}`}
+                        onClick={() => setListFilter('all')}
                       >
-                        <div className="lj-ann-item-top">
-                          <span className="lj-ann-item-time">
-                            #{idx + 1} · {fmtTime(r.start_sec)} → {fmtTime(r.end_sec)} (
-                            {(r.end_sec - r.start_sec).toFixed(1)}s)
-                          </span>
-                          <div className="lj-ann-row">
-                            <button
-                              type="button"
-                              className="lj-ann-btn sm"
-                              onClick={() => playSnippet(r)}
-                            >
-                              Play
-                            </button>
-                            <button
-                              type="button"
-                              className="lj-ann-btn sm"
-                              onClick={() => loadForEdit(r)}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="lj-ann-btn sm danger"
-                              onClick={() => deleteRally(r.id)}
-                            >
-                              Del
-                            </button>
-                          </div>
+                        All ({rallies.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`lj-ann-pill serve ${listFilter === 'draft' ? 'selected' : ''}`}
+                        onClick={() => setListFilter('draft')}
+                      >
+                        AI Drafts ({draftCount})
+                      </button>
+                      <button
+                        type="button"
+                        className={`lj-ann-pill win ${listFilter === 'verified' ? 'selected' : ''}`}
+                        onClick={() => setListFilter('verified')}
+                      >
+                        ✓ Verified ({verifiedCount})
+                      </button>
+                    </div>
+                    <div className="lj-ann-list">
+                      {visibleRallies.length === 0 ? (
+                        <div className="lj-ann-muted-xs">
+                          {rallies.length === 0
+                            ? 'No rallies annotated yet. Mark Start [I], End [O], pick outcome & side, then hit Save [S].'
+                            : 'No rallies match this filter.'}
                         </div>
-                        <div className="lj-ann-row">
-                          <span className={`lj-ann-tag ${meta?.cat || 'let'}`}>
-                            {meta?.label || r.outcome}
-                          </span>
-                          <span className="lj-ann-tag">by {r.by_side}</span>
-                          {r.winner_side && (
-                            <span className="lj-ann-tag win">win: {r.winner_side}</span>
-                          )}
-                          <span className="lj-ann-tag">
-                            {r.court_mode} · S{r.serve_number} ({r.server_side}/{r.serve_box})
-                          </span>
-                          {r.bounces.length > 0 && (
-                            <span className="lj-ann-tag">
-                              {r.bounces.length} bounce{r.bounces.length === 1 ? '' : 's'}
-                            </span>
-                          )}
-                        </div>
-                        {r.notes && <div className="lj-ann-muted-xs">{r.notes}</div>}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+                      ) : (
+                        visibleRallies.map((r, idx) => {
+                          const meta = OUTCOME_MAP[r.outcome];
+                          const isDraft = r.source === 'auto_draft' && !r.verified;
+                          return (
+                            <div
+                              key={r.id}
+                              className={`lj-ann-item ${editingId === r.id ? 'editing' : ''}`}
+                            >
+                              <div className="lj-ann-item-top">
+                                <span className="lj-ann-item-time">
+                                  #{idx + 1} · {fmtTime(r.start_sec)} → {fmtTime(r.end_sec)} (
+                                  {(r.end_sec - r.start_sec).toFixed(1)}s)
+                                </span>
+                                <div className="lj-ann-row">
+                                  <button
+                                    type="button"
+                                    className="lj-ann-btn sm"
+                                    onClick={() => playSnippet(r)}
+                                  >
+                                    Play
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="lj-ann-btn sm"
+                                    onClick={() => loadForEdit(r)}
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="lj-ann-btn sm danger"
+                                    onClick={() => deleteRally(r.id)}
+                                  >
+                                    Del
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="lj-ann-row">
+                                <span className={`lj-ann-tag ${isDraft ? 'serve' : 'win'}`}>
+                                  {isDraft ? 'AI Draft' : '✓ Verified'}
+                                </span>
+                                <span className={`lj-ann-tag ${meta?.cat || 'let'}`}>
+                                  {meta?.label || r.outcome}
+                                </span>
+                                <span className="lj-ann-tag">by {r.by_side}</span>
+                                {r.winner_side && (
+                                  <span className="lj-ann-tag win">win: {r.winner_side}</span>
+                                )}
+                                <span className="lj-ann-tag">
+                                  {r.court_mode} · S{r.serve_number} ({r.server_side}/{r.serve_box})
+                                </span>
+                                {r.bounces.length > 0 && (
+                                  <span className="lj-ann-tag">
+                                    {r.bounces.length} bounce{r.bounces.length === 1 ? '' : 's'}
+                                  </span>
+                                )}
+                              </div>
+                              {r.notes && <div className="lj-ann-muted-xs">{r.notes}</div>}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </main>

@@ -136,6 +136,8 @@ export interface RallyAnnotation {
   bounces: RallyBounceAnnotation[];
   notes: string;
   created_at: string;
+  source?: 'human' | 'auto_draft';
+  verified?: boolean;
 }
 
 export interface StreamArchiveItem {

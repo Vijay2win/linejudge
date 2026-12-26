@@ -1045,6 +1045,10 @@ class StreamArchiveManager:
             }
             if it.get("video_file"):
                 entry["video_file"] = str(it.get("video_file"))[:160]
+            if it.get("source") in ("human", "auto_draft"):
+                entry["source"] = str(it.get("source"))
+            if isinstance(it.get("verified"), bool):
+                entry["verified"] = it["verified"]
             out.append(entry)
         return out
 
