@@ -98,6 +98,7 @@ export interface RallyBounceAnnotation {
 }
 
 export type RallyTimelineKind =
+  | 'serve_start'
   | 'rally_start'
   | 'serve_in'
   | 'racket'

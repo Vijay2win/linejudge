@@ -573,9 +573,14 @@ async function main() {
           if (predStartSec === null && (e.type === 'serve_started' || e.type === 'rally_confirmed')) {
             predStartSec = vSec;
             predStartHow = e.type;
-            evLog.push(`t=${vSec.toFixed(1)}s START(${e.type})`);
           }
-          if (e.type === 'serve_in' || e.type === 'bounce_in' || e.type === 'fault' || e.type === 'let' || e.type === 'net') {
+          if (e.type === 'serve_started') {
+            evLog.push(`t=${vSec.toFixed(1)}s SERVE_START(${e.detail || ''})`);
+          } else if (e.type === 'serve_in') {
+            evLog.push(`t=${vSec.toFixed(1)}s RALLY_START(serve_in ${e.detail || ''})`);
+          } else if (e.type === 'rally_confirmed') {
+            evLog.push(`t=${vSec.toFixed(1)}s ${e.detail?.startsWith('Racket hit') ? 'HIT' : 'RALLY_START'}(${e.detail || ''})`);
+          } else if (e.type === 'bounce_in' || e.type === 'fault' || e.type === 'let' || e.type === 'net') {
             evLog.push(`t=${vSec.toFixed(1)}s ${e.type.toUpperCase()}(${e.detail || ''})`);
           }
           if (
@@ -587,7 +592,7 @@ async function main() {
             const st = tracker.getState();
             predEndReason = st.lastPointReason || e.detail || e.reason || e.type;
             predWinnerSide = st.lastPointWinnerSide || e.winnerSide || null;
-            evLog.push(`t=${vSec.toFixed(1)}s END(${e.type}/${e.reason || ''} win=${predWinnerSide})`);
+            evLog.push(`t=${vSec.toFixed(1)}s POINT_END(${e.type}/${e.reason || ''} win=${predWinnerSide})`);
           }
         }
       };

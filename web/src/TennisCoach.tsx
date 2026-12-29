@@ -1193,6 +1193,9 @@ export default function TennisCoach({
       });
     };
 
+    const sideName = (s?: 'near' | 'far' | 'net' | null) =>
+      s === 'near' ? 'Near' : s === 'far' ? 'Far' : s === 'net' ? 'Net' : '';
+
     const syncTurnTransitionAndLog = (
       events: PointEvent[],
       nextTurn: MatchTurnState,
@@ -1200,77 +1203,90 @@ export default function TennisCoach({
       wallNow: number
     ) => {
       const prevPhase = lastTurnPhaseRef.current;
-      const startedFromIdle =
-        (prevPhase === 'ready_to_serve' || prevPhase === 'point_over') &&
-        (nextTurn.phase === 'serving' || nextTurn.phase === 'in_rally');
-      const explicitStart = events.some(
-        (e) => e.type === 'serve_started' || e.type === 'rally_confirmed'
-      );
 
-      if (startedFromIdle || explicitStart) {
-        rallyStartWallMsRef.current = wallNow;
-        setRallyStartWallMs(wallNow);
-        setLiveDetectedBounces([]);
-        const startEv = events.find(
-          (e) => e.type === 'serve_started' || e.type === 'rally_confirmed'
-        );
-        const startDetail = startEv?.detail
-          ? `${startEv.detail} • 2D map cleared`
-          : `${nextTurn.statusLine} • 2D map cleared`;
-        appendTimelineEvent({
-          timestampSec: videoSec,
-          wallMs: wallNow,
-          pointNumber: nextTurn.pointNumber,
-          kind: 'rally_start',
-          badge: 'RALLY START',
-          detail: startDetail,
-          side: nextTurn.serverSide,
-        });
-      }
-
-      lastTurnPhaseRef.current = nextTurn.phase;
-
+      // Clean, noise-free match commentary (Serve -> Rally -> How Point Ended).
       for (const e of events) {
-        if (e.type === 'serve_started' || e.type === 'rally_confirmed') continue;
-        if (e.type === 'dead_ball_ignored' || e.type === 'duplicate_bounce_ignored') continue;
-        if (e.type === 'serve_in') {
+        if (
+          e.type === 'dead_ball_ignored' ||
+          e.type === 'duplicate_bounce_ignored' ||
+          e.type === 'bounce_in'
+        ) {
+          continue;
+        }
+
+        if (e.type === 'serve_started') {
+          rallyStartWallMsRef.current = wallNow;
+          setRallyStartWallMs(wallNow);
+          setLiveDetectedBounces([]);
           appendTimelineEvent({
             timestampSec: videoSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
-            kind: 'serve_in',
-            badge: 'SERVE IN',
-            detail: e.detail || 'Good serve',
+            kind: 'serve_start',
+            badge: 'SERVE',
+            detail: `${sideName(nextTurn.serverSide) || 'Player'} serves (${nextTurn.serveNumber === 1 ? '1st' : '2nd'} serve, ${nextTurn.serveBox === 'ad' ? 'Ad' : 'Deuce'})`,
+            side: nextTurn.serverSide,
+          });
+        } else if (e.type === 'serve_in') {
+          appendTimelineEvent({
+            timestampSec: videoSec,
+            wallMs: wallNow,
+            pointNumber: nextTurn.pointNumber,
+            kind: 'rally_start',
+            badge: 'RALLY',
+            detail: 'Good serve in — rally underway!',
             side: e.classification?.side,
           });
-        } else if (e.type === 'bounce_in') {
+        } else if (e.type === 'rally_confirmed') {
+          // Skip noisy mid-rally racket hits — keep only actual rally starts.
+          if (e.detail.startsWith('Racket hit')) continue;
+          if (prevPhase === 'ready_to_serve' || prevPhase === 'point_over') {
+            rallyStartWallMsRef.current = wallNow;
+            setRallyStartWallMs(wallNow);
+            setLiveDetectedBounces([]);
+          }
           appendTimelineEvent({
             timestampSec: videoSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
-            kind: 'bounce_in',
-            badge: 'BOUNCE IN',
-            detail: e.detail || 'In',
-            side: e.classification?.side,
+            kind: 'rally_start',
+            badge: 'RALLY',
+            detail: e.detail.includes('Serve returned')
+              ? 'Serve returned — rally underway!'
+              : 'Rally underway!',
+            side: e.classification?.side || nextTurn.ballHeadingTo || undefined,
           });
         } else if (e.type === 'fault') {
+          const fline = e.classification?.line;
+          const faultMsg =
+            fline === 'net' || /net/i.test(e.detail || '')
+              ? '1st serve into the net — 2nd serve'
+              : fline === 'sideline' || /wide/i.test(e.detail || '')
+                ? '1st serve wide — 2nd serve'
+                : fline === 'service_line' || fline === 'baseline' || /long/i.test(e.detail || '')
+                  ? '1st serve long — 2nd serve'
+                  : '1st serve fault — 2nd serve';
           appendTimelineEvent({
             timestampSec: videoSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'fault',
             badge: 'FAULT',
-            detail: e.detail || 'Serve fault',
+            detail: faultMsg,
             side: e.classification?.side,
           });
         } else if (e.type === 'double_fault') {
+          const endedPtNum = Math.max(1, nextTurn.pointNumber - 1);
+          const winText = nextTurn.lastPointWinnerSide
+            ? ` Point to ${sideName(nextTurn.lastPointWinnerSide)}.`
+            : '';
           appendTimelineEvent({
             timestampSec: videoSec,
             wallMs: wallNow,
-            pointNumber: nextTurn.pointNumber,
+            pointNumber: endedPtNum,
             kind: 'fault',
             badge: 'DBL FAULT',
-            detail: nextTurn.lastPointReason || e.detail || 'Double fault',
+            detail: `Double fault!${winText}`,
             side: nextTurn.serverSide,
           });
         } else if (e.type === 'let') {
@@ -1280,35 +1296,103 @@ export default function TennisCoach({
             pointNumber: nextTurn.pointNumber,
             kind: 'net',
             badge: 'LET',
-            detail: e.detail || 'Net cord — replay serve',
+            detail: 'Let — serve clipped the net cord, replay serve.',
             side: 'net',
           });
         } else if (e.type === 'net') {
+          // Only log net when it stops play (skip transient serve-cord awaiting-bounce noise).
+          if (/awaiting bounce/i.test(e.detail || '')) continue;
           appendTimelineEvent({
             timestampSec: videoSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'net',
             badge: 'NET',
-            detail: e.detail || 'Into the net',
+            detail: 'Ball hit the net.',
             side: 'net',
           });
         } else if (e.type === 'point_end') {
-          const winnerLabel = nextTurn.lastPointWinnerSide
-            ? ` → ${nextTurn.lastPointWinnerSide === 'near' ? 'Near' : 'Far'} wins`
+          const endedPtNum = Math.max(1, nextTurn.pointNumber - 1);
+          const winText = nextTurn.lastPointWinnerSide
+            ? ` Point to ${sideName(nextTurn.lastPointWinnerSide)}.`
             : '';
-          const reason = nextTurn.lastPointReason || e.detail || 'Point ended';
-          appendTimelineEvent({
-            timestampSec: videoSec,
-            wallMs: wallNow,
-            pointNumber: nextTurn.pointNumber,
-            kind: e.reason === 'out' ? 'out' : 'point_end',
-            badge: e.reason === 'out' ? 'OUT' : 'POINT END',
-            detail: `${reason}${winnerLabel}`,
-            side: e.classification?.side,
-          });
+          if (e.reason === 'out') {
+            const dir = e.classification?.line === 'sideline' ? 'wide' : 'long';
+            const sideLbl = e.classification?.side ? ` on the ${e.classification.side} side` : '';
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'out',
+              badge: 'OUT',
+              detail: `Out — landed ${dir}${sideLbl}.${winText}`,
+              side: e.classification?.side,
+            });
+          } else if (e.mlOutcome === 'rally_out') {
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'out',
+              badge: 'OUT',
+              detail: `Shot went out.${winText}`,
+              side: e.classification?.side,
+            });
+          } else if (e.reason === 'net' || e.mlOutcome === 'rally_net') {
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'net',
+              badge: 'NET',
+              detail: `Into the net.${winText}`,
+              side: 'net',
+            });
+          } else if (e.reason === 'double_bounce') {
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'point_end',
+              badge: '2× BOUNCE',
+              detail: `Double bounce!${winText}`,
+              side: e.classification?.side,
+            });
+          } else if (e.reason === 'winner_no_return' || e.mlOutcome === 'winner') {
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'point_end',
+              badge: 'WINNER',
+              detail: `Winner — no return!${winText}`,
+              side: nextTurn.lastPointWinnerSide || e.classification?.side,
+            });
+          } else if (e.reason === 'own_side') {
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'fault',
+              badge: 'FAULT',
+              detail: `Missed shot into own court.${winText}`,
+              side: e.classification?.side,
+            });
+          } else {
+            appendTimelineEvent({
+              timestampSec: videoSec,
+              wallMs: wallNow,
+              pointNumber: endedPtNum,
+              kind: 'point_end',
+              badge: 'POINT END',
+              detail: `Rally ended.${winText}`,
+              side: e.classification?.side,
+            });
+          }
         }
       }
+
+      lastTurnPhaseRef.current = nextTurn.phase;
     };
 
     const applyTrackerResult = (
@@ -1357,20 +1441,7 @@ export default function TennisCoach({
           syncTurnTransitionAndLog(turnTrackerRef.current.lastEvents, hitTurn, evSec, wallNow);
           setMatchTurnState(hitTurn);
         }
-        if (wallNow - lastRacketLogAtRef.current >= 350) {
-          lastRacketLogAtRef.current = wallNow;
-          const tNow = hitTurn || turnTrackerRef.current.getState();
-          appendTimelineEvent({
-            timestampSec: evSec,
-            wallMs: wallNow,
-            pointNumber: tNow.pointNumber,
-            kind: 'racket',
-            badge: 'RACKET',
-            detail: `${res.racketHit.side === 'near' ? 'Near' : 'Far'} hit (${Math.round(res.racketHit.u)}, ${Math.round(res.racketHit.v)})`,
-            side: res.racketHit.side,
-            courtXY: [Math.round(res.racketHit.u), Math.round(res.racketHit.v)],
-          });
-        }
+        lastRacketLogAtRef.current = wallNow;
       }
       if (res.ball) {
         lastMotionAtRef.current = wallNow;
@@ -1457,20 +1528,7 @@ export default function TennisCoach({
           const isDeadBall =
             bounceEvents.length > 0 && bounceEvents.every((e) => e.type === 'dead_ball_ignored');
           const isDup = bounceEvents.some((e) => e.type === 'duplicate_bounce_ignored');
-          if (isDeadBall && !isDup) {
-            const sideLbl = ev.court_xy[1] < 50 ? 'far' : 'near';
-            appendTimelineEvent({
-              timestampSec: ev.timestamp_sec || evSec,
-              wallMs: wallNow,
-              pointNumber: nextTurn.pointNumber,
-              kind: 'dead_ball',
-              badge: `IDLE ${ev.call_label || 'IN'}`,
-              detail: `${sideLbl === 'near' ? 'Near' : 'Far'} bounce (${ev.court_xy[0]}, ${ev.court_xy[1]})${ev.margin ? ` • ${ev.margin}` : ''}`,
-              side: sideLbl,
-              courtXY: [ev.court_xy[0], ev.court_xy[1]],
-            });
-          }
-          // Keep dead-ball gating strictly for loud shouts & scoreboard points — ALWAYS mark every
+          // Keep dead-ball gating strictly for loud shouts, logs & scoreboard points — ALWAYS mark every
           // non-duplicate detected bounce on the 2D court map so IN/OUT is visible on every bounce!
           if (!isDup) {
             if (!isDeadBall) {
@@ -4385,16 +4443,36 @@ export default function TennisCoach({
 
                     <div className="live-playback-scrub">
                       <span className="live-scrub-time">{formatDuration(uploadCurrentSec)}</span>
-                      <input
-                        type="range"
-                        className="live-scrub-range"
-                        aria-label="Video timeline scrubber"
-                        min={0}
-                        max={Math.max(1, uploadDurationSec || 1)}
-                        step={0.25}
-                        value={Math.min(uploadCurrentSec, Math.max(1, uploadDurationSec || 1))}
-                        onChange={(e) => seekUploadedVideo(Number(e.target.value))}
-                      />
+                      <div className="live-scrub-track-wrap">
+                        {uploadDurationSec > 0 &&
+                          rallyTimelineEvents.map((ev) => {
+                            const pct = Math.max(1, Math.min(99, (ev.timestampSec / uploadDurationSec) * 100));
+                            return (
+                              <button
+                                key={ev.id}
+                                type="button"
+                                className={`live-scrub-pin is-${ev.kind}`}
+                                style={{ left: `${pct}%` }}
+                                title={`${formatDuration(ev.timestampSec)} · [${ev.badge}] P${ev.pointNumber} ${ev.detail}`}
+                                aria-label={`Jump to ${ev.badge} at ${formatDuration(ev.timestampSec)}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  seekUploadedVideo(Math.max(0, ev.timestampSec - 0.5));
+                                }}
+                              />
+                            );
+                          })}
+                        <input
+                          type="range"
+                          className="live-scrub-range"
+                          aria-label="Video timeline scrubber"
+                          min={0}
+                          max={Math.max(1, uploadDurationSec || 1)}
+                          step={0.25}
+                          value={Math.min(uploadCurrentSec, Math.max(1, uploadDurationSec || 1))}
+                          onChange={(e) => seekUploadedVideo(Number(e.target.value))}
+                        />
+                      </div>
                       <span className="live-scrub-time">
                         {uploadDurationSec > 0 ? formatDuration(uploadDurationSec) : '--:--'}
                       </span>

@@ -1151,7 +1151,7 @@ function RallyTimeSeries({
     <div className={`studio-ts-panel ${compact ? 'is-compact' : 'is-full'}`}>
       <div className="studio-ts-head">
         <span className="studio-ts-title">
-          Rally Time-Series ({events.length})
+          Match Commentary ({events.length})
         </span>
         <div className="studio-ts-actions">
           {events.length > 0 && (
@@ -1179,7 +1179,7 @@ function RallyTimeSeries({
       <div className="studio-ts-list">
         {newestFirst.length === 0 ? (
           <div className="studio-ts-empty">
-            Events will appear here with exact timestamps when each rally starts, bounces, hits racket/net, or ends.
+            Play-by-play commentary appears here as each serve, rally, fault, out, net, or winner happens.
           </div>
         ) : (
           newestFirst.map((ev) => (
@@ -1263,7 +1263,26 @@ export default function TennisVideoStudio({
   const [selectedBounceIdx, setSelectedBounceIdx] = useState<number>(0);
   const [framesOpen, setFramesOpen] = useState<boolean>(false);
   const [sampleFps, setSampleFps] = useState<1 | 2 | 4>(2);
+  const [floatingLogOpen, setFloatingLogOpen] = useState<boolean>(false);
+  const [floatPos, setFloatPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragStartRef = useRef<{ px: number; py: number; ox: number; oy: number } | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
+
+  const onFloatPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    dragStartRef.current = { px: e.clientX, py: e.clientY, ox: floatPos.x, oy: floatPos.y };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onFloatPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragStartRef.current;
+    if (!d) return;
+    const nx = Math.max(-24, Math.min(600, d.ox + (e.clientX - d.px)));
+    const ny = Math.max(-520, Math.min(60, d.oy + (e.clientY - d.py)));
+    setFloatPos({ x: nx, y: ny });
+  };
+  const onFloatPointerUp = () => {
+    dragStartRef.current = null;
+  };
 
   const inferredCam = useMemo(() => inferCameraOrientation2D(courtCalibration), [courtCalibration]);
   const activeOrientation: CourtOrientation2D = manualOrientation ?? inferredCam.orientation;
@@ -1543,6 +1562,14 @@ export default function TennisVideoStudio({
             >
               Timeline{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
             </button>
+            <button
+              type="button"
+              className={`live-fs-seg-btn ${floatingLogOpen ? 'is-active' : ''}`}
+              onClick={() => setFloatingLogOpen((v) => !v)}
+              title="Toggle floating commentary window"
+            >
+              💬 Log{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
+            </button>
             </div>
             <div className="live-fs-hud-right">{liveHudRight}</div>
         </div>
@@ -1585,6 +1612,14 @@ export default function TennisVideoStudio({
             </div>
 
             <div className="studio-header-right">
+              <button
+                type="button"
+                className={`studio-preview-toggle ${floatingLogOpen ? 'is-on' : ''}`}
+                onClick={() => setFloatingLogOpen((v) => !v)}
+                title="Toggle floating commentary window"
+              >
+                💬 Commentary{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
+              </button>
               {onChangeVideoPreviewMode && active && (
                 <button
                   type="button"
@@ -1834,6 +1869,23 @@ export default function TennisVideoStudio({
             className="studio-wave-playhead"
             style={{ left: `${Math.max(0, Math.min(100, progressRatio * 100))}%` }}
           />
+          {/* Clickable commentary pins right along the waveform */}
+          {timelineEvents.map((ev) => {
+            const pct = Math.max(1.5, Math.min(98.5, (ev.timestampSec / totalDur) * 100));
+            return (
+              <button
+                key={ev.id}
+                type="button"
+                className={`studio-wave-pin is-${ev.kind}`}
+                style={{ left: `${pct}%` }}
+                title={`${formatTimeSecTenths(ev.timestampSec)} · [${ev.badge}] P${ev.pointNumber} ${ev.detail}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onSeekTo) onSeekTo(Math.max(0, ev.timestampSec - 0.5));
+                }}
+              />
+            );
+          })}
           {/* Red fault/out markers right along the waveform */}
           {bounces
             .filter((b) => b.label === 'FAULT' || b.label === 'OUT')
@@ -1998,6 +2050,70 @@ export default function TennisVideoStudio({
 
           {footerNote && <div className="studio-footer-note">{footerNote}</div>}
         </>
+      )}
+
+      {!pipMode && floatingLogOpen && (
+        <aside
+          className="studio-floating-log"
+          style={{ transform: `translate(${floatPos.x}px, ${floatPos.y}px)` }}
+          aria-label="Floating match commentary"
+        >
+          <div
+            className="studio-floating-log-head"
+            onPointerDown={onFloatPointerDown}
+            onPointerMove={onFloatPointerMove}
+            onPointerUp={onFloatPointerUp}
+            onPointerCancel={onFloatPointerUp}
+          >
+            <span className="studio-floating-log-title">
+              💬 Commentary ({timelineEvents.length})
+            </span>
+            <div className="studio-ts-actions">
+              {onClearTimeline && timelineEvents.length > 0 && (
+                <button
+                  type="button"
+                  className="studio-orient-btn"
+                  onClick={onClearTimeline}
+                  title="Clear commentary"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                className="studio-orient-btn"
+                onClick={() => setFloatingLogOpen(false)}
+                aria-label="Close floating commentary"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+          <div className="studio-floating-log-body">
+            {timelineEvents.length === 0 ? (
+              <div className="studio-ts-empty">
+                No commentary yet — serves, rallies, faults, outs, nets, and winners will appear here.
+              </div>
+            ) : (
+              [...timelineEvents].reverse().map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  className={`studio-ts-row is-${ev.kind} ${onSeekTo ? 'is-clickable' : ''}`}
+                  onClick={() => {
+                    if (onSeekTo) onSeekTo(Math.max(0, ev.timestampSec - 0.5));
+                  }}
+                  title={onSeekTo ? `Jump to ${formatTimeSecTenths(ev.timestampSec)}` : ev.detail}
+                >
+                  <span className="studio-ts-time">{formatTimeSecTenths(ev.timestampSec)}</span>
+                  <span className={`studio-ts-badge is-${ev.kind}`}>{ev.badge}</span>
+                  <span className="studio-ts-pt">P{ev.pointNumber}</span>
+                  <span className="studio-ts-detail">{ev.detail}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </aside>
       )}
     </section>
   );

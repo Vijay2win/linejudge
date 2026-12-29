@@ -410,9 +410,7 @@ export class PointEngine {
    * Starts serve_flight immediately when between points or right after cooldown.
    */
   onServeLaunch(side: CourtHalf, u: number, ts: number): PointEvent[] {
-    if (this.phase !== 'between_points' && this.phase !== 'point_over') {
-      return [];
-    }
+    const outEvents: PointEvent[] = [];
     const wp = this.lastWorldPred && ts - this.lastWorldPred.ts <= 1800 ? this.lastWorldPred : null;
     if (
       wp &&
@@ -421,6 +419,20 @@ export class PointEngine {
         (wp.probs.dead >= 0.62 && wp.probs.in_play < 0.34 && wp.overheadServeSide !== side))
     ) {
       return [];
+    }
+    const staleServe =
+      this.phase === 'serve_flight' &&
+      ts - this.serveStartedAtMs >= 1600 &&
+      this.lastBounceAtMs < this.serveStartedAtMs;
+    const staleRally =
+      this.phase === 'rally' &&
+      this.lastBounceAtMs > 0 &&
+      ts - this.lastBounceAtMs >= 2200;
+    if (this.phase !== 'between_points' && this.phase !== 'point_over' && !staleServe && !staleRally) {
+      return [];
+    }
+    if (staleRally) {
+      outEvents.push(this.endPoint('rally_timeout', null, ts - 1, 'Rally ended (new overhead serve)'));
     }
     this.serverSide = side;
     if (!this.score && Math.abs(u - 50) >= 8) {
@@ -443,13 +455,12 @@ export class PointEngine {
     this.lastBallAtMs = ts;
     this.clearPrediction();
     this.updatedAtMs = ts;
-    return [
-      {
-        type: 'serve_started',
-        ts,
-        detail: `${side} overhead ${this.serveNumber === 1 ? '1st' : '2nd'} serve (${this.serveBox})`,
-      },
-    ];
+    outEvents.push({
+      type: 'serve_started',
+      ts,
+      detail: `${side === 'near' ? 'Near' : 'Far'} ${this.serveNumber === 1 ? '1st' : '2nd'} serve (${this.serveBox}) — overhead strike`,
+    });
+    return outEvents;
   }
 
   /** Sync serve box / server alternation from an external scoreboard. */

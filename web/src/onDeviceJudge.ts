@@ -3317,14 +3317,13 @@ export class OnDeviceLineJudge {
     let racketHit: { u: number; v: number; side: 'near' | 'far'; ts: number } | null = null;
     let serveLaunch: { side: 'near' | 'far'; u: number; ts: number } | null = null;
 
-    // Overhead serve toss + strike detector (near & far baselines)
-    if (
-      this.calibration.locked &&
-      this.calibration.quad &&
-      options.turnPhase !== 'in_rally' &&
-      options.turnPhase !== 'serving' &&
-      now - this.lastBounceAt > 900
-    ) {
+    // Overhead serve toss + strike detector (near & far baselines).
+    // Also allows catching a fresh overhead serve if a previous serve/rally went quiet.
+    const allowOverheadServeWatch =
+      (options.turnPhase !== 'in_rally' && options.turnPhase !== 'serving' && now - this.lastBounceAt > 900) ||
+      (options.turnPhase === 'serving' && now - this.lastBounceAt > 1800) ||
+      (options.turnPhase === 'in_rally' && now - this.lastBounceAt > 2600);
+    if (this.calibration.locked && this.calibration.quad && allowOverheadServeWatch) {
       const q = this.calibration.quad;
       if (this.armedServeToss && now - this.armedServeToss.armedAtMs > 1050) {
         this.armedServeToss = null;
@@ -3438,7 +3437,7 @@ export class OnDeviceLineJudge {
           };
         }
       }
-    } else if (options.turnPhase === 'in_rally' || options.turnPhase === 'serving') {
+    } else if (!allowOverheadServeWatch && (options.turnPhase === 'in_rally' || options.turnPhase === 'serving')) {
       this.tossTrack = [];
       this.armedServeToss = null;
     }
@@ -3836,7 +3835,27 @@ export class OnDeviceLineJudge {
         const inCourtEnvelope =
           projBounce.u >= -24 && projBounce.u <= 124 && projBounce.v >= -22 && projBounce.v <= 122;
 
-        if (inCourtEnvelope) {
+        // Pre-serve dribble suppression: ignore low bounces right next to a stationary baseline player
+        let isPreServeDribbleBounce = false;
+        if (
+          inCourtEnvelope &&
+          options.turnPhase !== 'in_rally' &&
+          (projBounce.v >= 80 || projBounce.v <= 20) &&
+          speedMph < 30
+        ) {
+          const awPlayers = this.playerDepth.getPlayers(now);
+          isPreServeDribbleBounce = awPlayers.some((p) => {
+            if (!(p.v >= 75 || p.v <= 25)) return false;
+            if ((p.speedMps ?? 0) >= 0.95 || p.overhead) return false;
+            const dM = Math.hypot(
+              ((projBounce.u - p.u) / 100) * 10.97,
+              ((projBounce.v - p.v) / 100) * 23.77
+            );
+            return dM <= 2.6;
+          });
+        }
+
+        if (inCourtEnvelope && !isPreServeDribbleBounce) {
           this.lastBounceAt = now;
           // Measure real-world shot travel distance in feet from previous hit/bounce anchor!
           if (this.lastGroundAnchor && now - this.lastGroundAnchor.ts < 4500) {

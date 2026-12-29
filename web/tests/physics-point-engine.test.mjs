@@ -535,3 +535,38 @@ test('far close call defers: margin inside inflated sigma is closeCall', () => {
   });
   assert.equal(cls2.closeCall, false, 'clear far out is decisive');
 });
+
+test('overhead serve starts fresh even when a previous rally went quiet (>=2.2s)', () => {
+  const e = new PointEngine({ serverSide: 'near' });
+  const srv = e.onServeLaunch('near', 65, 1000);
+  assert.equal(srv.length, 1);
+  assert.equal(srv[0].type, 'serve_started');
+  const box = courtMToUv({ x: -2, y: -3 });
+  e.onBounce(box.u, box.v, 1500);
+  assert.equal(e.getState().phase, 'rally');
+  // Too soon (1.0s after bounce): must NOT interrupt active rally
+  assert.equal(e.onServeLaunch('far', 35, 2500).length, 0);
+  // Stale quiet rally (2.5s after last bounce): new overhead serve closes old rally & starts fresh!
+  const fresh = e.onServeLaunch('far', 35, 4000);
+  assert.equal(fresh.length, 2);
+  assert.equal(fresh[0].type, 'point_end');
+  assert.equal(fresh[1].type, 'serve_started');
+  assert.equal(e.getState().phase, 'serve_flight');
+  assert.equal(e.getState().serverSide, 'far');
+  assert.equal(e.getState().rallyShots, 1);
+});
+
+test('pre-serve bounce next to server is suppressed by CourtWorldModel', () => {
+  const e = new PointEngine({ serverSide: 'near' });
+  e.setWorldPrediction({
+    ts: 1000,
+    state: 'pre_serve',
+    probs: { dead: 0.15, pre_serve: 0.78, in_play: 0.07 },
+    preServeBounceActive: true,
+    overheadServeSide: null,
+    features: [],
+  });
+  assert.equal(e.onServeLaunch('near', 62, 1200).length, 0);
+  assert.equal(e.onBall({ u: 62, v: 97, zM: 2.0, speedMps: 15, ts: 1300 }).length, 0);
+  assert.equal(e.getState().phase, 'between_points');
+});
