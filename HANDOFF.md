@@ -101,6 +101,11 @@ All paths live under `/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/c
     - **Unseen cross-match generalization (`scripts/eval-unseen-matches.mjs`, `240s` total)**:
       - `tennis_1798131074116` unseen 2nd half (`1440–2840s`, empty/post-match court, `calib=0.9301`, `>=2` players `13.8%`): **`0` false starts, `0` false bounces, `0` false nets, `0` false OUTs, `0` false FAULTs**.
       - `tennis_1798141149062` unseen evening match (`1920×1086`, `80–1000s`, `calib=0.9375`, `excludeBoxes=2`, `>=2` players **`100.0%`**, WASB hit rate **`73.4%`**): `useWM=true` kept **`6/6` real `serve_started`**, cut spurious `rally_confirmed` **`4 → 2`** (`starts: 10 → 8`), cut false faults **`3 → 1` (-67%)**, `bounces: 35` (`far=17, near=18`), `nets: 2`, `outs: 0`.
+  - **Clean Match Commentary, Draggable Floating Window, Timeline Pins & Fresh Overhead Serve Reset (`c463fa7`)**:
+    - Removed noisy `RACKET`, `IDLE`, mid-rally `bounce_in`, and `Racket hit` rows from the play-by-play log; rewrote `syncTurnTransitionAndLog` as natural sports commentary (`SERVE`, `RALLY`, `FAULT`, `DBL FAULT`, `LET`, `OUT`, `NET`, `2× BOUNCE`, `WINNER`, `POINT END`) with fixed point numbers (`endedPtNum = pointNumber - 1`).
+    - Added a draggable glassmorphic **💬 Commentary** floating window in `TennisVideoStudio.tsx` (`+` toggle in both HUD and normal header) and clickable color-coded timeline pins on BOTH the video scrubber (`live-scrub-pin`) and waveform bar (`studio-wave-pin`).
+    - Enabled fresh overhead serve starts even after quiet/stale serves (`>=1.6s`) or quiet rallies (`>=2.2s`), and suppressed baseline pre-serve dribble bounces (`<=2.6m` from stationary baseline player).
+    - Verified: `serve_started: 39 → 41`, `false_early_end: 15 → 14`, dead-ball false FAULTs **`3 → 2`**, false starts **`5`**, false OUTs **`0`**, `physics-point-engine.test.mjs` **27/27 PASS**.
 - **Overhead-serve filter & 3-class ML outcome classifier (`web/src/rallyOutcomeModel.ts` + `scripts/train-rally-classifier.mjs`)**:
   - Full 23-min continuous (`0..1393s`, 56 GT rallies, TrackNetV2 baseline): overhead serve FPs **`19 → 5` (-74%)**, total FPs **`24 → 10` (-58%)**, emitted segments **`95 → 72`**, continuous recall **`47/56`**.
   - Wired into `MatchTurnTracker` to refine **only** uncertain `rally_timeout` endings (`confidence >= 0.42`).
