@@ -455,6 +455,238 @@
       z-index: 50;
     }
     .toast.show { opacity: 1; }
+
+    /* Mode switcher & guided Review Queue */
+    .mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    .mode-tab {
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .mode-tab:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .mode-tab.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+    }
+    .rev-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rev-counter {
+      font-weight: 800;
+      font-size: 14px;
+      color: #f8fafc;
+    }
+    .rev-progress {
+      height: 7px;
+      border-radius: 999px;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      margin: 8px 0 10px;
+    }
+    .rev-progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #38bdf8, #22c55e);
+      transition: width 0.2s ease;
+      width: 0%;
+    }
+    .rev-nav-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .rev-overlap {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 9px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: #fde68a;
+    }
+    .rev-summary {
+      background: #0d1320;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .rev-summary-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #93c5fd;
+    }
+    .rev-headline {
+      font-size: 15px;
+      font-weight: 800;
+      color: #f8fafc;
+      line-height: 1.35;
+      margin-bottom: 4px;
+    }
+    .rev-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .rev-prompt-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #e2e8f0;
+      text-align: center;
+      margin-bottom: 8px;
+    }
+    .rev-decision-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .btn.big-good {
+      background: #15803d;
+      border-color: #22c55e;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 800;
+      padding: 14px 12px;
+      justify-content: center;
+      border-radius: 10px;
+    }
+    .btn.big-good:hover { background: #16a34a; }
+    .btn.big-bad {
+      background: rgba(239, 68, 68, 0.2);
+      border-color: #f87171;
+      color: #fee2e2;
+      font-size: 15px;
+      font-weight: 800;
+      padding: 14px 12px;
+      justify-content: center;
+      border-radius: 10px;
+    }
+    .btn.big-bad:hover { background: rgba(239, 68, 68, 0.34); }
+    .rev-sub-actions {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 9px;
+      flex-wrap: wrap;
+    }
+    .rev-fix-panel {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .rev-step-label {
+      font-size: 11.5px;
+      font-weight: 800;
+      color: #e2e8f0;
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rev-nudge-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+    }
+    .rev-nudge-tag {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      min-width: 36px;
+    }
+    .rev-nudge-time {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+      font-size: 12.5px;
+      color: #f8fafc;
+      min-width: 58px;
+    }
+    .rev-nudge-row .btn.sm {
+      padding: 3px 6px;
+      font-size: 11px;
+    }
+    details.rev-more {
+      background: #0d1320;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 9px;
+    }
+    details.rev-more > summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      color: #93c5fd;
+      list-style: none;
+    }
+    details.rev-more > summary::-webkit-details-marker { display: none; }
+    .rev-more-body {
+      margin-top: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .rev-done {
+      text-align: center;
+      padding: 22px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .rev-keys-hint {
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
@@ -541,8 +773,177 @@
       </div>
     </div>
 
-    <!-- Right: Annotation Form + Saved List -->
+    <!-- Right: Review Queue + Classic Manual Editor -->
     <div class="side-col">
+      <div class="mode-tabs" id="modeTabs">
+        <button type="button" class="mode-tab active" data-mode="review" id="tabReviewBtn">✨ Review Drafts (0)</button>
+        <button type="button" class="mode-tab" data-mode="manual" id="tabManualBtn">📝 Manual / All</button>
+      </div>
+
+      <!-- Guided Review Queue Mode -->
+      <div id="reviewPanel" class="card">
+        <div id="revActiveBody">
+          <div class="rev-head-row">
+            <span id="revCounter" class="rev-counter">Draft 0 of 0</span>
+            <span id="revProgressText" class="muted" style="font-size:12px;">0 verified · 0 left</span>
+          </div>
+          <div class="rev-progress"><div id="revProgressFill" class="rev-progress-fill"></div></div>
+
+          <div class="rev-nav-row">
+            <button id="revPrevBtn" type="button" class="btn sm">← Prev</button>
+            <button id="revSkipBtnTop" type="button" class="btn sm">Skip →</button>
+            <button id="revUndoBtn" type="button" class="btn sm" style="margin-left:auto;" disabled>↩ Undo [Z]</button>
+          </div>
+
+          <div id="revBulkOverlap" class="rev-overlap hidden">
+            <span id="revBulkOverlapText">⚠️ 0 drafts overlap rallies you already verified</span>
+            <button id="revCleanOverlapsBtn" type="button" class="btn sm danger">Remove duplicates</button>
+          </div>
+
+          <div id="revOverlapWarn" class="rev-overlap hidden">
+            <span id="revOverlapWarnText">⚠️ Overlaps a verified rally</span>
+            <button id="revDeleteDupBtn" type="button" class="btn sm danger">Delete Duplicate</button>
+          </div>
+
+          <div id="revSummary" class="rev-summary">
+            <div class="rev-summary-top">
+              <span id="revWindowText">--:--.- → --:--.- (0.0s)</span>
+              <button id="revReplayBtn" type="button" class="btn sm">↻ Replay Clip [R]</button>
+            </div>
+            <div id="revHeadline" class="rev-headline">Loading drafts…</div>
+            <div id="revSub" class="rev-sub"></div>
+          </div>
+
+          <div id="revQuestionBox">
+            <div class="rev-prompt-title">Is this rally accurate?</div>
+            <div class="rev-decision-grid">
+              <button id="revGoodBtn" type="button" class="btn big-good">👍 Good [Y]</button>
+              <button id="revBadBtn" type="button" class="btn big-bad">👎 Bad — Fix [N]</button>
+            </div>
+            <div class="rev-sub-actions">
+              <button id="revNotRallyBtn" type="button" class="btn sm danger">🗑️ Not a rally (Delete) [X]</button>
+              <button id="revSkipBtn" type="button" class="btn sm">Skip → [K]</button>
+            </div>
+            <div class="rev-keys-hint">
+              Keys: <kbd>Y</kbd> Good · <kbd>N</kbd> Bad · <kbd>X</kbd> Delete · <kbd>K</kbd> Skip · <kbd>R</kbd> Replay · <kbd>Z</kbd> Undo
+            </div>
+          </div>
+
+          <div id="revFixPanel" class="rev-fix-panel hidden">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13px;color:#fcd34d;">What was wrong? Fix &amp; save</strong>
+              <button id="revFixDeleteBtn" type="button" class="btn sm danger">🚫 Actually, Not a Rally (Delete)</button>
+            </div>
+
+            <div>
+              <div class="rev-step-label">
+                <span>1. Timing (optional)</span>
+                <button id="revPreviewFixBtn" type="button" class="btn sm">▶ Preview Clip</button>
+              </div>
+              <div class="rev-nudge-row">
+                <span class="rev-nudge-tag">Start</span>
+                <span id="revStartVal" class="rev-nudge-time">--:--.-</span>
+                <button type="button" class="btn sm" data-nudge="start:-1">-1s</button>
+                <button type="button" class="btn sm" data-nudge="start:-0.5">-0.5s</button>
+                <button type="button" class="btn sm primary" id="revSetStartNow">Set = Now [I]</button>
+                <button type="button" class="btn sm" data-nudge="start:0.5">+0.5s</button>
+                <button type="button" class="btn sm" data-nudge="start:1">+1s</button>
+              </div>
+              <div class="rev-nudge-row">
+                <span class="rev-nudge-tag">End</span>
+                <span id="revEndVal" class="rev-nudge-time">--:--.-</span>
+                <button type="button" class="btn sm" data-nudge="end:-1">-1s</button>
+                <button type="button" class="btn sm" data-nudge="end:-0.5">-0.5s</button>
+                <button type="button" class="btn sm primary" id="revSetEndNow">Set = Now [O]</button>
+                <button type="button" class="btn sm" data-nudge="end:0.5">+0.5s</button>
+                <button type="button" class="btn sm" data-nudge="end:1">+1s</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="rev-step-label"><span>2. How did the point actually end?</span></div>
+              <div id="revOutcomeGrid" class="outcome-grid"></div>
+            </div>
+
+            <div>
+              <div class="rev-step-label"><span id="revBySideLabel">3. Who made the fault / error?</span></div>
+              <div id="revBySidePills" class="pill-row">
+                <button type="button" class="pill" data-val="near" style="flex:1;">Near Side</button>
+                <button type="button" class="pill" data-val="far" style="flex:1;">Far Side</button>
+                <button type="button" class="pill" data-val="unknown">Unclear</button>
+              </div>
+              <div class="ctx-grid" style="margin-top:8px;">
+                <div>
+                  <div class="ctx-label">Server Side</div>
+                  <div id="revServerPills" class="pill-row">
+                    <button type="button" class="pill" data-val="near">Near</button>
+                    <button type="button" class="pill" data-val="far">Far</button>
+                    <button type="button" class="pill" data-val="unknown">?</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="ctx-label">Serve #</div>
+                  <div id="revServeNumPills" class="pill-row">
+                    <button type="button" class="pill" data-val="1">1st</button>
+                    <button type="button" class="pill" data-val="2">2nd</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <details class="rev-more">
+              <summary>▸ More details (court mode, serve box, winner override, notes)</summary>
+              <div class="rev-more-body">
+                <div class="ctx-grid">
+                  <div>
+                    <div class="ctx-label">Court Mode</div>
+                    <div id="revCourtModePills" class="pill-row">
+                      <button type="button" class="pill" data-val="doubles">Doubles</button>
+                      <button type="button" class="pill" data-val="singles">Singles</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="ctx-label">Serve Box</div>
+                    <div id="revServeBoxPills" class="pill-row">
+                      <button type="button" class="pill" data-val="deuce">Deuce</button>
+                      <button type="button" class="pill" data-val="ad">Ad</button>
+                      <button type="button" class="pill" data-val="unknown">?</button>
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <div class="ctx-label">Winner Override</div>
+                  <select id="revWinnerOverride">
+                    <option value="auto">Auto winner</option>
+                    <option value="near">Winner: Near</option>
+                    <option value="far">Winner: Far</option>
+                    <option value="none">No winner (let/replay)</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="ctx-label">Notes</div>
+                  <textarea id="revNotesInput" placeholder="What happened? e.g. serve clipped net, landed inside far baseline…"></textarea>
+                </div>
+              </div>
+            </details>
+
+            <div class="row" style="justify-content:space-between;">
+              <button id="revCancelFixBtn" type="button" class="btn">Cancel [Esc]</button>
+              <button id="revSaveFixBtn" type="button" class="btn success">✅ Save Fix &amp; Next → [S]</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="revDoneBox" class="rev-done hidden">
+          <div style="font-size:32px;">🎉</div>
+          <div style="font-size:16px;font-weight:800;">All AI drafts reviewed!</div>
+          <div id="revDoneSummary" class="muted">You have 0 verified rallies ready for training.</div>
+          <button id="revDoneManualBtn" type="button" class="btn primary">Open Manual / All List</button>
+        </div>
+      </div>
+
+      <!-- Classic Manual Form + Saved List -->
+      <div id="manualPanel" class="side-col">
       <div class="card">
         <div class="section-title">
           <span id="formTitle">New Rally Annotation</span>
@@ -669,6 +1070,7 @@
           <div class="muted" style="font-size:12px;">No rallies annotated yet. Mark Start [I], End [O], pick outcome &amp; side, then hit Save [S].</div>
         </div>
       </div>
+      </div>
     </div>
   </main>
 </div>
@@ -714,8 +1116,92 @@
   let loopEnabled = false;
   let editingId = null;
   let listFilter = 'all';
+  let uiMode = 'manual';
+  let reviewIdx = 0;
+  let reviewBadOpen = false;
+  let reviewEdit = null;
+  let undoStack = [];
+  let didInitialReviewSeek = false;
 
   let draft = makeEmptyDraft();
+
+  function isDraftRally(r) {
+    return Boolean(r && r.source === 'auto_draft' && !r.verified);
+  }
+
+  function getDrafts() {
+    return [...state.rallies].sort((a, b) => a.start_sec - b.start_sec).filter(isDraftRally);
+  }
+
+  function getVerifiedRallies() {
+    return [...state.rallies].sort((a, b) => a.start_sec - b.start_sec).filter((r) => !isDraftRally(r));
+  }
+
+  function findVerifiedOverlap(r) {
+    if (!r) return null;
+    const verified = getVerifiedRallies();
+    for (const v of verified) {
+      if (v.id === r.id) continue;
+      if (r.start_sec < v.end_sec - 0.1 && r.end_sec > v.start_sec + 0.1) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  function cloneRallies(list) {
+    return JSON.parse(JSON.stringify(list));
+  }
+
+  function pushUndo(label) {
+    undoStack.push({
+      rallies: cloneRallies(state.rallies),
+      reviewIdx,
+      label,
+    });
+    if (undoStack.length > 30) undoStack.shift();
+  }
+
+  function capSide(s) {
+    if (s === 'near') return 'Near';
+    if (s === 'far') return 'Far';
+    return 'Unclear';
+  }
+
+  function getCurrentDraftObj() {
+    const drafts = getDrafts();
+    if (drafts.length === 0) return null;
+    const idx = Math.max(0, Math.min(drafts.length - 1, reviewIdx));
+    reviewIdx = idx;
+    return drafts[idx];
+  }
+
+  function getActiveHighlightRange() {
+    if (uiMode === 'review') {
+      const target = reviewBadOpen && reviewEdit ? reviewEdit : getCurrentDraftObj();
+      if (target && Number.isFinite(target.start_sec) && Number.isFinite(target.end_sec) && target.end_sec > target.start_sec) {
+        return { start: target.start_sec, end: target.end_sec };
+      }
+      return null;
+    }
+    if (draft.start_sec !== null && draft.end_sec !== null && draft.end_sec > draft.start_sec) {
+      return { start: draft.start_sec, end: draft.end_sec };
+    }
+    return null;
+  }
+
+  function getActiveLoopRange() {
+    const h = getActiveHighlightRange();
+    if (!h) return null;
+    if (uiMode === 'review') {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+      return {
+        start: Math.max(0, h.start - 0.4),
+        end: Math.min(dur, h.end + 0.4),
+      };
+    }
+    return h;
+  }
 
   function makeEmptyDraft() {
     return {
@@ -776,6 +1262,24 @@
         syncForm();
       });
       grid.appendChild(btn);
+    }
+
+    const rGrid = $('revOutcomeGrid');
+    if (rGrid) {
+      rGrid.innerHTML = '';
+      for (const o of OUTCOMES) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `pill ${o.cat}`;
+        btn.dataset.val = o.id;
+        btn.textContent = o.label;
+        btn.addEventListener('click', () => {
+          if (!reviewEdit) return;
+          reviewEdit.outcome = o.id;
+          renderReviewFixPanel();
+        });
+        rGrid.appendChild(btn);
+      }
     }
   }
 
@@ -915,9 +1419,10 @@
         timeline.appendChild(seg);
       }
 
-      if (draft.start_sec !== null && draft.end_sec !== null && draft.end_sec > draft.start_sec) {
-        const l = Math.max(0, Math.min(100, (draft.start_sec / dur) * 100));
-        const w = Math.max(0.3, Math.min(100 - l, ((draft.end_sec - draft.start_sec) / dur) * 100));
+      const hl = getActiveHighlightRange();
+      if (hl) {
+        const l = Math.max(0, Math.min(100, (hl.start / dur) * 100));
+        const w = Math.max(0.3, Math.min(100 - l, ((hl.end - hl.start) / dur) * 100));
         tlDraft.style.display = 'block';
         tlDraft.style.left = `${l}%`;
         tlDraft.style.width = `${w}%`;
@@ -928,6 +1433,289 @@
     } else {
       tlDraft.style.display = 'none';
       tlHead.style.left = '0%';
+    }
+  }
+
+  function setUiMode(mode, opts = {}) {
+    uiMode = mode === 'review' ? 'review' : 'manual';
+    $('tabReviewBtn').classList.toggle('active', uiMode === 'review');
+    $('tabManualBtn').classList.toggle('active', uiMode === 'manual');
+    $('reviewPanel').classList.toggle('hidden', uiMode !== 'review');
+    $('manualPanel').classList.toggle('hidden', uiMode !== 'manual');
+    renderReviewPanel();
+    renderTimeline();
+    if (uiMode === 'review' && opts.loadClip) {
+      loadCurrentReviewClip({ autoplay: opts.autoplay !== false });
+    }
+  }
+
+  function renderReviewFixPanel() {
+    const panel = $('revFixPanel');
+    const qBox = $('revQuestionBox');
+    if (!reviewBadOpen || !reviewEdit) {
+      panel.classList.add('hidden');
+      qBox.classList.remove('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    qBox.classList.add('hidden');
+
+    $('revStartVal').textContent = fmtTime(reviewEdit.start_sec);
+    $('revEndVal').textContent = fmtTime(reviewEdit.end_sec);
+    setActivePills('revOutcomeGrid', reviewEdit.outcome);
+    $('revBySideLabel').textContent =
+      reviewEdit.outcome === 'winner'
+        ? '3. Who hit the winner?'
+        : '3. Who made the fault / error?';
+    setActivePills('revBySidePills', reviewEdit.by_side);
+    setActivePills('revServerPills', reviewEdit.server_side);
+    setActivePills('revServeNumPills', reviewEdit.serve_number);
+    setActivePills('revCourtModePills', reviewEdit.court_mode);
+    setActivePills('revServeBoxPills', reviewEdit.serve_box);
+    $('revWinnerOverride').value = reviewEdit.winner_override || 'auto';
+    $('revNotesInput').value = reviewEdit.notes || '';
+    renderTimeline();
+  }
+
+  function renderReviewPanel() {
+    const drafts = getDrafts();
+    const verified = getVerifiedRallies();
+    $('tabReviewBtn').textContent = `✨ Review Drafts (${drafts.length})`;
+    $('revUndoBtn').disabled = undoStack.length === 0;
+
+    if (drafts.length === 0) {
+      $('revActiveBody').classList.add('hidden');
+      $('revDoneBox').classList.remove('hidden');
+      $('revDoneSummary').textContent = `You have ${verified.length} verified rallies ready for training.`;
+      return;
+    }
+
+    $('revActiveBody').classList.remove('hidden');
+    $('revDoneBox').classList.add('hidden');
+
+    reviewIdx = Math.max(0, Math.min(drafts.length - 1, reviewIdx));
+    const cur = drafts[reviewIdx];
+    const total = verified.length + drafts.length;
+    const pct = total > 0 ? Math.round((verified.length / total) * 100) : 0;
+
+    $('revCounter').textContent = `Draft ${reviewIdx + 1} of ${drafts.length}`;
+    $('revProgressText').textContent = `${verified.length} verified · ${drafts.length} left`;
+    $('revProgressFill').style.width = `${pct}%`;
+
+    const allOverlaps = drafts.filter((d) => findVerifiedOverlap(d) !== null);
+    if (allOverlaps.length > 0) {
+      $('revBulkOverlap').classList.remove('hidden');
+      $('revBulkOverlapText').textContent = `⚠️ ${allOverlaps.length} draft${allOverlaps.length === 1 ? '' : 's'} overlap rallies you already verified`;
+      $('revCleanOverlapsBtn').textContent = `Remove ${allOverlaps.length} duplicate${allOverlaps.length === 1 ? '' : 's'}`;
+    } else {
+      $('revBulkOverlap').classList.add('hidden');
+    }
+
+    const curOverlap = findVerifiedOverlap(cur);
+    if (curOverlap) {
+      const oMeta = OUTCOME_MAP[curOverlap.outcome] || { label: curOverlap.outcome || 'rally' };
+      $('revOverlapWarn').classList.remove('hidden');
+      $('revOverlapWarnText').textContent = `⚠️ Overlaps your verified rally ${fmtTime(curOverlap.start_sec)} → ${fmtTime(curOverlap.end_sec)} (${oMeta.label})`;
+    } else {
+      $('revOverlapWarn').classList.add('hidden');
+    }
+
+    const durSec = Math.max(0, (cur.end_sec || 0) - (cur.start_sec || 0));
+    $('revWindowText').textContent = `${fmtTime(cur.start_sec)} → ${fmtTime(cur.end_sec)} · ${durSec.toFixed(1)}s`;
+    const meta = OUTCOME_MAP[cur.outcome] || { label: cur.outcome || 'Unknown outcome' };
+    const srvTxt = `${capSide(cur.server_side)} ${cur.serve_number === 2 ? '2nd' : '1st'} Serve`;
+    const byTxt = cur.by_side && cur.by_side !== 'unknown' ? ` (by ${capSide(cur.by_side)})` : '';
+    $('revHeadline').textContent = `${srvTxt} → ${meta.label}${byTxt}`;
+
+    const parts = [];
+    if (cur.winner_side) parts.push(`Winner: ${capSide(cur.winner_side)}`);
+    if (Array.isArray(cur.bounces) && cur.bounces.length > 0) {
+      parts.push(`${cur.bounces.length} bounce${cur.bounces.length === 1 ? '' : 's'}`);
+    }
+    if (cur.court_mode) parts.push(cur.court_mode);
+    if (cur.notes) parts.push(cur.notes);
+    $('revSub').textContent = parts.join(' · ') || 'Watch the clip and mark Good or Bad';
+
+    renderReviewFixPanel();
+    renderTimeline();
+  }
+
+  function loadCurrentReviewClip(opts = {}) {
+    const cur = getCurrentDraftObj();
+    if (!cur) return;
+    const autoplay = opts.autoplay !== false;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+    const padStart = Math.max(0, Math.min(dur, cur.start_sec - 0.4));
+    loopEnabled = true;
+    $('loopBtn').classList.add('active');
+    seekTo(padStart);
+    if (autoplay) {
+      video.play().catch(() => {});
+    }
+  }
+
+  async function approveCurrentDraft() {
+    const cur = getCurrentDraftObj();
+    if (!cur) return;
+    pushUndo('Mark Good');
+    const idx = state.rallies.findIndex((r) => r.id === cur.id);
+    if (idx < 0) return;
+    state.rallies[idx] = {
+      ...state.rallies[idx],
+      source: 'human',
+      verified: true,
+      updated_at: new Date().toISOString(),
+    };
+    reviewBadOpen = false;
+    reviewEdit = null;
+    const rem = getDrafts().length;
+    if (reviewIdx >= rem) reviewIdx = Math.max(0, rem - 1);
+    renderRallyList();
+    renderReviewPanel();
+    const ok = await persistAnnotations();
+    if (ok) {
+      toast('✓ Marked Good!');
+      loadCurrentReviewClip({ autoplay: true });
+    }
+  }
+
+  async function deleteCurrentDraft(toastMsg = 'Removed draft (Undo available)') {
+    const cur = getCurrentDraftObj();
+    if (!cur) return;
+    pushUndo('Delete Draft');
+    state.rallies = state.rallies.filter((r) => r.id !== cur.id);
+    reviewBadOpen = false;
+    reviewEdit = null;
+    const rem = getDrafts().length;
+    if (reviewIdx >= rem) reviewIdx = Math.max(0, rem - 1);
+    renderRallyList();
+    renderReviewPanel();
+    const ok = await persistAnnotations();
+    if (ok) {
+      toast(toastMsg);
+      loadCurrentReviewClip({ autoplay: true });
+    }
+  }
+
+  function openBadFixPanel() {
+    const cur = getCurrentDraftObj();
+    if (!cur) return;
+    const autoWin = deriveWinner(cur.outcome, cur.by_side, 'auto');
+    let override = 'auto';
+    if (cur.outcome !== 'let' && cur.outcome !== 'other' && cur.winner_side !== autoWin) {
+      override = cur.winner_side === 'near' || cur.winner_side === 'far' ? cur.winner_side : 'none';
+    }
+    reviewEdit = {
+      id: cur.id,
+      video_file: cur.video_file || currentVideoName || 'unknown',
+      start_sec: cur.start_sec,
+      end_sec: cur.end_sec,
+      court_mode: cur.court_mode || 'doubles',
+      server_side: cur.server_side || 'unknown',
+      serve_number: cur.serve_number || 1,
+      serve_box: cur.serve_box || 'unknown',
+      outcome: cur.outcome || null,
+      by_side: cur.by_side || 'unknown',
+      winner_override: override,
+      bounces: Array.isArray(cur.bounces) ? cur.bounces.map((b) => ({ ...b })) : [],
+      notes: cur.notes || '',
+    };
+    reviewBadOpen = true;
+    renderReviewFixPanel();
+  }
+
+  function closeBadFixPanel() {
+    reviewBadOpen = false;
+    reviewEdit = null;
+    renderReviewFixPanel();
+  }
+
+  async function saveBadFix() {
+    if (!reviewEdit) return;
+    if (reviewEdit.start_sec === null || reviewEdit.end_sec === null || reviewEdit.end_sec <= reviewEdit.start_sec) {
+      toast('End time must be after Start time');
+      return;
+    }
+    if (!reviewEdit.outcome) {
+      toast('Pick how the point actually ended');
+      return;
+    }
+    if (!reviewEdit.by_side) {
+      toast('Pick who made the fault / winner');
+      return;
+    }
+    pushUndo('Fix Draft');
+    const idx = state.rallies.findIndex((r) => r.id === reviewEdit.id);
+    if (idx < 0) return;
+    const updated = {
+      ...state.rallies[idx],
+      video_file: reviewEdit.video_file || currentVideoName || 'unknown',
+      start_sec: round1(reviewEdit.start_sec),
+      end_sec: round1(reviewEdit.end_sec),
+      court_mode: reviewEdit.court_mode,
+      server_side: reviewEdit.server_side,
+      serve_number: reviewEdit.serve_number,
+      serve_box: reviewEdit.serve_box,
+      outcome: reviewEdit.outcome,
+      by_side: reviewEdit.by_side,
+      winner_side: deriveWinner(reviewEdit.outcome, reviewEdit.by_side, reviewEdit.winner_override),
+      bounces: [...reviewEdit.bounces]
+        .sort((a, b) => a.ts_sec - b.ts_sec)
+        .map((b) => ({ ts_sec: round1(b.ts_sec), side: b.side, call: b.call })),
+      notes: (reviewEdit.notes || '').trim(),
+      source: 'human',
+      verified: true,
+      updated_at: new Date().toISOString(),
+    };
+    state.rallies[idx] = updated;
+    reviewBadOpen = false;
+    reviewEdit = null;
+    const rem = getDrafts().length;
+    if (reviewIdx >= rem) reviewIdx = Math.max(0, rem - 1);
+    renderRallyList();
+    renderReviewPanel();
+    const ok = await persistAnnotations();
+    if (ok) {
+      toast('✓ Fix saved!');
+      loadCurrentReviewClip({ autoplay: true });
+    }
+  }
+
+  async function cleanOverlappingDrafts() {
+    const overlapIds = new Set(
+      getDrafts()
+        .filter((d) => findVerifiedOverlap(d) !== null)
+        .map((d) => d.id)
+    );
+    if (overlapIds.size === 0) return;
+    pushUndo(`Remove ${overlapIds.size} duplicates`);
+    state.rallies = state.rallies.filter((r) => !overlapIds.has(r.id));
+    reviewBadOpen = false;
+    reviewEdit = null;
+    const rem = getDrafts().length;
+    if (reviewIdx >= rem) reviewIdx = Math.max(0, rem - 1);
+    renderRallyList();
+    renderReviewPanel();
+    const ok = await persistAnnotations();
+    if (ok) {
+      toast(`Removed ${overlapIds.size} duplicate draft${overlapIds.size === 1 ? '' : 's'}`);
+      loadCurrentReviewClip({ autoplay: false });
+    }
+  }
+
+  async function undoLastReviewAction() {
+    if (undoStack.length === 0) return;
+    const snap = undoStack.pop();
+    state.rallies = snap.rallies;
+    reviewIdx = snap.reviewIdx;
+    reviewBadOpen = false;
+    reviewEdit = null;
+    renderRallyList();
+    renderReviewPanel();
+    const ok = await persistAnnotations();
+    if (ok) {
+      toast(`↩ Undid: ${snap.label}`);
+      loadCurrentReviewClip({ autoplay: false });
     }
   }
 
@@ -1218,9 +2006,10 @@
     if (dur > 0) {
       tlHead.style.left = `${Math.max(0, Math.min(100, (t / dur) * 100))}%`;
     }
-    if (loopEnabled && draft.start_sec !== null && draft.end_sec !== null && draft.end_sec > draft.start_sec) {
-      if (t >= draft.end_sec) {
-        video.currentTime = draft.start_sec;
+    if (loopEnabled) {
+      const lr = getActiveLoopRange();
+      if (lr && lr.end > lr.start && t >= lr.end) {
+        video.currentTime = lr.start;
       }
     }
   }
@@ -1231,6 +2020,10 @@
     $('videoEmpty').classList.add('hidden');
     renderTimeline();
     updateTimecode();
+    if (uiMode === 'review' && !didInitialReviewSeek && getDrafts().length > 0) {
+      didInitialReviewSeek = true;
+      loadCurrentReviewClip({ autoplay: true });
+    }
   });
   video.addEventListener('error', () => {
     $('videoEmpty').classList.remove('hidden');
@@ -1335,7 +2128,8 @@
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
-      saveDraft();
+      if (uiMode === 'review' && reviewBadOpen) saveBadFix();
+      else saveDraft();
       return;
     }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1345,19 +2139,78 @@
       e.preventDefault();
       if (video.paused) video.play().catch(() => {});
       else video.pause();
-    } else if (e.key === 'ArrowLeft' || k === ',') {
+      return;
+    }
+    if (e.key === 'ArrowLeft' || k === ',') {
       e.preventDefault();
       stepBy(e.shiftKey ? -1.0 : -0.1);
-    } else if (e.key === 'ArrowRight' || k === '.') {
+      return;
+    }
+    if (e.key === 'ArrowRight' || k === '.') {
       e.preventDefault();
       stepBy(e.shiftKey ? 1.0 : 0.1);
-    } else if (k === 'j') {
+      return;
+    }
+    if (k === 'j') {
       e.preventDefault();
       seekTo(video.currentTime - 5);
-    } else if (k === 'l') {
+      return;
+    }
+    if (k === 'l') {
       e.preventDefault();
       seekTo(video.currentTime + 5);
-    } else if (k === 'i') {
+      return;
+    }
+
+    if (uiMode === 'review') {
+      if (!reviewBadOpen) {
+        if (k === 'y' || e.key === 'Enter') {
+          e.preventDefault();
+          approveCurrentDraft();
+        } else if (k === 'n') {
+          e.preventDefault();
+          openBadFixPanel();
+        } else if (k === 'x' || e.key === 'Backspace') {
+          e.preventDefault();
+          deleteCurrentDraft();
+        } else if (k === 'k') {
+          e.preventDefault();
+          const drafts = getDrafts();
+          if (drafts.length > 0) {
+            reviewIdx = (reviewIdx + 1) % drafts.length;
+            renderReviewPanel();
+            loadCurrentReviewClip({ autoplay: true });
+          }
+        } else if (k === 'z') {
+          e.preventDefault();
+          undoLastReviewAction();
+        } else if (k === 'r') {
+          e.preventDefault();
+          loadCurrentReviewClip({ autoplay: true });
+        }
+      } else {
+        if (k === 'i' && reviewEdit) {
+          e.preventDefault();
+          reviewEdit.start_sec = round1(video.currentTime || 0);
+          renderReviewFixPanel();
+          toast(`Start set to ${fmtTime(reviewEdit.start_sec)}`);
+        } else if (k === 'o' && reviewEdit) {
+          e.preventDefault();
+          reviewEdit.end_sec = round1(video.currentTime || 0);
+          renderReviewFixPanel();
+          toast(`End set to ${fmtTime(reviewEdit.end_sec)}`);
+        } else if (k === 's') {
+          e.preventDefault();
+          saveBadFix();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeBadFixPanel();
+        }
+      }
+      return;
+    }
+
+    if (k === 'i') {
       e.preventDefault();
       draft.start_sec = round1(video.currentTime || 0);
       syncForm();
@@ -1387,6 +2240,100 @@
     }
   });
 
+  // Review Queue controls
+  $('tabReviewBtn').addEventListener('click', () => setUiMode('review', { loadClip: true, autoplay: true }));
+  $('tabManualBtn').addEventListener('click', () => setUiMode('manual'));
+  $('revDoneManualBtn').addEventListener('click', () => setUiMode('manual'));
+  $('revPrevBtn').addEventListener('click', () => {
+    const drafts = getDrafts();
+    if (drafts.length === 0) return;
+    reviewBadOpen = false;
+    reviewEdit = null;
+    reviewIdx = (reviewIdx - 1 + drafts.length) % drafts.length;
+    renderReviewPanel();
+    loadCurrentReviewClip({ autoplay: true });
+  });
+  $('revSkipBtnTop').addEventListener('click', () => {
+    const drafts = getDrafts();
+    if (drafts.length === 0) return;
+    reviewBadOpen = false;
+    reviewEdit = null;
+    reviewIdx = (reviewIdx + 1) % drafts.length;
+    renderReviewPanel();
+    loadCurrentReviewClip({ autoplay: true });
+  });
+  $('revSkipBtn').addEventListener('click', () => {
+    const drafts = getDrafts();
+    if (drafts.length === 0) return;
+    reviewBadOpen = false;
+    reviewEdit = null;
+    reviewIdx = (reviewIdx + 1) % drafts.length;
+    renderReviewPanel();
+    loadCurrentReviewClip({ autoplay: true });
+  });
+  $('revUndoBtn').addEventListener('click', undoLastReviewAction);
+  $('revCleanOverlapsBtn').addEventListener('click', cleanOverlappingDrafts);
+  $('revDeleteDupBtn').addEventListener('click', () => deleteCurrentDraft('Deleted duplicate draft'));
+  $('revReplayBtn').addEventListener('click', () => loadCurrentReviewClip({ autoplay: true }));
+  $('revGoodBtn').addEventListener('click', approveCurrentDraft);
+  $('revBadBtn').addEventListener('click', openBadFixPanel);
+  $('revNotRallyBtn').addEventListener('click', () => deleteCurrentDraft());
+  $('revFixDeleteBtn').addEventListener('click', () => deleteCurrentDraft());
+  $('revCancelFixBtn').addEventListener('click', closeBadFixPanel);
+  $('revSaveFixBtn').addEventListener('click', saveBadFix);
+  $('revPreviewFixBtn').addEventListener('click', () => loadCurrentReviewClip({ autoplay: true }));
+  $('revSetStartNow').addEventListener('click', () => {
+    if (!reviewEdit) return;
+    reviewEdit.start_sec = round1(video.currentTime || 0);
+    renderReviewFixPanel();
+    toast(`Start set to ${fmtTime(reviewEdit.start_sec)}`);
+  });
+  $('revSetEndNow').addEventListener('click', () => {
+    if (!reviewEdit) return;
+    reviewEdit.end_sec = round1(video.currentTime || 0);
+    renderReviewFixPanel();
+    toast(`End set to ${fmtTime(reviewEdit.end_sec)}`);
+  });
+  document.querySelectorAll('button[data-nudge]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!reviewEdit) return;
+      const [field, deltaStr] = btn.dataset.nudge.split(':');
+      const delta = Number(deltaStr);
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+      if (field === 'start') {
+        reviewEdit.start_sec = round1(Math.max(0, Math.min(dur, reviewEdit.start_sec + delta)));
+      } else {
+        reviewEdit.end_sec = round1(Math.max(0, Math.min(dur, reviewEdit.end_sec + delta)));
+      }
+      renderReviewFixPanel();
+    });
+  });
+
+  function wireReviewPillGroup(id, key, transform = (v) => v) {
+    const el = $(id);
+    if (!el) return;
+    el.querySelectorAll('.pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!reviewEdit) return;
+        reviewEdit[key] = transform(btn.dataset.val);
+        renderReviewFixPanel();
+      });
+    });
+  }
+  wireReviewPillGroup('revBySidePills', 'by_side');
+  wireReviewPillGroup('revServerPills', 'server_side');
+  wireReviewPillGroup('revServeNumPills', 'serve_number', Number);
+  wireReviewPillGroup('revCourtModePills', 'court_mode');
+  wireReviewPillGroup('revServeBoxPills', 'serve_box');
+  $('revWinnerOverride').addEventListener('change', (e) => {
+    if (!reviewEdit) return;
+    reviewEdit.winner_override = e.target.value;
+  });
+  $('revNotesInput').addEventListener('input', (e) => {
+    if (!reviewEdit) return;
+    reviewEdit.notes = e.target.value;
+  });
+
   if ($('listFilterRow')) {
     $('listFilterRow').querySelectorAll('button[data-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1402,7 +2349,13 @@
         const ann = await res.json();
         if (ann && Array.isArray(ann.rallies)) {
           state = ann;
+          reviewBadOpen = false;
+          reviewEdit = null;
+          const rem = getDrafts().length;
+          if (reviewIdx >= rem) reviewIdx = Math.max(0, rem - 1);
           renderRallyList();
+          renderReviewPanel();
+          if (uiMode === 'review' && rem > 0) loadCurrentReviewClip({ autoplay: false });
           toast(`Reloaded ${state.rallies.length} rallies`);
         }
       } catch {
@@ -1432,6 +2385,8 @@
         state = ann;
       }
       renderRallyList();
+      const hasDrafts = getDrafts().length > 0;
+      setUiMode(hasDrafts ? 'review' : 'manual', { loadClip: false });
       saveBadge.textContent = 'Ready · eval/annotations.json';
       saveBadge.className = 'badge ok';
 
@@ -1441,6 +2396,10 @@
         videoNameBadge.textContent = cfg.videoFileName;
         video.src = '/api/video';
         $('videoEmpty').classList.add('hidden');
+        if (hasDrafts && video.readyState >= 1 && !didInitialReviewSeek) {
+          didInitialReviewSeek = true;
+          loadCurrentReviewClip({ autoplay: true });
+        }
       } else {
         videoNameBadge.textContent = 'Load a local video';
       }

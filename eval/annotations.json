@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-24T23:03:45.684Z",
+  "updated_at": "2026-12-29T03:37:37.853Z",
   "videos": [
     {
       "file_name": "tennis_1798131074116.mp4",
@@ -57,6 +57,710 @@
       "created_at": "2026-12-24T22:59:47.509Z"
     },
     {
+      "id": "auto_926_936",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 92.6,
+      "end_sec": 101.8,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "serve_fault_long",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 93.6,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:23:17.591Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:07:59.330Z"
+    },
+    {
+      "id": "auto_1085_1093",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 108.5,
+      "end_sec": 115,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "ad",
+      "outcome": "winner",
+      "by_side": "far",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 109.3,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:23:17.594Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:10:09.298Z"
+    },
+    {
+      "id": "auto_1367_1432",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 136.7,
+      "end_sec": 143.2,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 143.2,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:24:58.347Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:12:19.651Z"
+    },
+    {
+      "id": "auto_1471_1478",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 147.1,
+      "end_sec": 148.1,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "other",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 147.8,
+          "side": "near",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 1 bounces)",
+      "created_at": "2026-12-26T17:24:58.348Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:18:08.040Z"
+    },
+    {
+      "id": "auto_1503_1509",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 150.3,
+      "end_sec": 151.3,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_wide",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 150.9,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:24:58.349Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:18:19.473Z"
+    },
+    {
+      "id": "auto_1515_1550",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 151.5,
+      "end_sec": 155,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "double_fault",
+      "by_side": "unknown",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 155,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:24:58.355Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:18:26.123Z"
+    },
+    {
+      "id": "auto_1578_1591",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 155.8,
+      "end_sec": 159.1,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 159.1,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:24:58.356Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:19:12.307Z"
+    },
+    {
+      "id": "auto_1701_1800",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 170.1,
+      "end_sec": 180,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "serve_fault_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 172.9,
+          "side": "near",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 1 bounces)",
+      "created_at": "2026-12-26T17:24:58.358Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:20:15.359Z"
+    },
+    {
+      "id": "auto_1847_1897",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 184.7,
+      "end_sec": 192.7,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 188.5,
+          "side": "far",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 189.7,
+          "side": "near",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-26T17:26:35.025Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:22:10.210Z"
+    },
+    {
+      "id": "auto_2095_2124",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 209.5,
+      "end_sec": 215.9,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "rally_out_long",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 211.7,
+          "side": "far",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 212.4,
+          "side": "far",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-26T17:26:35.027Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:24:28.513Z"
+    },
+    {
+      "id": "auto_2360_2423",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 237,
+      "end_sec": 246.3,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "winner",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 242.3,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:28:06.578Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:28:22.667Z"
+    },
+    {
+      "id": "auto_3183_3314",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 318.3,
+      "end_sec": 331.4,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 328.5,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 330.8,
+          "side": "far",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 331.4,
+          "side": "far",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 3 bounces)",
+      "created_at": "2026-12-26T17:31:13.564Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:30:56.752Z"
+    },
+    {
+      "id": "auto_3459_3498",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 345.9,
+      "end_sec": 349.8,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "double_bounce",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 348.4,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 349.8,
+          "side": "near",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-26T17:31:13.567Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:31:29.886Z"
+    },
+    {
+      "id": "auto_3749_3868",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 374.9,
+      "end_sec": 386.8,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "winner",
+      "by_side": "unknown",
+      "winner_side": null,
+      "bounces": [
+        {
+          "ts_sec": 375.5,
+          "side": "far",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 377.1,
+          "side": "near",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 2 bounces)",
+      "created_at": "2026-12-26T17:32:54.604Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:32:03.153Z"
+    },
+    {
+      "id": "auto_3933_4050",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 390.3,
+      "end_sec": 395.2,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_out_long",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [],
+      "notes": "Auto-detected (serve_started, 0 bounces)",
+      "created_at": "2026-12-26T17:32:54.607Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:33:44.788Z"
+    },
+    {
+      "id": "auto_4143_4165",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 412.3,
+      "end_sec": 420.5,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "rally_out_wide",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 416.5,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:34:31.307Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:37:03.658Z"
+    },
+    {
+      "id": "auto_4472_4472",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 444.2,
+      "end_sec": 448.2,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "winner",
+      "by_side": "near",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 447.2,
+          "side": "far",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:34:31.309Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:38:21.942Z"
+    },
+    {
+      "id": "auto_4995_5011",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 499.5,
+      "end_sec": 501.1,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 500.6,
+          "side": "far",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 501.1,
+          "side": "net",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-26T17:38:00.108Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:39:20.560Z"
+    },
+    {
+      "id": "auto_5053_5062",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 505.3,
+      "end_sec": 508.8,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "rally_out_wide",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 506.2,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-26T17:38:00.109Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-27T04:40:43.745Z"
+    },
+    {
+      "id": "auto_5539_5548",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 553.9,
+      "end_sec": 554.9,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "double_fault",
+      "by_side": "unknown",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 554.8,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:39.986Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T02:55:52.478Z"
+    },
+    {
+      "id": "auto_5571_5711",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 557.1,
+      "end_sec": 571.1,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "other",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 564.4,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 568.9,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 571.1,
+          "side": "near",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 3 bounces)",
+      "created_at": "2026-12-27T04:47:39.987Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T02:56:57.179Z"
+    },
+    {
+      "id": "auto_5802_5811",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 580.2,
+      "end_sec": 583.2,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "winner",
+      "by_side": "near",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 581.1,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:39.988Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T02:58:19.363Z"
+    },
+    {
+      "id": "auto_6521_6550",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 652.1,
+      "end_sec": 656,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "winner",
+      "by_side": "far",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 652.5,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 655,
+          "side": "far",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-27T04:47:40.008Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:00:20.082Z"
+    },
+    {
+      "id": "auto_6885_6930",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 688.5,
+      "end_sec": 693,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "rally_out_long",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 688.9,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 689.7,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 693,
+          "side": "far",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 3 bounces)",
+      "created_at": "2026-12-27T04:47:40.011Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:00:55.998Z"
+    },
+    {
+      "id": "auto_7136_7139",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 712.1,
+      "end_sec": 715.1,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 713.9,
+          "side": "net",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.012Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:01:58.049Z"
+    },
+    {
+      "id": "auto_7307_7315",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 730.7,
+      "end_sec": 731.7,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_wide",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 731.5,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.014Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:02:40.117Z"
+    },
+    {
       "id": "r_1798152556614_326",
       "video_file": "tennis_1798131074116.mp4",
       "start_sec": 736.5,
@@ -89,6 +793,370 @@
       "created_at": "2026-12-24T23:00:42.077Z"
     },
     {
+      "id": "auto_7971_8007",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 793.6,
+      "end_sec": 802.7,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 2,
+      "serve_box": "ad",
+      "outcome": "rally_net",
+      "by_side": "near",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 800.7,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.036Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:04:07.384Z"
+    },
+    {
+      "id": "auto_8162_8182",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 816.2,
+      "end_sec": 818.2,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 816.7,
+          "side": "far",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 818.2,
+          "side": "far",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-27T04:47:40.037Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:04:57.886Z"
+    },
+    {
+      "id": "auto_8311_8319",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 831.1,
+      "end_sec": 832.1,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "serve_fault_long",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 831.9,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.040Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:05:38.452Z"
+    },
+    {
+      "id": "auto_8341_8435",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 834.1,
+      "end_sec": 843.5,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 842.5,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 843.5,
+          "side": "near",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-27T04:47:40.043Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:06:48.870Z"
+    },
+    {
+      "id": "auto_8610_8611",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 861,
+      "end_sec": 866,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "winner",
+      "by_side": "near",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 861.1,
+          "side": "near",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.057Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:07:43.604Z"
+    },
+    {
+      "id": "auto_9022_9024",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 888.7,
+      "end_sec": 909.2,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_out_long",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 902.4,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.060Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:17:50.681Z"
+    },
+    {
+      "id": "auto_8975_8981",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 897.5,
+      "end_sec": 898.5,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "serve_fault_long",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 898.1,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.059Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:08:10.371Z"
+    },
+    {
+      "id": "auto_9436_9442",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 943.6,
+      "end_sec": 944.6,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "winner",
+      "by_side": "far",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 944.2,
+          "side": "far",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.080Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:18:46.880Z"
+    },
+    {
+      "id": "auto_9868_9880",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 983.8,
+      "end_sec": 993.5,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "rally_out_long",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 988,
+          "side": "net",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (rally_confirmed, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.083Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:20:09.097Z"
+    },
+    {
+      "id": "auto_10066_10088",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1006.6,
+      "end_sec": 1012.8,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 2,
+      "serve_box": "ad",
+      "outcome": "rally_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 1007.1,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 1008.8,
+          "side": "far",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-27T04:47:40.085Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:21:14.248Z"
+    },
+    {
+      "id": "auto_10266_10304",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1026.6,
+      "end_sec": 1053.9,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 1029,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 1030.4,
+          "side": "far",
+          "call": "OUT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-27T04:47:40.097Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:25:16.888Z"
+    },
+    {
+      "id": "auto_10671_10732",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1067.1,
+      "end_sec": 1073.2,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "serve_fault_net",
+      "by_side": "unknown",
+      "winner_side": null,
+      "bounces": [],
+      "notes": "Auto-detected (serve_started, 0 bounces)",
+      "created_at": "2026-12-27T04:47:40.099Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:26:10.988Z"
+    },
+    {
+      "id": "auto_10836_10977",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1083.6,
+      "end_sec": 1097.7,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 1097.7,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.101Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:26:28.306Z"
+    },
+    {
+      "id": "auto_11045_11055",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1104.5,
+      "end_sec": 1105.5,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 2,
+      "serve_box": "deuce",
+      "outcome": "double_fault",
+      "by_side": "unknown",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 1105.5,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.101Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:26:46.839Z"
+    },
+    {
       "id": "r_1798152672116_7",
       "video_file": "tennis_1798131074116.mp4",
       "start_sec": 1115.5,
@@ -103,6 +1171,31 @@
       "bounces": [],
       "notes": "",
       "created_at": "2026-12-24T23:01:09.378Z"
+    },
+    {
+      "id": "auto_11326_11338",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1132.6,
+      "end_sec": 1133.8,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "serve_fault_net",
+      "by_side": "near",
+      "winner_side": "far",
+      "bounces": [
+        {
+          "ts_sec": 1133.8,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.103Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:27:01.772Z"
     },
     {
       "id": "r_1798152731651_861",
@@ -121,6 +1214,31 @@
       "created_at": "2026-12-24T23:03:04.929Z"
     },
     {
+      "id": "auto_11750_11758",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1175,
+      "end_sec": 1176,
+      "court_mode": "doubles",
+      "server_side": "near",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "serve_fault_long",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 1175.8,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.105Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:27:14.923Z"
+    },
+    {
       "id": "r_1798152817519_998",
       "video_file": "tennis_1798131074116.mp4",
       "start_sec": 1180.4,
@@ -135,6 +1253,56 @@
       "bounces": [],
       "notes": "",
       "created_at": "2026-12-24T23:03:23.529Z"
+    },
+    {
+      "id": "auto_12008_12075",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1200.8,
+      "end_sec": 1213.5,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "winner",
+      "by_side": "near",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 1207.5,
+          "side": "near",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.111Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:31:02.325Z"
+    },
+    {
+      "id": "auto_12189_12270",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1221.9,
+      "end_sec": 1232.5,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "deuce",
+      "outcome": "rally_net",
+      "by_side": "far",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 1227,
+          "side": "far",
+          "call": "FAULT"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 1 bounces)",
+      "created_at": "2026-12-27T04:47:40.116Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:36:44.481Z"
     },
     {
       "id": "r_1798152880403_80",
@@ -183,6 +1351,36 @@
       "bounces": [],
       "notes": "",
       "created_at": "2026-12-24T22:57:38.357Z"
+    },
+    {
+      "id": "auto_13647_13698",
+      "video_file": "tennis_1798131074116.mp4",
+      "start_sec": 1364.7,
+      "end_sec": 1369.8,
+      "court_mode": "doubles",
+      "server_side": "far",
+      "serve_number": 1,
+      "serve_box": "ad",
+      "outcome": "winner",
+      "by_side": "unknown",
+      "winner_side": "near",
+      "bounces": [
+        {
+          "ts_sec": 1365.1,
+          "side": "near",
+          "call": "IN"
+        },
+        {
+          "ts_sec": 1367.4,
+          "side": "far",
+          "call": "IN"
+        }
+      ],
+      "notes": "Auto-detected (serve_started, 2 bounces)",
+      "created_at": "2026-12-27T04:47:40.141Z",
+      "source": "human",
+      "verified": true,
+      "updated_at": "2026-12-29T03:37:37.848Z"
     }
   ]
 }

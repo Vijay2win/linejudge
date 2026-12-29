@@ -6,11 +6,11 @@
 
 ## 1. Session Snapshot
 
-- **Date**: `2026-12-24`
-- **Branch / HEAD**: `main` (includes in-app Rally & Fault Annotator, 10fps tracking fixes, and 11 ground-truth rallies in `eval/annotations.json`)
+- **Date**: `2026-12-28`
+- **Branch / HEAD**: `main` (includes guided Review Queue annotator UI, 56 human-verified rallies in `eval/annotations.json`, overhead-serve vs. floor-pass filter, silent `serve_flight` expiry, and 3-class in-rally ML outcome classifier `web/src/rallyOutcomeModel.ts`)
 - **Firebase Project**: `vijay-linejudge`
 - **Live Deployments**:
-  - **Web PWA**: `https://lj-tennis.web.app` and `https://vijay-linejudge.web.app` — deployed with in-app annotator + `10fps` tracking fixes
+  - **Web PWA**: `https://lj-tennis.web.app` and `https://vijay-linejudge.web.app` — deployed with guided Review Queue modal, overhead serve filter, silent `serve_flight` expiry, and 3-class ML outcome classifier
   - **`linejudge-worker`** (`vijay@spark`, `127.0.0.1:8096`): deployed with `rally_annotations` sidecar persistence (`nvidia/Qwen4-35B-A3B-NVFP4` healthy)
   - **`linejudge-bridge`** (`vijay@spark`): deployed with `rally_annotations` relay forwarding
 - **Protected Recordings on `vijay@spark` (`/app/data/recordings/` — DO NOT DELETE OR MODIFY)**:
@@ -75,7 +75,14 @@ All paths live under `/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/c
 
 ## 5. Ground-Truth Annotations (`eval/annotations.json`) & Latest Traces
 
-- **Saved ground-truth rallies**: **`eval/annotations.json`** now holds **11 annotated doubles rallies** from `/Users/vijay.parthasarathy/Downloads/tennis_1798131074116.mp4` (`29.2–36.6s`, `48.4–58.3s`, `76.9–81.8s`, `736.5–746.5s`, `763.9–769.8s`, `1115.5–1121.5s`, `1137.1–1145.1s`, `1180.4–1190.2s`, `1266.7–1272.1s`, `1309.1–1315.7s`, `1332.7–1348.5s`).
+- **Saved ground-truth rallies**: **`eval/annotations.json`** now holds **56 human-verified doubles rallies** (`0` drafts left, `0:29`–`22:50`, median `6.1s`) from `/Users/vijay.parthasarathy/Downloads/tennis_1798131074116.mp4` (`winner: 15`, `rally_net: 11`, `rally_out_long: 8`, `serve_fault_net: 7`, `serve_fault_long: 4`, `rally_out_wide: 3`, `double_fault: 3`, `serve_fault_wide: 2`, `other: 2`, `double_bounce: 1`).
+- **Guided Review Queue**: Both `tools/annotator/index.html` (`make annotate` at `http://127.0.0.1:8765`) and `web/src/RallyAnnotatorModal.tsx` now default to **✨ Review Drafts** (auto-loop one clip → `👍 Good [Y]` / `👎 Bad — Fix [N]` / `🗑️ Not a rally [X]` / `↩ Undo [Z]` + overlap cleanup) with **📝 Manual / All** preserved.
+- **Overhead-serve filter & 3-class ML outcome classifier (`web/src/rallyOutcomeModel.ts` + `scripts/train-rally-classifier.mjs`)**:
+  - Full 23-min continuous (`0..1393s`, 56 GT rallies): overhead serve FPs **`19 → 5` (-74%)**, total FPs **`24 → 10` (-58%)**, emitted segments **`95 → 72`**, continuous recall **`47/56`**.
+  - Isolated 56-rally benchmark: starts **`54/56 (96%)`**, hybrid outcome match **`22/56 → 24/56`**, `rally_out` **`1/11 → 3/11`**, `rally_net` **`2/11 → 3/11`**, `winner` **`6/16 → 7/16`**, `serve_fault` **`11/16`**.
+  - 3-class in-rally LOOCV (`N=38`, 11 compact features): **`20/38 (52.6%)`** (`rally_out 55%`, `rally_net 55%`, `winner 50%`).
+  - Wired into `MatchTurnTracker` to refine **only** uncertain `rally_timeout` endings (`confidence >= 0.42`).
+- **Verified checks**: `make test` (**26/26** Python + `tsc && vite build` + secret scan), `physics-point-engine.test.mjs` (**25/25**), `verify_neighbor_filter.mjs` (**8/8**, score `0.8502`).
 - **In-app Rally & Fault Annotator**: Built into LineJudge under **Settings → Video Annotator & Human Corrections** (`advancedVideoTools`, default ON), **MatchHub → Video toolbar `⚙️ Advanced ▾`** (and `⋯` menu), and **Split Watch → `Advanced ▾`**. Saves offline to `localStorage` (`linejudge.rally_annotations.v1`) and syncs to Spark archive sidecars (`rally_annotations`) via `update_stream_archive`.
 - **Standalone local annotator**: `make annotate` (`scripts/annotate-server.mjs` + `tools/annotator/index.html`) streams local videos via HTTP Range at `http://127.0.0.1:8765` and writes atomically to `eval/annotations.json`.
 

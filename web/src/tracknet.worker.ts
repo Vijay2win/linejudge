@@ -144,6 +144,11 @@ function isInActiveCourtVolume(nx01: number, ny01: number, nowMs: number): boole
     }
   }
 
+  // 2b. Extended active-track OUT surround (strictly AFTER excludeBoxes so neighbor courts stay blocked)
+  if (hasRecent && contDist <= 220 && g && g[0] >= -24 && g[0] <= 124 && g[1] >= -24 && g[1] <= 124) {
+    return true;
+  }
+
   const farTopY = Math.min(activeQuad.fl[1], activeQuad.fr[1]);
 
   // 3. Tier 1: low/mid-height flight directly above our court (allowed for seeding)

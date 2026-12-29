@@ -83,6 +83,8 @@ export interface PointEvent {
   /** Margin inside measurement uncertainty: defer to Qwen4/replay. */
   deferToReview?: boolean;
   prediction?: PredictionSummary;
+  /** Optional ML outcome classification refining uncertain in-rally endings (rally_timeout). */
+  mlOutcome?: 'rally_out' | 'rally_net' | 'winner';
 }
 
 /** Structural input from LiveTrajectoryPredictor (liveTrajectory.ts). */
@@ -156,6 +158,7 @@ const PREDICTION_RECOVERY_MAX_DELAY_MS = 900;
 /** Ball-lost recovery: silence this long after the predicted bounce. */
 const PREDICTION_LOST_RECOVERY_MS = 500;
 const NO_RETURN_MS = 2400;
+const SERVE_FLIGHT_MAX_MS = 2400;
 const RALLY_TIMEOUT_MS = 4200;
 
 export class PointEngine {
@@ -178,9 +181,14 @@ export class PointEngine {
   private lastObs: BallObservation | null = null;
   private lastSideConfirmed: CourtHalf | null = null;
   private lastBallAtMs = 0;
+  private serveStartedAtMs = 0;
+  private serveApproachedNet = false;
   private candidateCrossings = 0;
   private candidateBounceIn = false;
+  private candidateLastInBounce: { side: CourtHalf; ts: number } | null = null;
   private candidateSinceMs = 0;
+  private lastFaultAtMs = 0;
+  private lastFaultServeNum: 1 | 2 = 1;
   private armedPrediction: EnginePredictionInput | null = null;
   private lastPredictionKey = '';
   private netWarnedThisShot = false;
@@ -351,7 +359,13 @@ export class PointEngine {
     this.netTouchedThisServe = false;
     this.lastObs = null;
     this.lastSideConfirmed = null;
+    this.serveStartedAtMs = 0;
+    this.serveApproachedNet = false;
     this.candidateCrossings = 0;
+    this.candidateBounceIn = false;
+    this.candidateLastInBounce = null;
+    this.lastFaultAtMs = 0;
+    this.lastFaultServeNum = 1;
     this.clearPrediction();
     this.recoveredBounce = null;
     this.updatedAtMs = Date.now();
@@ -386,6 +400,9 @@ export class PointEngine {
     this.lastSideConfirmed = side;
     this.candidateCrossings = 0;
     this.candidateBounceIn = false;
+    this.candidateLastInBounce = null;
+    this.serveStartedAtMs = ts;
+    this.serveApproachedNet = false;
     this.lastBallAtMs = ts;
     this.clearPrediction();
     this.updatedAtMs = ts;
@@ -518,6 +535,10 @@ export class PointEngine {
         this.netTouchedThisServe = false;
         this.lastSideConfirmed = side;
         this.candidateCrossings = 0;
+        this.candidateBounceIn = false;
+        this.candidateLastInBounce = null;
+        this.serveStartedAtMs = obs.ts;
+        this.serveApproachedNet = false;
         this.clearPrediction();
         events.push({
           type: 'serve_started', ts: obs.ts,
@@ -552,6 +573,9 @@ export class PointEngine {
       }
       // Slow / low / rolling / carried: dead ball. Explicitly nothing.
     } else if (this.phase === 'serve_flight' || this.phase === 'rally') {
+      if (this.phase === 'serve_flight' && Math.abs(y) < 5.5) {
+        this.serveApproachedNet = true;
+      }
       const clearSide: CourtHalf | null = y <= -1.9 ? 'far' : y >= 1.9 ? 'near' : null;
       if (clearSide && this.lastSideConfirmed && clearSide !== this.lastSideConfirmed) {
         // Clean net crossing: the receiver's turn. A new shot begins only
@@ -595,8 +619,53 @@ export class PointEngine {
         }];
       }
     }
-    if (this.phase === 'between_points' || this.phase === 'point_over') {
-      // Candidate-rally bookkeeping only; never a call.
+    if (
+      this.phase === 'between_points' ||
+      (this.phase === 'point_over' && !this.score && ts - this.lastFaultAtMs < 3500)
+    ) {
+      // Candidate-rally bookkeeping + self-healing recovery from opposite-side in-court bounces
+      const cls = classifyCourtBounce(u, v, { courtMode: this.courtMode });
+      if (cls.verdict === 'IN') {
+        if (
+          this.candidateLastInBounce &&
+          this.candidateLastInBounce.side !== cls.side &&
+          ts - this.candidateLastInBounce.ts >= 450 &&
+          ts - this.candidateLastInBounce.ts <= 3800
+        ) {
+          this.phase = 'rally';
+          this.rallyShots = 3;
+          this.lastHitterSide = this.candidateLastInBounce.side;
+          this.ballHeadingTo = cls.side;
+          this.bounceCountThisShot = 1;
+          this.lastBounceSide = cls.side;
+          this.lastBounceUv = { u, v };
+          this.lastBounceAtMs = ts;
+          this.lastSideConfirmed = cls.side;
+          this.candidateLastInBounce = null;
+          this.candidateCrossings = 0;
+          this.candidateBounceIn = false;
+          this.clearPrediction();
+          if (!this.score && ts - this.lastFaultAtMs < 4000) {
+            this.serveNumber = this.lastFaultServeNum;
+          }
+          this.updatedAtMs = ts;
+          return [{
+            type: 'rally_confirmed',
+            ts,
+            detail: 'Rally recovered from opposite-side in-court bounces',
+            classification: cls,
+          }];
+        }
+        this.candidateBounceIn = true;
+        this.candidateLastInBounce = { side: cls.side, ts };
+      }
+      return [{
+        type: 'dead_ball_ignored', ts,
+        detail: `Bounce ignored (${this.phase.replace('_', ' ')})`,
+        classification: cls,
+      }];
+    }
+    if (this.phase === 'point_over') {
       const cls = classifyCourtBounce(u, v, { courtMode: this.courtMode });
       if (cls.verdict === 'IN') this.candidateBounceIn = true;
       return [{
@@ -639,6 +708,7 @@ export class PointEngine {
         }];
       }
     }
+    const prevBounceSide = this.lastBounceSide;
     this.lastBounceSide = cls.side;
     this.lastBounceUv = { u, v };
     this.lastBounceAtMs = ts;
@@ -657,15 +727,43 @@ export class PointEngine {
 
     let events: PointEvent[];
     if (isServe) {
-      events = this.handleServeBounce(cls, ts);
+      events = this.handleServeBounce(cls, u, v, ts);
     } else if (cls.verdict === 'OUT') {
       const winner = cls.side; // hitter missed into this half
       events = [this.endPoint('out', winner, ts,
         `OUT ${Math.abs(cls.marginM).toFixed(2)} m past ${cls.line} (${cls.side})`, cls)];
     } else if (cls.verdict === 'OWN_SIDE') {
-      const winner: CourtHalf = cls.side === 'near' ? 'far' : 'near';
-      events = [this.endPoint('own_side', winner, ts,
-        `Ball bounced on hitter's own side (${cls.side})`, cls)];
+      if (prevBounceSide !== cls.side) {
+        // Missed net crossing or volley at 10fps: ball moved to the other half, flip turn instead of killing rally
+        this.ballHeadingTo = cls.side;
+        this.lastHitterSide = cls.side === 'near' ? 'far' : 'near';
+        this.bounceCountThisShot = 1;
+        this.rallyShots += 1;
+        this.lastSideConfirmed = cls.side;
+        const reCls = classifyCourtBounce(u, v, {
+          courtMode: this.courtMode,
+          isServe: false,
+          expectedSide: cls.side,
+          uncertaintyM: uncertaintyM ??
+            (this.armedPrediction?.bounce
+              ? Math.max(0.12, this.armedPrediction.bounce.sigmaAlongM)
+              : undefined),
+        });
+        if (reCls.verdict === 'OUT') {
+          events = [this.endPoint('out', reCls.side, ts,
+            `OUT ${Math.abs(reCls.marginM).toFixed(2)} m past ${reCls.line} (${reCls.side})`, reCls)];
+        } else {
+          events = [{
+            type: 'bounce_in', ts,
+            detail: `IN (${reCls.side}), margin ${reCls.marginM.toFixed(2)} m`,
+            classification: reCls,
+          }];
+        }
+      } else {
+        const winner: CourtHalf = cls.side === 'near' ? 'far' : 'near';
+        events = [this.endPoint('own_side', winner, ts,
+          `Ball bounced on hitter's own side (${cls.side})`, cls)];
+      }
     } else if (this.bounceCountThisShot >= 2) {
       const winner: CourtHalf = cls.side === 'near' ? 'far' : 'near';
       events = [this.endPoint('double_bounce', winner, ts,
@@ -687,7 +785,7 @@ export class PointEngine {
     return events;
   }
 
-  private handleServeBounce(cls: BounceClassification, ts: number): PointEvent[] {
+  private handleServeBounce(cls: BounceClassification, u: number, v: number, ts: number): PointEvent[] {
     if (cls.verdict === 'IN') {
       if (this.netTouchedThisServe) {
         // Net cord + lands in the correct box = LET, replay same serve.
@@ -705,12 +803,47 @@ export class PointEngine {
       this.updatedAtMs = ts;
       return [{ type: 'serve_in', ts, detail: `Serve in (${cls.side} box)`, classification: cls }];
     }
+    // Cancel phantom serve triggered by a pre-serve baseline dribble (never moved toward net)
+    if (
+      cls.verdict === 'FAULT' &&
+      cls.side === this.serverSide &&
+      Math.abs(uvToCourtM(u, v).y) > 7.5 &&
+      !this.serveApproachedNet &&
+      ts - this.serveStartedAtMs < 3000
+    ) {
+      this.phase = 'between_points';
+      this.rallyShots = 0;
+      this.ballHeadingTo = null;
+      this.bounceCountThisShot = 0;
+      this.lastBounceSide = null;
+      this.lastBounceUv = null;
+      this.netTouchedThisServe = false;
+      this.clearPrediction();
+      this.updatedAtMs = ts;
+      return [{
+        type: 'dead_ball_ignored',
+        ts,
+        detail: 'Pre-serve baseline dribble ignored (phantom serve cancelled)',
+        classification: cls,
+      }];
+    }
     // Fault: wrong box / wide / long / own side / net-then-out.
     return [this.registerFault(ts,
       `Fault: ${Math.abs(cls.marginM).toFixed(2)} m out (${cls.line})`, cls)];
   }
 
   private registerFault(ts: number, detail: string, cls?: BounceClassification): PointEvent {
+    const prevServeNumber = this.serveNumber;
+    this.lastFaultAtMs = ts;
+    this.lastFaultServeNum = prevServeNumber;
+    this.candidateCrossings = 0;
+    this.candidateBounceIn = false;
+    this.candidateLastInBounce = null;
+    this.candidateSinceMs = ts;
+    if (!this.score && cls && cls.side !== this.serverSide && Math.abs(cls.marginM) <= 0.45) {
+      this.candidateBounceIn = true;
+      this.candidateLastInBounce = { side: cls.side, ts };
+    }
     this.netTouchedThisServe = false;
     this.clearPrediction();
     if (this.score) this.score = recordServeFault(this.score);
@@ -871,6 +1004,23 @@ export class PointEngine {
         ts - this.lastBallAtMs >= 1200) {
       const winner = this.lastHitterSide;
       return [this.endPoint('winner_no_return', winner, ts, 'Winner — no return')];
+    }
+    // Silent expiry for phantom serve launches that never produced a bounce or decisive prediction
+    if (
+      this.phase === 'serve_flight' &&
+      this.serveStartedAtMs > 0 &&
+      ts - this.serveStartedAtMs >= SERVE_FLIGHT_MAX_MS &&
+      this.lastBounceAtMs < this.serveStartedAtMs &&
+      !this.armedPrediction?.decisive
+    ) {
+      this.phase = 'between_points';
+      this.rallyShots = 0;
+      this.ballHeadingTo = null;
+      this.bounceCountThisShot = 0;
+      this.netTouchedThisServe = false;
+      this.clearPrediction();
+      this.updatedAtMs = ts;
+      return [];
     }
     if ((this.phase === 'rally' || this.phase === 'serve_flight') &&
         this.lastBallAtMs > 0 && ts - this.lastBallAtMs >= RALLY_TIMEOUT_MS) {

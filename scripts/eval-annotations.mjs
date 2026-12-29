@@ -552,6 +552,7 @@ async function main() {
       let predWinnerSide = null;
       const evLog = [];
 
+      const gtIsServeFault = mapOutcomeCategory(r.outcome) === 'serve_fault';
       const noteTrackerEvents = (events, vSec) => {
         for (const e of events || []) {
           if (predStartSec === null && (e.type === 'serve_started' || e.type === 'rally_confirmed')) {
@@ -562,7 +563,10 @@ async function main() {
           if (e.type === 'serve_in' || e.type === 'bounce_in' || e.type === 'fault' || e.type === 'let' || e.type === 'net') {
             evLog.push(`t=${vSec.toFixed(1)}s ${e.type.toUpperCase()}(${e.detail || ''})`);
           }
-          if (predEndSec === null && (e.type === 'point_end' || e.type === 'double_fault')) {
+          if (
+            predEndSec === null &&
+            (e.type === 'point_end' || e.type === 'double_fault' || (gtIsServeFault && e.type === 'fault'))
+          ) {
             predEndSec = vSec;
             predEndEvents.push(e);
             const st = tracker.getState();

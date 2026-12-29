@@ -16,9 +16,12 @@ import {
 import {
   LiveTrajectoryPredictor, type LivePrediction, type LivePredictorStats,
 } from './liveTrajectory.ts';
+import {
+  RallyFeatureCollector, type MlOutcomePrediction, type MlRallyOutcome,
+} from './rallyOutcomeModel.ts';
 import type { CourtQuadNorm } from './physics.ts';
 
-export type { LivePrediction, LivePredictorStats, PredictionSummary };
+export type { LivePrediction, LivePredictorStats, PredictionSummary, MlOutcomePrediction, MlRallyOutcome };
 
 export type PointPhase = 'ready_to_serve' | 'serving' | 'in_rally' | 'point_over';
 export type CourtHalf = 'near' | 'far';
@@ -43,12 +46,41 @@ export interface MatchTurnState {
 export class MatchTurnTracker {
   private engine: PointEngine;
   private predictor = new LiveTrajectoryPredictor();
+  private mlCollector = new RallyFeatureCollector();
+  private lastMlOutcome: MlOutcomePrediction | null = null;
   private lastGamesCount = 0;
   /** Events from the most recent ingestion (for UI/audio hooks). */
   lastEvents: PointEvent[] = [];
 
   constructor(initialServer: CourtHalf = 'near', courtMode: 'singles' | 'doubles' = 'singles') {
     this.engine = new PointEngine({ serverSide: initialServer, courtMode });
+  }
+
+  getLastMlOutcome(): MlOutcomePrediction | null {
+    return this.lastMlOutcome;
+  }
+
+  private trackMlEvents(events: PointEvent[], nowMs: number): void {
+    for (const e of events) {
+      if (e.type === 'serve_started' || (e.type === 'rally_confirmed' && e.detail.includes('Rally '))) {
+        this.mlCollector.reset(nowMs);
+        this.lastMlOutcome = null;
+      }
+      this.mlCollector.onEngineEvent(e);
+      if (e.type === 'point_end' && e.reason === 'rally_timeout') {
+        const ml = this.mlCollector.predict(nowMs);
+        this.lastMlOutcome = ml;
+        if (ml && ml.confidence >= 0.42) {
+          e.mlOutcome = ml.outcome;
+          e.detail =
+            ml.outcome === 'rally_out'
+              ? 'OUT (ML)'
+              : ml.outcome === 'rally_net'
+                ? 'Into the net (ML)'
+                : 'Winner (ML)';
+        }
+      }
+    }
   }
 
   private mapState(): MatchTurnState {
@@ -68,6 +100,8 @@ export class MatchTurnTracker {
   reset(serverSide: CourtHalf = 'near'): MatchTurnState {
     this.engine.reset(serverSide);
     this.predictor.reset();
+    this.mlCollector.reset(0);
+    this.lastMlOutcome = null;
     this.lastGamesCount = 0;
     this.lastEvents = [];
     return this.mapState();
@@ -86,6 +120,7 @@ export class MatchTurnTracker {
     const events = this.engine.onServeLaunch(side, u, nowMs);
     if (events.length > 0) {
       this.predictor.resetShot();
+      this.trackMlEvents(events, nowMs);
       this.lastEvents = events;
       return this.mapState();
     }
@@ -93,9 +128,11 @@ export class MatchTurnTracker {
   }
 
   onRacketHit(u: number, v: number, nowMs = Date.now()): MatchTurnState | null {
+    this.mlCollector.onRacketHit(nowMs);
     const events = this.engine.onRacketHit(u, v, nowMs);
     if (events.length > 0) {
       this.predictor.resetShot();
+      this.trackMlEvents(events, nowMs);
       this.lastEvents = events;
       return this.mapState();
     }
@@ -162,6 +199,11 @@ export class MatchTurnTracker {
       }
     );
     if (prediction) events.push(...this.engine.onPrediction(prediction));
+    this.trackMlEvents(events, nowMs);
+    const curPhase = this.engine.getState().phase;
+    if (curPhase === 'serve_flight' || curPhase === 'rally') {
+      this.mlCollector.onBall(u, v, nowMs);
+    }
     this.lastEvents = events;
     const after = this.engine.getState();
     const changed =
@@ -182,6 +224,17 @@ export class MatchTurnTracker {
     u: number, v: number, nowMs = Date.now(), uncertaintyM?: number
   ): { state: MatchTurnState; pointJustEnded: boolean; events: PointEvent[] } {
     const events = this.engine.onBounce(u, v, nowMs, uncertaintyM);
+    const ev0 = events[0];
+    if (ev0 && ev0.type !== 'dead_ball_ignored' && ev0.type !== 'duplicate_bounce_ignored') {
+      const lbl =
+        ev0.classification?.verdict === 'OUT'
+          ? 'OUT'
+          : ev0.classification?.verdict === 'FAULT'
+            ? 'FAULT'
+            : 'IN';
+      this.mlCollector.onBounce(u, v, lbl, nowMs);
+    }
+    this.trackMlEvents(events, nowMs);
     // Shot is over at the bounce: never fit across it. Post-bounce samples
     // start a fresh buffer for the return.
     this.predictor.resetShot();
@@ -201,8 +254,10 @@ export class MatchTurnTracker {
   }
 
   onNetContact(crossedNet: boolean, nowMs = Date.now()): { state: MatchTurnState; pointJustEnded: boolean } {
+    this.mlCollector.onNet(nowMs);
     const events = this.engine.onNetContact(nowMs, crossedNet);
     if (!crossedNet) this.predictor.resetShot();
+    this.trackMlEvents(events, nowMs);
     this.lastEvents = events;
     return {
       state: this.mapState(),
@@ -230,7 +285,9 @@ export class MatchTurnTracker {
 
   onTick(nowMs = Date.now()): MatchTurnState | null {
     const before = this.engine.getState().phase;
-    this.lastEvents = this.engine.onTick(nowMs);
+    const events = this.engine.onTick(nowMs);
+    this.trackMlEvents(events, nowMs);
+    this.lastEvents = events;
     const after = this.engine.getState().phase;
     // Tick can end a point via missed-bounce recovery; surface that too.
     return before !== after || this.lastEvents.length > 0 ? this.mapState() : null;

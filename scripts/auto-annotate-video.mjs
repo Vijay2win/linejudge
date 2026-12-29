@@ -57,6 +57,8 @@ function parseArgs(argv) {
     chunkSec: 45,
     startSec: 0,
     endSec: null,
+    fromCache: false,
+    replaceDraftsAfter: null,
   };
   for (let i = 2; i < argv.length; i += 1) {
     const a = argv[i];
@@ -67,6 +69,8 @@ function parseArgs(argv) {
     else if (a === '--chunk-sec' && argv[i + 1]) opts.chunkSec = Math.max(15, Math.min(45, Number(argv[++i]) || 45));
     else if (a === '--start' && argv[i + 1]) opts.startSec = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--end' && argv[i + 1]) opts.endSec = Number(argv[++i]);
+    else if (a === '--from-cache') opts.fromCache = true;
+    else if (a === '--replace-drafts-after' && argv[i + 1]) opts.replaceDraftsAfter = Number(argv[++i]);
   }
   return opts;
 }
@@ -350,7 +354,7 @@ function overlaps(a, b, minOverlap = 1.5) {
   return Math.min(a.end_sec, b.end_sec) - Math.max(a.start_sec, b.start_sec) >= minOverlap;
 }
 
-function writeAnnotationsNonDestructive(annotationsPath, videoPath, newDrafts) {
+function writeAnnotationsNonDestructive(annotationsPath, videoPath, newDrafts, opts = {}) {
   let doc = {
     version: 1,
     updated_at: new Date().toISOString(),
@@ -365,12 +369,23 @@ function writeAnnotationsNonDestructive(annotationsPath, videoPath, newDrafts) {
       // ignore corrupted read, start fresh
     }
   }
-  const humanRallies = doc.rallies.filter((r) => r.source !== 'auto_draft' || r.verified === true);
-  const existingAuto = doc.rallies.filter((r) => r.source === 'auto_draft' && !r.verified);
+  const isDraft = (r) => r.source === 'auto_draft' && !r.verified;
+  const humanRallies = doc.rallies.filter((r) => !isDraft(r));
+  let existingAuto = doc.rallies.filter(isDraft);
+
+  const replaceAfter = Number.isFinite(opts.replaceDraftsAfter) ? opts.replaceDraftsAfter : null;
+  if (opts.pruneBeforeMerge && replaceAfter !== null) {
+    existingAuto = existingAuto.filter((r) => {
+      if (r.start_sec >= replaceAfter) return false;
+      if (humanRallies.some((h) => overlaps(h, r, 0.1))) return false;
+      return true;
+    });
+  }
   const mergedAuto = [...existingAuto];
 
   for (const d of newDrafts) {
-    if (humanRallies.some((h) => overlaps(h, d, 1.5))) continue;
+    if (replaceAfter !== null && d.start_sec < replaceAfter) continue;
+    if (humanRallies.some((h) => overlaps(h, d, 0.1))) continue;
     if (mergedAuto.some((a) => overlaps(a, d, 1.5))) continue;
     mergedAuto.push(d);
   }
@@ -389,16 +404,22 @@ function writeAnnotationsNonDestructive(annotationsPath, videoPath, newDrafts) {
   return { humanCount: humanRallies.length, draftCount: mergedAuto.length, total: doc.rallies.length };
 }
 
-function mapDraftOutcome(endEvents, lastBounce) {
+function mapDraftOutcome(endEvents, lastBounce, serverSide) {
   const dbl = endEvents.find((e) => e.type === 'double_fault');
-  if (dbl) return { outcome: 'double_fault', bySide: 'unknown' };
+  if (dbl) {
+    return {
+      outcome: 'double_fault',
+      bySide: serverSide && serverSide !== 'unknown' ? serverSide : 'unknown',
+    };
+  }
   const f = endEvents.find((e) => e.type === 'fault');
   if (f) {
     const line = String(f.classification?.line || '');
-    if (line.includes('net')) return { outcome: 'serve_fault_net', bySide: f.classification?.side || 'unknown' };
-    if (line.includes('service')) return { outcome: 'serve_fault_long', bySide: f.classification?.side || 'unknown' };
-    if (line.includes('center')) return { outcome: 'serve_fault_wrong_box', bySide: f.classification?.side || 'unknown' };
-    return { outcome: 'serve_fault_wide', bySide: f.classification?.side || 'unknown' };
+    const bySide = serverSide && serverSide !== 'unknown' ? serverSide : (f.classification?.side || 'unknown');
+    if (line.includes('net')) return { outcome: 'serve_fault_net', bySide };
+    if (line.includes('service')) return { outcome: 'serve_fault_long', bySide };
+    if (line.includes('center')) return { outcome: 'serve_fault_wrong_box', bySide };
+    return { outcome: 'serve_fault_wide', bySide };
   }
   const pe = endEvents.find((e) => e.type === 'point_end');
   if (pe) {
@@ -421,13 +442,10 @@ function mapDraftOutcome(endEvents, lastBounce) {
 
 async function main() {
   const opts = parseArgs(process.argv);
-  if (!fs.existsSync(opts.videoPath)) {
+  const videoFile = path.basename(opts.videoPath);
+  if (!opts.fromCache && !fs.existsSync(opts.videoPath)) {
     throw new Error(`Video not found: ${opts.videoPath}`);
   }
-  const totalDur = probeDurationSec(opts.videoPath);
-  const scanStart = opts.startSec;
-  const scanEnd = opts.endSec !== null ? Math.min(totalDur, opts.endSec) : totalDur;
-  const videoFile = path.basename(opts.videoPath);
 
   const bundlePath = buildEngineBundle();
   let browser = null;
@@ -440,81 +458,124 @@ async function main() {
       MatchTurnTracker,
     } = await import(`file://${bundlePath}`);
 
-    // Initial court calibration on a mid-start frame
-    const calRaw = execFileSync(
-      FFMPEG,
-      [
-        '-hide_banner', '-loglevel', 'error',
-        '-ss', String(Math.min(scanEnd - 1, Math.max(scanStart, 30))),
-        '-i', opts.videoPath, '-frames:v', '1',
-        '-vf', 'scale=480:270', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-',
-      ],
-      { maxBuffer: 10 * 1024 * 1024 }
-    );
-    const baseCal = detectCourtQuadFromRgba(
-      new Uint8ClampedArray(calRaw.buffer, calRaw.byteOffset, calRaw.byteLength),
-      480,
-      270
-    );
-    if (!baseCal) throw new Error('Could not detect court quad for motion pre-filter.');
-    console.log(`Court calibrated (score=${baseCal.score.toFixed(3)})`);
-
-    const activeWindows = detectActiveWindows(opts.videoPath, baseCal.quad, scanStart, scanEnd);
-
-    // Split active windows into <= chunkSec chunks
-    const chunks = [];
-    for (const [ws, we] of activeWindows) {
-      let c = ws;
-      while (c < we - 1.5) {
-        const ce = Math.min(we, c + opts.chunkSec);
-        chunks.push([Number(c.toFixed(1)), Number(ce.toFixed(1))]);
-        c = ce;
-      }
-    }
-    console.log(`[Stage 2] Processing ${chunks.length} WebGPU chunks (fps=${opts.fps}, chunk<=${opts.chunkSec}s)...`);
-
     // Load optional cache
     let cache = {};
     if (fs.existsSync(opts.cachePath)) {
       try { cache = JSON.parse(fs.readFileSync(opts.cachePath, 'utf8')) || {}; } catch { cache = {}; }
     }
 
-    // Start ephemeral HTTP server for headless Chrome WebGPU
-    let currentRawBuf = Buffer.alloc(0);
-    server = http.createServer((req, res) => {
-      const p = new URL(req.url || '/', 'http://127.0.0.1').pathname;
-      if (p === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(EXTRACT_HTML); return; }
-      if (p === '/ort.mjs') { res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' }); fs.createReadStream(ORT_BUNDLE_PATH).pipe(res); return; }
-      if (p.startsWith('/ort/')) {
-        const fp = path.join(ORT_DIR, path.basename(p));
-        if (!fs.existsSync(fp)) { res.writeHead(404); res.end(); return; }
-        res.writeHead(200, { 'Content-Type': fp.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8' });
-        fs.createReadStream(fp).pipe(res);
-        return;
+    // Court calibration: prefer eval cache when --from-cache, else single-frame ffmpeg
+    let baseCal = null;
+    if (opts.fromCache) {
+      const evalCachePath = path.join(path.dirname(opts.cachePath), 'tracknet_eval_cache.json');
+      if (fs.existsSync(evalCachePath)) {
+        try {
+          const ec = JSON.parse(fs.readFileSync(evalCachePath, 'utf8'));
+          const hit = Object.values(ec).find((e) => e && e.calib && e.calib.quad);
+          if (hit) {
+            baseCal = hit.calib;
+            console.log(`Loaded court calibration from eval cache (score=${(baseCal.score || 0).toFixed(3)})`);
+          }
+        } catch {
+          // fall back to ffmpeg calibration
+        }
       }
-      if (p === '/models/tracknet_384x224_fp16.onnx') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); fs.createReadStream(MODEL_PATH).pipe(res); return; }
-      if (p === '/raw') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': currentRawBuf.length }); res.end(currentRawBuf); return; }
-      res.writeHead(404); res.end();
-    });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address();
+    }
+    if (!baseCal) {
+      const totalDur = probeDurationSec(opts.videoPath);
+      const scanEnd = opts.endSec !== null ? Math.min(totalDur, opts.endSec) : totalDur;
+      const calRaw = execFileSync(
+        FFMPEG,
+        [
+          '-hide_banner', '-loglevel', 'error',
+          '-ss', String(Math.min(scanEnd - 1, Math.max(opts.startSec, 30))),
+          '-i', opts.videoPath, '-frames:v', '1',
+          '-vf', 'scale=480:270', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-',
+        ],
+        { maxBuffer: 10 * 1024 * 1024 }
+      );
+      baseCal = detectCourtQuadFromRgba(
+        new Uint8ClampedArray(calRaw.buffer, calRaw.byteOffset, calRaw.byteLength),
+        480,
+        270
+      );
+      if (!baseCal) throw new Error('Could not detect court quad for motion pre-filter.');
+      console.log(`Court calibrated (score=${baseCal.score.toFixed(3)})`);
+    }
 
-    const { chromium } = require(path.join(REPO_ROOT, 'web', 'node_modules', 'playwright-core'));
-    browser = await chromium.launch({
-      executablePath: CHROME_PATH,
-      headless: true,
-      args: [
-        '--autoplay-policy=no-user-gesture-required',
-        '--enable-unsafe-webgpu',
-        '--use-gl=angle',
-        '--use-angle=metal',
-        '--ignore-gpu-blocklist',
-      ],
-    });
-    const page = await (await browser.newContext({ viewport: { width: 640, height: 480 } })).newPage();
-    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
-    const { backend } = await page.evaluate(() => window.__initTrackNet());
-    console.log(`TrackNet ready in headless Chrome (backend=${backend})`);
+    let chunks = [];
+    let currentRawBuf = Buffer.alloc(0);
+    let page = null;
+
+    if (opts.fromCache) {
+      const entries = Object.values(cache)
+        .filter((e) => e && Number.isFinite(e.cs) && Number.isFinite(e.ce) && Array.isArray(e.frames))
+        .sort((a, b) => a.cs - b.cs);
+      if (entries.length === 0) {
+        throw new Error(`No cached chunks found in ${opts.cachePath}`);
+      }
+      chunks = entries.map((e) => [e.cs, e.ce, e]);
+      console.log(`[--from-cache] Re-segmenting ${chunks.length} cached chunks (no ffmpeg/WebGPU)...`);
+      if (Number.isFinite(opts.replaceDraftsAfter)) {
+        const pruned = writeAnnotationsNonDestructive(opts.annotationsPath, opts.videoPath, [], {
+          replaceDraftsAfter: opts.replaceDraftsAfter,
+          pruneBeforeMerge: true,
+        });
+        console.log(
+          `[prune] Kept human=${pruned.humanCount}, pre-${opts.replaceDraftsAfter}s non-overlapping drafts=${pruned.draftCount}`
+        );
+      }
+    } else {
+      const totalDur = probeDurationSec(opts.videoPath);
+      const scanStart = opts.startSec;
+      const scanEnd = opts.endSec !== null ? Math.min(totalDur, opts.endSec) : totalDur;
+      const activeWindows = detectActiveWindows(opts.videoPath, baseCal.quad, scanStart, scanEnd);
+
+      for (const [ws, we] of activeWindows) {
+        let c = ws;
+        while (c < we - 1.5) {
+          const ce = Math.min(we, c + opts.chunkSec);
+          chunks.push([Number(c.toFixed(1)), Number(ce.toFixed(1)), null]);
+          c = ce;
+        }
+      }
+      console.log(`[Stage 2] Processing ${chunks.length} WebGPU chunks (fps=${opts.fps}, chunk<=${opts.chunkSec}s)...`);
+
+      server = http.createServer((req, res) => {
+        const p = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+        if (p === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(EXTRACT_HTML); return; }
+        if (p === '/ort.mjs') { res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' }); fs.createReadStream(ORT_BUNDLE_PATH).pipe(res); return; }
+        if (p.startsWith('/ort/')) {
+          const fp = path.join(ORT_DIR, path.basename(p));
+          if (!fs.existsSync(fp)) { res.writeHead(404); res.end(); return; }
+          res.writeHead(200, { 'Content-Type': fp.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8' });
+          fs.createReadStream(fp).pipe(res);
+          return;
+        }
+        if (p === '/models/tracknet_384x224_fp16.onnx') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); fs.createReadStream(MODEL_PATH).pipe(res); return; }
+        if (p === '/raw') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': currentRawBuf.length }); res.end(currentRawBuf); return; }
+        res.writeHead(404); res.end();
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+
+      const { chromium } = require(path.join(REPO_ROOT, 'web', 'node_modules', 'playwright-core'));
+      browser = await chromium.launch({
+        executablePath: CHROME_PATH,
+        headless: true,
+        args: [
+          '--autoplay-policy=no-user-gesture-required',
+          '--enable-unsafe-webgpu',
+          '--use-gl=angle',
+          '--use-angle=metal',
+          '--ignore-gpu-blocklist',
+        ],
+      });
+      page = await (await browser.newContext({ viewport: { width: 640, height: 480 } })).newPage();
+      await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
+      const { backend } = await page.evaluate(() => window.__initTrackNet());
+      console.log(`TrackNet ready in headless Chrome (backend=${backend})`);
+    }
 
     const W = 384;
     const H = 224;
@@ -523,11 +584,11 @@ async function main() {
     let totalNewDrafts = 0;
 
     for (let ci = 0; ci < chunks.length; ci += 1) {
-      const [cs, ce] = chunks[ci];
+      const [cs, ce, preEntry] = chunks[ci];
       const dur = Number((ce - cs).toFixed(1));
       const cKey = `${videoFile}|${cs}|${ce}|${opts.fps}`;
       const t0 = Date.now();
-      let entry = cache[cKey];
+      let entry = preEntry || cache[cKey];
       if (!entry) {
         currentRawBuf = execFileSync(
           FFMPEG,
@@ -564,8 +625,16 @@ async function main() {
       const flushDraft = (endSec, endEvents) => {
         if (!activeDraft) return;
         const duration = endSec - activeDraft.start_sec;
-        if (duration >= 2.0 || activeDraft.bounces.length >= 1) {
-          const { outcome, bySide } = mapDraftOutcome(endEvents, activeDraft.bounces[activeDraft.bounces.length - 1]);
+        if (duration < 1.2 && activeDraft.bounces.length === 0) {
+          activeDraft = null;
+          return;
+        }
+        if (duration >= 1.2 || activeDraft.bounces.length >= 1) {
+          const { outcome, bySide } = mapDraftOutcome(
+            endEvents,
+            activeDraft.bounces[activeDraft.bounces.length - 1],
+            activeDraft.server_side
+          );
           const winnerSide =
             bySide === 'near' ? 'far' : bySide === 'far' ? 'near' : activeDraft.lastWinner || null;
           chunkDrafts.push({
@@ -683,7 +752,9 @@ async function main() {
       if (activeDraft) flushDraft(ce, []);
 
       totalNewDrafts += chunkDrafts.length;
-      const merged = writeAnnotationsNonDestructive(opts.annotationsPath, opts.videoPath, chunkDrafts);
+      const merged = writeAnnotationsNonDestructive(opts.annotationsPath, opts.videoPath, chunkDrafts, {
+        replaceDraftsAfter: opts.replaceDraftsAfter,
+      });
       console.log(
         `  [${ci + 1}/${chunks.length}] ${cs.toFixed(1)}–${ce.toFixed(1)}s (${entry.nFrames}f in ${((Date.now() - t0) / 1000).toFixed(1)}s) -> +${chunkDrafts.length} drafts [verified=${merged.humanCount}, drafts=${merged.draftCount}, total=${merged.total}]`
       );

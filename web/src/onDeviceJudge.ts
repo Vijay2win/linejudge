@@ -670,6 +670,11 @@ export function isPointInActiveCourtVolume(
     }
   }
 
+  // 2b. Extended active-track OUT surround (strictly AFTER excludeBoxes so neighbor courts stay blocked)
+  if (hasCont && contDist <= 220 && g && g.u >= -24 && g.u <= 124 && g.v >= -24 && g.v <= 124) {
+    return true;
+  }
+
   const farTopY = Math.min(cal.quad.fl[1], cal.quad.fr[1]);
 
   // 3. Tier 1: low/mid-height flight directly above our court (allowed for seeding)
@@ -3274,7 +3279,18 @@ export class OnDeviceLineJudge {
       const predY = lastPt.y + lastPt.vy * (dtSec / 0.033);
       const distFromPred = Math.hypot(detX - predX, detY - predY);
       if (distFromPred > maxPredOutlier && jumpDist > maxJump * 0.58) {
-        predOutlier = true;
+        // Preserve sharp upward bounce reversals inside the extended court envelope
+        const isBounceReversal =
+          lastPt.vy > 3 &&
+          detY < lastPt.y - 2 &&
+          Math.abs(detX - lastPt.x) < maxJump * 0.72 &&
+          rawCourt.u >= -24 &&
+          rawCourt.u <= 124 &&
+          rawCourt.v >= -22 &&
+          rawCourt.v <= 122;
+        if (!isBounceReversal) {
+          predOutlier = true;
+        }
       }
     }
 
@@ -3284,9 +3300,15 @@ export class OnDeviceLineJudge {
     let serveLaunch: { side: 'near' | 'far'; u: number; ts: number } | null = null;
 
     // Overhead serve toss + strike detector (near & far baselines)
-    if (this.calibration.locked && this.calibration.quad && options.turnPhase !== 'in_rally') {
+    if (
+      this.calibration.locked &&
+      this.calibration.quad &&
+      options.turnPhase !== 'in_rally' &&
+      options.turnPhase !== 'serving' &&
+      now - this.lastBounceAt > 900
+    ) {
       const q = this.calibration.quad;
-      if (this.armedServeToss && now - this.armedServeToss.armedAtMs > 1800) {
+      if (this.armedServeToss && now - this.armedServeToss.armedAtMs > 1050) {
         this.armedServeToss = null;
       }
 
@@ -3298,12 +3320,19 @@ export class OnDeviceLineJudge {
         const distT = Math.hypot(dxT, dyT);
         const nearLaunch =
           armed.side === 'near' &&
+          rawCourt.v < 85 &&
+          detY < armed.tossY + 95 &&
+          distT <= 380 &&
           (dxT >= 55 || (distT >= 85 && rawCourt.v < 82 && detY < 560));
         const farLaunch =
           armed.side === 'far' &&
           (armed.tossX - detX >= 35 || dyT >= 28) &&
-          distT >= 42 &&
-          rawCourt.v > 6;
+          distT >= 45 &&
+          distT <= 320 &&
+          rawCourt.v > 8 &&
+          rawCourt.v < 72 &&
+          detY > armed.tossY + 10 &&
+          detY < 620;
         if (nearLaunch || farLaunch) {
           serveLaunch = { side: armed.side, u: armed.serverU, ts: now };
           this.armedServeToss = null;
@@ -3329,6 +3358,9 @@ export class OnDeviceLineJudge {
         }
         const startY = this.tossTrack[0].y;
         const totalRise = startY - minY;
+        const tossDx = Math.abs(apexX - this.tossTrack[0].x);
+        const isNearVerticalToss = tossDx <= 40 && totalRise >= tossDx * 1.15;
+        const isFarVerticalToss = tossDx <= 34 && totalRise >= tossDx * 1.4;
         const activePlayers = this.playerDepth.getPlayers(now);
         const overheadPlayer = activePlayers.some(
           (p) =>
@@ -3337,14 +3369,26 @@ export class OnDeviceLineJudge {
             detX >= p.bbox[0] - 50 &&
             detX <= p.bbox[2] + 50
         );
+        const belowPlayerWaist = activePlayers.some(
+          (p) =>
+            detX >= p.bbox[0] - 45 &&
+            detX <= p.bbox[2] + 45 &&
+            detY > p.bbox[1] + (p.bbox[3] - p.bbox[1]) * 0.45 &&
+            Math.abs(p.v - rawCourt.v) < 25
+        );
         const nearBaselineToss =
+          isNearVerticalToss &&
+          !belowPlayerWaist &&
           startY >= (this.calibration.farY + (this.calibration.nearY - this.calibration.farY) * 0.22) * 1000 &&
+          minY < (this.calibration.nearY - 0.145) * 1000 &&
           ((this.tossTrack.length >= 3 && totalRise >= 42) || (overheadPlayer && totalRise >= 20));
         const farBaselineToss =
-          minY <= (this.calibration.farY + 0.03) * 1000 &&
-          apexX / 1000 >= this.calibration.farLeftX - 0.1 &&
-          apexX / 1000 <= this.calibration.farRightX + 0.1 &&
-          ((this.tossTrack.length >= 2 && totalRise >= 22) || (overheadPlayer && totalRise >= 20));
+          isFarVerticalToss &&
+          !belowPlayerWaist &&
+          minY <= (this.calibration.farY - 0.01) * 1000 &&
+          apexX / 1000 >= this.calibration.farLeftX - 0.08 &&
+          apexX / 1000 <= this.calibration.farRightX + 0.08 &&
+          ((this.tossTrack.length >= 2 && totalRise >= 25) || (overheadPlayer && totalRise >= 20));
 
         if (nearBaselineToss || farBaselineToss) {
           const side: 'near' | 'far' = farBaselineToss && !nearBaselineToss ? 'far' : 'near';
@@ -3361,7 +3405,7 @@ export class OnDeviceLineJudge {
           };
         }
       }
-    } else if (options.turnPhase === 'in_rally') {
+    } else if (options.turnPhase === 'in_rally' || options.turnPhase === 'serving') {
       this.tossTrack = [];
       this.armedServeToss = null;
     }
@@ -3574,18 +3618,26 @@ export class OnDeviceLineJudge {
       // - Require genuine vector-direction reversal when accelerating (never fire on falling gravity arcs!)
       // - Do not fire a bogus racket hit while an overhead serve toss is armed
       const allInsideCourt =
-        g1.u >= 0 &&
-        g1.u <= 100 &&
-        g2.u >= 0 &&
-        g2.u <= 100 &&
-        g3.u >= 0 &&
-        g3.u <= 100 &&
-        g1.v >= 2 &&
-        g1.v <= 98 &&
-        g2.v >= 2 &&
-        g2.v <= 98 &&
-        g3.v >= 2 &&
-        g3.v <= 98;
+        g1.u >= -4 &&
+        g1.u <= 104 &&
+        g2.u >= -4 &&
+        g2.u <= 104 &&
+        g3.u >= -4 &&
+        g3.u <= 104 &&
+        g1.v >= -6 &&
+        g1.v <= 106 &&
+        g2.v >= -6 &&
+        g2.v <= 106 &&
+        g3.v >= -6 &&
+        g3.v <= 106 &&
+        t1.x > 14 &&
+        t1.x < 986 &&
+        t2.x > 14 &&
+        t2.x < 986 &&
+        t3.x > 14 &&
+        t3.x < 986 &&
+        t2.y > 14 &&
+        t2.y < 986;
       const isDepthReversal =
         allInsideCourt &&
         Math.abs(dvIn) >= 5.0 &&
@@ -3748,7 +3800,7 @@ export class OnDeviceLineJudge {
         // At ground contact (z = 0), ALWAYS use exact ground-plane homography for maximum line accuracy!
         const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
         const inCourtEnvelope =
-          projBounce.u >= -14 && projBounce.u <= 114 && projBounce.v >= -10 && projBounce.v <= 112;
+          projBounce.u >= -24 && projBounce.u <= 124 && projBounce.v >= -22 && projBounce.v <= 122;
 
         if (inCourtEnvelope) {
           this.lastBounceAt = now;

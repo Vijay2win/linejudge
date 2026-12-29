@@ -53,6 +53,26 @@ interface DraftState {
   notes: string;
 }
 
+interface ReviewEditState extends DraftState {
+  id: string;
+}
+
+interface UndoSnapshot {
+  rallies: RallyAnnotation[];
+  reviewIdx: number;
+  label: string;
+}
+
+function isDraftRally(r: RallyAnnotation | null | undefined): boolean {
+  return Boolean(r && r.source === 'auto_draft' && !r.verified);
+}
+
+function capSide(s: 'near' | 'far' | 'unknown' | null | undefined): string {
+  if (s === 'near') return 'Near';
+  if (s === 'far') return 'Far';
+  return 'Unclear';
+}
+
 function makeEmptyDraft(courtMode: 'singles' | 'doubles'): DraftState {
   return {
     start_sec: null,
@@ -124,6 +144,7 @@ export default function RallyAnnotatorModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const didInitSeekRef = useRef(false);
+  const wasOpenRef = useRef(false);
 
   const [rallies, setRallies] = useState<RallyAnnotation[]>(() =>
     [...initialAnnotations].sort((a, b) => a.start_sec - b.start_sec)
@@ -136,6 +157,11 @@ export default function RallyAnnotatorModal({
   const [speed, setSpeed] = useState<0.25 | 0.5 | 1 | 1.5 | 2>(1);
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [listFilter, setListFilter] = useState<'all' | 'draft' | 'verified'>('all');
+  const [uiMode, setUiMode] = useState<'review' | 'manual'>('manual');
+  const [reviewIdx, setReviewIdx] = useState(0);
+  const [reviewBadOpen, setReviewBadOpen] = useState(false);
+  const [reviewEdit, setReviewEdit] = useState<ReviewEditState | null>(null);
+  const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [localToast, setLocalToast] = useState<string>('');
   const toastTimerRef = useRef<number | null>(null);
 
@@ -146,18 +172,29 @@ export default function RallyAnnotatorModal({
     if (onNotify && kind !== 'info') onNotify(kind, msg);
   };
 
-  // Sync incoming list whenever modal opens
+  // Sync external list updates without resetting active review state; only reset on false -> true open
   useEffect(() => {
+    const sorted = [...initialAnnotations].sort((a, b) => a.start_sec - b.start_sec);
     if (!open) {
+      wasOpenRef.current = false;
       didInitSeekRef.current = false;
       return;
     }
-    setRallies([...initialAnnotations].sort((a, b) => a.start_sec - b.start_sec));
-    setDraft(makeEmptyDraft(defaultCourtMode));
-    setEditingId(null);
-    setLoopEnabled(false);
-    setSpeed(1);
-    setCurTime(initialTimeSec || 0);
+    setRallies(sorted);
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const hasDrafts = sorted.some((r) => isDraftRally(r));
+      setUiMode(hasDrafts ? 'review' : 'manual');
+      setReviewIdx(0);
+      setReviewBadOpen(false);
+      setReviewEdit(null);
+      setUndoStack([]);
+      setDraft(makeEmptyDraft(defaultCourtMode));
+      setEditingId(null);
+      setLoopEnabled(hasDrafts);
+      setSpeed(1);
+      setCurTime(initialTimeSec || 0);
+    }
   }, [open, initialAnnotations, defaultCourtMode, initialTimeSec]);
 
   useEffect(() => {
@@ -210,6 +247,189 @@ export default function RallyAnnotatorModal({
     const sorted = [...next].sort((a, b) => a.start_sec - b.start_sec);
     setRallies(sorted);
     onChangeAnnotations(sorted);
+  };
+
+  const draftRallies = useMemo(
+    () => rallies.filter((r) => isDraftRally(r)),
+    [rallies]
+  );
+  const verifiedRallies = useMemo(
+    () => rallies.filter((r) => !isDraftRally(r)),
+    [rallies]
+  );
+  const safeReviewIdx = draftRallies.length > 0 ? Math.max(0, Math.min(draftRallies.length - 1, reviewIdx)) : 0;
+  const currentDraft = draftRallies[safeReviewIdx] || null;
+
+  const findVerifiedOverlap = (r: RallyAnnotation | null): RallyAnnotation | null => {
+    if (!r) return null;
+    for (const v of verifiedRallies) {
+      if (v.id === r.id) continue;
+      if (r.start_sec < v.end_sec - 0.1 && r.end_sec > v.start_sec + 0.1) return v;
+    }
+    return null;
+  };
+
+  const overlappingDrafts = useMemo(
+    () => draftRallies.filter((d) => findVerifiedOverlap(d) !== null),
+    [draftRallies, verifiedRallies]
+  );
+  const currentOverlap = currentDraft ? findVerifiedOverlap(currentDraft) : null;
+
+  const pushUndo = (label: string) => {
+    setUndoStack((prev) => [
+      ...prev.slice(-29),
+      { rallies: rallies.map((r) => ({ ...r, bounces: r.bounces.map((b) => ({ ...b })) })), reviewIdx: safeReviewIdx, label },
+    ]);
+  };
+
+  const replayReviewClip = (target?: { start_sec: number | null } | null, autoplay = true) => {
+    const clip = target || (reviewBadOpen && reviewEdit ? reviewEdit : currentDraft);
+    if (!clip || clip.start_sec === null) return;
+    setLoopEnabled(true);
+    seekTo(Math.max(0, clip.start_sec - 0.4));
+    if (autoplay) void videoRef.current?.play().catch(() => {});
+  };
+
+  const getActiveHighlightRange = (): { start: number; end: number } | null => {
+    if (uiMode === 'review') {
+      const target = reviewBadOpen && reviewEdit ? reviewEdit : currentDraft;
+      if (target && target.start_sec !== null && target.end_sec !== null && target.end_sec > target.start_sec) {
+        return { start: target.start_sec, end: target.end_sec };
+      }
+      return null;
+    }
+    if (draft.start_sec !== null && draft.end_sec !== null && draft.end_sec > draft.start_sec) {
+      return { start: draft.start_sec, end: draft.end_sec };
+    }
+    return null;
+  };
+
+  const approveCurrentDraft = () => {
+    if (!currentDraft) return;
+    pushUndo('Mark Good');
+    const next = rallies.map((r) =>
+      r.id === currentDraft.id ? { ...r, source: 'human' as const, verified: true } : r
+    );
+    const nextDrafts = next.filter((r) => isDraftRally(r));
+    const nextIdx = Math.max(0, Math.min(nextDrafts.length - 1, safeReviewIdx));
+    commitAnnotations(next);
+    setReviewBadOpen(false);
+    setReviewEdit(null);
+    setReviewIdx(nextIdx);
+    showMsg('✓ Marked Good!', 'success');
+    if (nextDrafts[nextIdx]) replayReviewClip(nextDrafts[nextIdx], true);
+  };
+
+  const deleteCurrentDraft = (msg = 'Removed draft (Undo available)') => {
+    if (!currentDraft) return;
+    pushUndo('Delete Draft');
+    const next = rallies.filter((r) => r.id !== currentDraft.id);
+    const nextDrafts = next.filter((r) => isDraftRally(r));
+    const nextIdx = Math.max(0, Math.min(nextDrafts.length - 1, safeReviewIdx));
+    commitAnnotations(next);
+    setReviewBadOpen(false);
+    setReviewEdit(null);
+    setReviewIdx(nextIdx);
+    showMsg(msg);
+    if (nextDrafts[nextIdx]) replayReviewClip(nextDrafts[nextIdx], true);
+  };
+
+  const openBadFixPanel = () => {
+    if (!currentDraft) return;
+    const autoWin = deriveWinner(currentDraft.outcome, currentDraft.by_side, 'auto');
+    let override: DraftState['winner_override'] = 'auto';
+    if (currentDraft.outcome !== 'let' && currentDraft.outcome !== 'other' && currentDraft.winner_side !== autoWin) {
+      override = currentDraft.winner_side === 'near' || currentDraft.winner_side === 'far' ? currentDraft.winner_side : 'none';
+    }
+    setReviewEdit({
+      id: currentDraft.id,
+      start_sec: currentDraft.start_sec,
+      end_sec: currentDraft.end_sec,
+      court_mode: currentDraft.court_mode || defaultCourtMode,
+      server_side: currentDraft.server_side || 'unknown',
+      serve_number: currentDraft.serve_number || 1,
+      serve_box: currentDraft.serve_box || 'unknown',
+      outcome: currentDraft.outcome,
+      by_side: currentDraft.by_side || 'unknown',
+      winner_override: override,
+      bounces: (currentDraft.bounces || []).map((b) => ({ ...b })),
+      notes: currentDraft.notes || '',
+    });
+    setReviewBadOpen(true);
+  };
+
+  const saveBadFix = () => {
+    if (!reviewEdit) return;
+    if (reviewEdit.start_sec === null || reviewEdit.end_sec === null || reviewEdit.end_sec <= reviewEdit.start_sec) {
+      showMsg('End time must be after Start time');
+      return;
+    }
+    if (!reviewEdit.outcome) {
+      showMsg('Pick how the point actually ended');
+      return;
+    }
+    if (!reviewEdit.by_side) {
+      showMsg('Pick who made the fault / winner');
+      return;
+    }
+    pushUndo('Fix Draft');
+    const updated: RallyAnnotation = {
+      id: reviewEdit.id,
+      video_file: videoName || undefined,
+      start_sec: round1(reviewEdit.start_sec),
+      end_sec: round1(reviewEdit.end_sec),
+      court_mode: reviewEdit.court_mode,
+      server_side: reviewEdit.server_side,
+      serve_number: reviewEdit.serve_number,
+      serve_box: reviewEdit.serve_box,
+      outcome: reviewEdit.outcome,
+      by_side: reviewEdit.by_side,
+      winner_side: deriveWinner(reviewEdit.outcome, reviewEdit.by_side, reviewEdit.winner_override),
+      bounces: [...reviewEdit.bounces]
+        .sort((a, b) => a.ts_sec - b.ts_sec)
+        .map((b) => ({ ts_sec: round1(b.ts_sec), side: b.side, call: b.call })),
+      notes: reviewEdit.notes.trim().slice(0, 300),
+      created_at: new Date().toISOString(),
+      source: 'human',
+      verified: true,
+    };
+    const next = rallies.map((r) => (r.id === reviewEdit.id ? updated : r));
+    const nextDrafts = next.filter((r) => isDraftRally(r));
+    const nextIdx = Math.max(0, Math.min(nextDrafts.length - 1, safeReviewIdx));
+    commitAnnotations(next);
+    setReviewBadOpen(false);
+    setReviewEdit(null);
+    setReviewIdx(nextIdx);
+    showMsg('✓ Fix saved!', 'success');
+    if (nextDrafts[nextIdx]) replayReviewClip(nextDrafts[nextIdx], true);
+  };
+
+  const cleanOverlappingDrafts = () => {
+    const overlapIds = new Set(overlappingDrafts.map((d) => d.id));
+    if (overlapIds.size === 0) return;
+    pushUndo(`Remove ${overlapIds.size} duplicates`);
+    const next = rallies.filter((r) => !overlapIds.has(r.id));
+    const nextDrafts = next.filter((r) => isDraftRally(r));
+    const nextIdx = Math.max(0, Math.min(nextDrafts.length - 1, safeReviewIdx));
+    commitAnnotations(next);
+    setReviewBadOpen(false);
+    setReviewEdit(null);
+    setReviewIdx(nextIdx);
+    showMsg(`Removed ${overlapIds.size} duplicate draft${overlapIds.size === 1 ? '' : 's'}`, 'success');
+  };
+
+  const undoLastReviewAction = () => {
+    if (undoStack.length === 0) return;
+    const snap = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    commitAnnotations(snap.rallies);
+    setReviewIdx(snap.reviewIdx);
+    setReviewBadOpen(false);
+    setReviewEdit(null);
+    showMsg(`↩ Undid: ${snap.label}`);
+    const restoredDrafts = snap.rallies.filter((r) => isDraftRally(r));
+    const target = restoredDrafts[Math.max(0, Math.min(restoredDrafts.length - 1, snap.reviewIdx))];
+    if (target) replayReviewClip(target, false);
   };
 
   const saveDraft = () => {
@@ -300,12 +520,18 @@ export default function RallyAnnotatorModal({
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
-        saveDraft();
+        if (uiMode === 'review' && reviewBadOpen) saveBadFix();
+        else saveDraft();
         return;
       }
       if (e.key === 'Escape' && !typing) {
         e.preventDefault();
-        onClose();
+        if (uiMode === 'review' && reviewBadOpen) {
+          setReviewBadOpen(false);
+          setReviewEdit(null);
+        } else {
+          onClose();
+        }
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -325,6 +551,45 @@ export default function RallyAnnotatorModal({
       } else if (k === 'l') {
         e.preventDefault();
         seekTo((videoRef.current?.currentTime || 0) + 5);
+      } else if (uiMode === 'review') {
+        if (!reviewBadOpen) {
+          if (k === 'y' || e.key === 'Enter') {
+            e.preventDefault();
+            approveCurrentDraft();
+          } else if (k === 'n') {
+            e.preventDefault();
+            openBadFixPanel();
+          } else if (k === 'x' || e.key === 'Backspace') {
+            e.preventDefault();
+            deleteCurrentDraft();
+          } else if (k === 'k' && draftRallies.length > 0) {
+            e.preventDefault();
+            const nextIdx = (safeReviewIdx + 1) % draftRallies.length;
+            setReviewIdx(nextIdx);
+            replayReviewClip(draftRallies[nextIdx], true);
+          } else if (k === 'z') {
+            e.preventDefault();
+            undoLastReviewAction();
+          } else if (k === 'r') {
+            e.preventDefault();
+            replayReviewClip(currentDraft, true);
+          }
+        } else {
+          if (k === 'i' && reviewEdit) {
+            e.preventDefault();
+            const t = round1(videoRef.current?.currentTime || 0);
+            setReviewEdit((prev) => (prev ? { ...prev, start_sec: t } : prev));
+            showMsg(`Start set to ${fmtTime(t)}`);
+          } else if (k === 'o' && reviewEdit) {
+            e.preventDefault();
+            const t = round1(videoRef.current?.currentTime || 0);
+            setReviewEdit((prev) => (prev ? { ...prev, end_sec: t } : prev));
+            showMsg(`End set to ${fmtTime(t)}`);
+          } else if (k === 's') {
+            e.preventDefault();
+            saveBadFix();
+          }
+        }
       } else if (k === 'i') {
         e.preventDefault();
         const t = round1(videoRef.current?.currentTime || 0);
@@ -458,11 +723,19 @@ export default function RallyAnnotatorModal({
                   setDuration(v.duration || 0);
                   if (!didInitSeekRef.current) {
                     didInitSeekRef.current = true;
-                    v.pause();
-                    if (initialTimeSec > 0 && Number.isFinite(v.duration) && v.duration > 0) {
-                      const t = Math.min(v.duration, Math.max(0, initialTimeSec));
-                      v.currentTime = t;
-                      setCurTime(t);
+                    if (uiMode === 'review' && currentDraft) {
+                      const padStart = Math.max(0, Math.min(v.duration || Infinity, currentDraft.start_sec - 0.4));
+                      v.currentTime = padStart;
+                      setCurTime(padStart);
+                      setLoopEnabled(true);
+                      void v.play().catch(() => {});
+                    } else {
+                      v.pause();
+                      if (initialTimeSec > 0 && Number.isFinite(v.duration) && v.duration > 0) {
+                        const t = Math.min(v.duration, Math.max(0, initialTimeSec));
+                        v.currentTime = t;
+                        setCurTime(t);
+                      }
                     }
                   }
                 }}
@@ -470,14 +743,16 @@ export default function RallyAnnotatorModal({
                   const v = e.currentTarget;
                   const t = v.currentTime || 0;
                   setCurTime(t);
-                  if (
-                    loopEnabled &&
-                    draft.start_sec !== null &&
-                    draft.end_sec !== null &&
-                    draft.end_sec > draft.start_sec &&
-                    t >= draft.end_sec
-                  ) {
-                    v.currentTime = draft.start_sec;
+                  if (loopEnabled) {
+                    const hl = getActiveHighlightRange();
+                    if (hl) {
+                      const pad = uiMode === 'review' ? 0.4 : 0;
+                      const start = Math.max(0, hl.start - pad);
+                      const end = Number.isFinite(v.duration) && v.duration > 0 ? Math.min(v.duration, hl.end + pad) : hl.end + pad;
+                      if (end > start && t >= end) {
+                        v.currentTime = start;
+                      }
+                    }
                   }
                 }}
                 onPlay={() => setPlaying(true)}
@@ -558,18 +833,19 @@ export default function RallyAnnotatorModal({
                       />
                     );
                   })}
-                {effDur > 0 &&
-                  draft.start_sec !== null &&
-                  draft.end_sec !== null &&
-                  draft.end_sec > draft.start_sec && (
+                {effDur > 0 && (() => {
+                  const hl = getActiveHighlightRange();
+                  if (!hl) return null;
+                  return (
                     <div
                       className="lj-ann-tl-draft"
                       style={{
-                        left: `${Math.max(0, Math.min(100, (draft.start_sec / effDur) * 100))}%`,
-                        width: `${Math.max(0.4, Math.min(100, ((draft.end_sec - draft.start_sec) / effDur) * 100))}%`,
+                        left: `${Math.max(0, Math.min(100, (hl.start / effDur) * 100))}%`,
+                        width: `${Math.max(0.4, Math.min(100, ((hl.end - hl.start) / effDur) * 100))}%`,
                       }}
                     />
-                  )}
+                  );
+                })()}
                 {effDur > 0 && (
                   <div
                     className="lj-ann-tl-head"
@@ -657,8 +933,483 @@ export default function RallyAnnotatorModal({
             )}
           </div>
 
-          {/* Right column: form + saved list */}
+          {/* Right column: guided Review Queue + classic manual form/list */}
           <div className="lj-ann-side">
+            <div className="lj-ann-mode-tabs">
+              <button
+                type="button"
+                className={`lj-ann-mode-tab ${uiMode === 'review' ? 'active' : ''}`}
+                onClick={() => {
+                  setUiMode('review');
+                  if (currentDraft) replayReviewClip(currentDraft, true);
+                }}
+              >
+                ✨ Review Drafts ({draftRallies.length})
+              </button>
+              <button
+                type="button"
+                className={`lj-ann-mode-tab ${uiMode === 'manual' ? 'active' : ''}`}
+                onClick={() => setUiMode('manual')}
+              >
+                📝 Manual / All
+              </button>
+            </div>
+
+            {uiMode === 'review' ? (
+              <div className="lj-ann-card">
+                {draftRallies.length === 0 || !currentDraft ? (
+                  <div className="lj-ann-rev-done">
+                    <div style={{ fontSize: 30 }}>🎉</div>
+                    <div style={{ fontSize: 15, fontWeight: 800 }}>All AI drafts reviewed!</div>
+                    <div className="lj-ann-muted">
+                      You have {verifiedRallies.length} verified rallies ready for training.
+                    </div>
+                    <button
+                      type="button"
+                      className="lj-ann-btn primary"
+                      onClick={() => setUiMode('manual')}
+                    >
+                      Open Manual / All List
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="lj-ann-rev-head">
+                      <span className="lj-ann-rev-counter">
+                        Draft {safeReviewIdx + 1} of {draftRallies.length}
+                      </span>
+                      <span className="lj-ann-muted-xs">
+                        {verifiedRallies.length} verified · {draftRallies.length} left
+                      </span>
+                    </div>
+                    <div className="lj-ann-rev-progress">
+                      <div
+                        className="lj-ann-rev-progress-fill"
+                        style={{
+                          width: `${
+                            verifiedRallies.length + draftRallies.length > 0
+                              ? Math.round(
+                                  (verifiedRallies.length /
+                                    (verifiedRallies.length + draftRallies.length)) *
+                                    100
+                                )
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    <div className="lj-ann-row" style={{ marginBottom: 10 }}>
+                      <button
+                        type="button"
+                        className="lj-ann-btn sm"
+                        onClick={() => {
+                          setReviewBadOpen(false);
+                          setReviewEdit(null);
+                          const nextIdx = (safeReviewIdx - 1 + draftRallies.length) % draftRallies.length;
+                          setReviewIdx(nextIdx);
+                          replayReviewClip(draftRallies[nextIdx], true);
+                        }}
+                      >
+                        ← Prev
+                      </button>
+                      <button
+                        type="button"
+                        className="lj-ann-btn sm"
+                        onClick={() => {
+                          setReviewBadOpen(false);
+                          setReviewEdit(null);
+                          const nextIdx = (safeReviewIdx + 1) % draftRallies.length;
+                          setReviewIdx(nextIdx);
+                          replayReviewClip(draftRallies[nextIdx], true);
+                        }}
+                      >
+                        Skip →
+                      </button>
+                      <button
+                        type="button"
+                        className="lj-ann-btn sm"
+                        style={{ marginLeft: 'auto' }}
+                        disabled={undoStack.length === 0}
+                        onClick={undoLastReviewAction}
+                      >
+                        ↩ Undo [Z]
+                      </button>
+                    </div>
+
+                    {overlappingDrafts.length > 0 && (
+                      <div className="lj-ann-rev-overlap">
+                        <span>
+                          ⚠️ {overlappingDrafts.length} draft{overlappingDrafts.length === 1 ? '' : 's'} overlap verified rallies
+                        </span>
+                        <button
+                          type="button"
+                          className="lj-ann-btn sm danger"
+                          onClick={cleanOverlappingDrafts}
+                        >
+                          Remove {overlappingDrafts.length} duplicate{overlappingDrafts.length === 1 ? '' : 's'}
+                        </button>
+                      </div>
+                    )}
+
+                    {currentOverlap && (
+                      <div className="lj-ann-rev-overlap">
+                        <span>
+                          ⚠️ Overlaps verified {fmtTime(currentOverlap.start_sec)} → {fmtTime(currentOverlap.end_sec)} (
+                          {OUTCOME_MAP[currentOverlap.outcome]?.label || currentOverlap.outcome})
+                        </span>
+                        <button
+                          type="button"
+                          className="lj-ann-btn sm danger"
+                          onClick={() => deleteCurrentDraft('Deleted duplicate draft')}
+                        >
+                          Delete Duplicate
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="lj-ann-rev-summary">
+                      <div className="lj-ann-rev-summary-top">
+                        <span>
+                          {fmtTime(currentDraft.start_sec)} → {fmtTime(currentDraft.end_sec)} ·{' '}
+                          {Math.max(0, currentDraft.end_sec - currentDraft.start_sec).toFixed(1)}s
+                        </span>
+                        <button
+                          type="button"
+                          className="lj-ann-btn sm"
+                          onClick={() => replayReviewClip(currentDraft, true)}
+                        >
+                          ↻ Replay Clip [R]
+                        </button>
+                      </div>
+                      <div className="lj-ann-rev-headline">
+                        {capSide(currentDraft.server_side)}{' '}
+                        {currentDraft.serve_number === 2 ? '2nd' : '1st'} Serve →{' '}
+                        {OUTCOME_MAP[currentDraft.outcome]?.label || currentDraft.outcome}
+                        {currentDraft.by_side && currentDraft.by_side !== 'unknown'
+                          ? ` (by ${capSide(currentDraft.by_side)})`
+                          : ''}
+                      </div>
+                      <div className="lj-ann-muted">
+                        {[
+                          currentDraft.winner_side ? `Winner: ${capSide(currentDraft.winner_side)}` : '',
+                          currentDraft.bounces.length > 0
+                            ? `${currentDraft.bounces.length} bounce${currentDraft.bounces.length === 1 ? '' : 's'}`
+                            : '',
+                          currentDraft.court_mode,
+                          currentDraft.notes,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </div>
+
+                    {!reviewBadOpen || !reviewEdit ? (
+                      <div>
+                        <div className="lj-ann-rev-prompt">Is this rally accurate?</div>
+                        <div className="lj-ann-rev-decision-grid">
+                          <button
+                            type="button"
+                            className="lj-ann-btn big-good"
+                            onClick={approveCurrentDraft}
+                          >
+                            👍 Good [Y]
+                          </button>
+                          <button
+                            type="button"
+                            className="lj-ann-btn big-bad"
+                            onClick={openBadFixPanel}
+                          >
+                            👎 Bad — Fix [N]
+                          </button>
+                        </div>
+                        <div className="lj-ann-rev-sub-actions">
+                          <button
+                            type="button"
+                            className="lj-ann-btn sm danger"
+                            onClick={() => deleteCurrentDraft()}
+                          >
+                            🗑️ Not a rally (Delete) [X]
+                          </button>
+                          <button
+                            type="button"
+                            className="lj-ann-btn sm"
+                            onClick={() => {
+                              const nextIdx = (safeReviewIdx + 1) % draftRallies.length;
+                              setReviewIdx(nextIdx);
+                              replayReviewClip(draftRallies[nextIdx], true);
+                            }}
+                          >
+                            Skip → [K]
+                          </button>
+                        </div>
+                        <div className="lj-ann-rev-keys">
+                          Keys: <kbd>Y</kbd> Good · <kbd>N</kbd> Bad · <kbd>X</kbd> Delete ·{' '}
+                          <kbd>K</kbd> Skip · <kbd>R</kbd> Replay · <kbd>Z</kbd> Undo
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="lj-ann-rev-fix">
+                        <div className="lj-ann-rev-head">
+                          <strong style={{ fontSize: 12.5, color: '#fcd34d' }}>
+                            What was wrong? Fix &amp; save
+                          </strong>
+                          <button
+                            type="button"
+                            className="lj-ann-btn sm danger"
+                            onClick={() => deleteCurrentDraft()}
+                          >
+                            🚫 Actually, Not a Rally
+                          </button>
+                        </div>
+
+                        <div>
+                          <div className="lj-ann-rev-step-label">
+                            <span>1. Timing (optional)</span>
+                            <button
+                              type="button"
+                              className="lj-ann-btn sm"
+                              onClick={() => replayReviewClip(reviewEdit, true)}
+                            >
+                              ▶ Preview Clip
+                            </button>
+                          </div>
+                          {(['start_sec', 'end_sec'] as const).map((field) => {
+                            const isStart = field === 'start_sec';
+                            const val = reviewEdit[field] ?? 0;
+                            return (
+                              <div key={field} className="lj-ann-rev-nudge">
+                                <span className="lj-ann-rev-nudge-tag">
+                                  {isStart ? 'Start' : 'End'}
+                                </span>
+                                <span className="lj-ann-rev-nudge-time">{fmtTime(val)}</span>
+                                {[-1, -0.5].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    className="lj-ann-btn sm"
+                                    onClick={() =>
+                                      setReviewEdit((p) =>
+                                        p
+                                          ? {
+                                              ...p,
+                                              [field]: round1(
+                                                Math.max(0, Math.min(effDur || Infinity, (p[field] ?? 0) + d))
+                                              ),
+                                            }
+                                          : p
+                                      )
+                                    }
+                                  >
+                                    {d}s
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  className="lj-ann-btn sm primary"
+                                  onClick={() => {
+                                    const t = round1(videoRef.current?.currentTime || curTime || 0);
+                                    setReviewEdit((p) => (p ? { ...p, [field]: t } : p));
+                                  }}
+                                >
+                                  Set = Now [{isStart ? 'I' : 'O'}]
+                                </button>
+                                {[0.5, 1].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    className="lj-ann-btn sm"
+                                    onClick={() =>
+                                      setReviewEdit((p) =>
+                                        p
+                                          ? {
+                                              ...p,
+                                              [field]: round1(
+                                                Math.max(0, Math.min(effDur || Infinity, (p[field] ?? 0) + d))
+                                              ),
+                                            }
+                                          : p
+                                      )
+                                    }
+                                  >
+                                    +{d}s
+                                  </button>
+                                ))}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div>
+                          <div className="lj-ann-rev-step-label">
+                            <span>2. How did the point actually end?</span>
+                          </div>
+                          <div className="lj-ann-outcome-grid">
+                            {OUTCOMES.map((o) => (
+                              <button
+                                key={o.id}
+                                type="button"
+                                className={`lj-ann-pill ${o.cat} ${reviewEdit.outcome === o.id ? 'selected' : ''}`}
+                                onClick={() => setReviewEdit((p) => (p ? { ...p, outcome: o.id } : p))}
+                              >
+                                {o.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="lj-ann-rev-step-label">
+                            <span>
+                              {reviewEdit.outcome === 'winner'
+                                ? '3. Who hit the winner?'
+                                : '3. Who made the fault / error?'}
+                            </span>
+                          </div>
+                          <div className="lj-ann-pill-row">
+                            {(['near', 'far', 'unknown'] as const).map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                style={s !== 'unknown' ? { flex: 1 } : undefined}
+                                className={`lj-ann-pill ${reviewEdit.by_side === s ? 'selected' : ''}`}
+                                onClick={() => setReviewEdit((p) => (p ? { ...p, by_side: s } : p))}
+                              >
+                                {s === 'near' ? 'Near Side' : s === 'far' ? 'Far Side' : 'Unclear'}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="lj-ann-ctx-grid">
+                            <div>
+                              <div className="lj-ann-muted-xs">Server Side</div>
+                              <div className="lj-ann-pill-row">
+                                {(['near', 'far', 'unknown'] as const).map((s) => (
+                                  <button
+                                    key={s}
+                                    type="button"
+                                    className={`lj-ann-pill ${reviewEdit.server_side === s ? 'selected' : ''}`}
+                                    onClick={() => setReviewEdit((p) => (p ? { ...p, server_side: s } : p))}
+                                  >
+                                    {s === 'near' ? 'Near' : s === 'far' ? 'Far' : '?'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="lj-ann-muted-xs">Serve #</div>
+                              <div className="lj-ann-pill-row">
+                                {([1, 2] as const).map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    className={`lj-ann-pill ${reviewEdit.serve_number === n ? 'selected' : ''}`}
+                                    onClick={() => setReviewEdit((p) => (p ? { ...p, serve_number: n } : p))}
+                                  >
+                                    {n === 1 ? '1st' : '2nd'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <details className="lj-ann-rev-more">
+                          <summary>▸ More details (court mode, serve box, winner override, notes)</summary>
+                          <div className="lj-ann-rev-more-body">
+                            <div className="lj-ann-ctx-grid">
+                              <div>
+                                <div className="lj-ann-muted-xs">Court Mode</div>
+                                <div className="lj-ann-pill-row">
+                                  {(['doubles', 'singles'] as const).map((m) => (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      className={`lj-ann-pill ${reviewEdit.court_mode === m ? 'selected' : ''}`}
+                                      onClick={() => setReviewEdit((p) => (p ? { ...p, court_mode: m } : p))}
+                                    >
+                                      {m === 'doubles' ? 'Doubles' : 'Singles'}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="lj-ann-muted-xs">Serve Box</div>
+                                <div className="lj-ann-pill-row">
+                                  {(['deuce', 'ad', 'unknown'] as const).map((b) => (
+                                    <button
+                                      key={b}
+                                      type="button"
+                                      className={`lj-ann-pill ${reviewEdit.serve_box === b ? 'selected' : ''}`}
+                                      onClick={() => setReviewEdit((p) => (p ? { ...p, serve_box: b } : p))}
+                                    >
+                                      {b === 'deuce' ? 'Deuce' : b === 'ad' ? 'Ad' : '?'}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                            <div>
+                              <div className="lj-ann-muted-xs">Winner Override</div>
+                              <select
+                                className="lj-ann-select-sm"
+                                style={{ width: '100%' }}
+                                value={reviewEdit.winner_override}
+                                onChange={(e) =>
+                                  setReviewEdit((p) =>
+                                    p
+                                      ? {
+                                          ...p,
+                                          winner_override: e.target.value as DraftState['winner_override'],
+                                        }
+                                      : p
+                                  )
+                                }
+                              >
+                                <option value="auto">Auto winner</option>
+                                <option value="near">Winner: Near</option>
+                                <option value="far">Winner: Far</option>
+                                <option value="none">No winner</option>
+                              </select>
+                            </div>
+                            <div>
+                              <div className="lj-ann-muted-xs">Notes</div>
+                              <textarea
+                                className="lj-ann-textarea"
+                                value={reviewEdit.notes}
+                                placeholder="What happened?"
+                                onChange={(e) =>
+                                  setReviewEdit((p) => (p ? { ...p, notes: e.target.value } : p))
+                                }
+                              />
+                            </div>
+                          </div>
+                        </details>
+
+                        <div className="lj-ann-row" style={{ justifyContent: 'space-between' }}>
+                          <button
+                            type="button"
+                            className="lj-ann-btn"
+                            onClick={() => {
+                              setReviewBadOpen(false);
+                              setReviewEdit(null);
+                            }}
+                          >
+                            Cancel [Esc]
+                          </button>
+                          <button
+                            type="button"
+                            className="lj-ann-btn success"
+                            onClick={saveBadFix}
+                          >
+                            ✅ Save Fix &amp; Next → [S]
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+            <>
             <div className="lj-ann-card">
               <div className="lj-ann-section-title">
                 <span>{editingId ? 'Editing Saved Rally' : 'New Rally Annotation'}</span>
@@ -1051,6 +1802,8 @@ export default function RallyAnnotatorModal({
                 );
               })()}
             </div>
+            </>
+            )}
           </div>
         </main>
       </div>
