@@ -3,7 +3,7 @@
  * Automated cached evaluation harness against human-annotated rallies in eval/annotations.json.
  *
  * Stage 1 (cached, Headless Chrome + Metal WebGPU):
- *   Runs ffmpeg (10fps, 384x224) + real TrackNet ONNX FP16 model on WebGPU inside headless Chrome
+ *   Runs ffmpeg (10fps, 512x288) + real WASB HRNet ONNX model on WebGPU inside headless Chrome
  *   + 480x270 court quad calibration on each rally window [start_sec - 2.0, end_sec + 2.5].
  *   Saves raw per-frame blobs incrementally to cache so future re-runs after tracker/physics
  *   changes complete in < 1 second.
@@ -34,8 +34,8 @@ const require = createRequire(import.meta.url);
 const DEFAULT_ANNOTATIONS = path.join(REPO_ROOT, 'eval', 'annotations.json');
 const DEFAULT_VIDEO = '/Users/vijay.parthasarathy/Downloads/tennis_1798131074116.mp4';
 const DEFAULT_CACHE =
-  '/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/cb87124c-f20e-4345-b760-218dcbece823/scratch/tracknet_eval_cache.json';
-const MODEL_PATH = path.join(REPO_ROOT, 'web', 'public', 'models', 'tracknet_384x224_fp16.onnx');
+  '/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/cb87124c-f20e-4345-b760-218dcbece823/scratch/wasb/wasb_eval_56_cache.json';
+const MODEL_PATH = path.join(REPO_ROOT, 'web', 'public', 'models', 'wasb_tennis.onnx');
 const ORT_BUNDLE_PATH = path.join(
   REPO_ROOT,
   'web',
@@ -95,9 +95,11 @@ import * as ort from '/ort.mjs';
 if (typeof ort.InferenceSession !== 'function') {
   throw new Error('ort.InferenceSession missing from /ort.mjs');
 }
-const W = 384;
-const H = 224;
+const W = 512;
+const H = 288;
 const PLANE = W * H;
+const MEAN = [0.485, 0.456, 0.406];
+const STD = [0.229, 0.224, 0.225];
 
 let session = null;
 let backend = 'wasm';
@@ -110,7 +112,7 @@ async function ensureSession() {
     ort.env.wasm.wasmPaths = '/ort/';
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.proxy = false;
-    const resp = await fetch('/models/tracknet_384x224_fp16.onnx');
+    const resp = await fetch('/models/wasb_tennis.onnx');
     if (!resp.ok) throw new Error('Model fetch failed: ' + resp.status);
     const modelBytes = new Uint8Array(await resp.arrayBuffer());
     const hasGpu = typeof navigator.gpu !== 'undefined';
@@ -135,7 +137,7 @@ async function ensureSession() {
     // Warmup pass for shader compilation
     const warm = new ort.Tensor('float32', new Float32Array(9 * PLANE), [1, 9, H, W]);
     const wout = await session.run({ input: warm });
-    wout.scoremap?.dispose?.();
+    wout.heatmaps?.dispose?.();
     warm.dispose?.();
     return session;
   })();
@@ -169,9 +171,9 @@ window.__runRally = async (rawUrl, nFrames) => {
     const dst = framePlanes[head];
     for (let i = 0; i < PLANE; i += 1) {
       const p = off + i * 4;
-      dst[i] = rgba[p + 2] / 255;
-      dst[PLANE + i] = rgba[p + 1] / 255;
-      dst[2 * PLANE + i] = rgba[p] / 255;
+      dst[i] = (rgba[p] / 255 - MEAN[0]) / STD[0];
+      dst[PLANE + i] = (rgba[p + 1] / 255 - MEAN[1]) / STD[1];
+      dst[2 * PLANE + i] = (rgba[p + 2] / 255 - MEAN[2]) / STD[2];
     }
     const curIdx = head;
     const prevIdx = (head + 2) % 3;
@@ -182,16 +184,17 @@ window.__runRally = async (rawUrl, nFrames) => {
       continue;
     }
 
-    stacked.set(framePlanes[curIdx], 0);
+    stacked.set(framePlanes[prev2Idx], 0);
     stacked.set(framePlanes[prevIdx], 3 * PLANE);
-    stacked.set(framePlanes[prev2Idx], 6 * PLANE);
+    stacked.set(framePlanes[curIdx], 6 * PLANE);
     const inputTensor = new ort.Tensor('float32', stacked, [1, 9, H, W]);
     const out = await sess.run({ input: inputTensor });
-    const rawData = await (out.scoremap.getData ? out.scoremap.getData() : out.scoremap.data);
+    const rawData = await (out.heatmaps.getData ? out.heatmaps.getData() : out.heatmaps.data);
+    const chOff = 2 * PLANE;
     visited.fill(0);
     const blobs = [];
     for (let i = 0; i < PLANE; i += 1) {
-      if (rawData[i] < 0.38 || visited[i]) continue;
+      if (rawData[chOff + i] < 0.45 || visited[i]) continue;
       let qh = 0;
       let qt = 0;
       bfsQ[qt++] = i;
@@ -203,7 +206,7 @@ window.__runRally = async (rawUrl, nFrames) => {
       let area = 0;
       while (qh < qt) {
         const idx = bfsQ[qh++];
-        const val = rawData[idx];
+        const val = rawData[chOff + idx];
         const y = (idx / W) | 0;
         const x = idx - y * W;
         const w = Math.max(0.1, val);
@@ -212,24 +215,24 @@ window.__runRally = async (rawUrl, nFrames) => {
         sy += y * w;
         if (val > pk) pk = val;
         area += 1;
-        if (x > 0 && !visited[idx - 1] && rawData[idx - 1] >= 0.38) {
+        if (x > 0 && !visited[idx - 1] && rawData[chOff + idx - 1] >= 0.45) {
           visited[idx - 1] = 1;
           bfsQ[qt++] = idx - 1;
         }
-        if (x < W - 1 && !visited[idx + 1] && rawData[idx + 1] >= 0.38) {
+        if (x < W - 1 && !visited[idx + 1] && rawData[chOff + idx + 1] >= 0.45) {
           visited[idx + 1] = 1;
           bfsQ[qt++] = idx + 1;
         }
-        if (y > 0 && !visited[idx - W] && rawData[idx - W] >= 0.38) {
+        if (y > 0 && !visited[idx - W] && rawData[chOff + idx - W] >= 0.45) {
           visited[idx - W] = 1;
           bfsQ[qt++] = idx - W;
         }
-        if (y < H - 1 && !visited[idx + W] && rawData[idx + W] >= 0.38) {
+        if (y < H - 1 && !visited[idx + W] && rawData[chOff + idx + W] >= 0.45) {
           visited[idx + W] = 1;
           bfsQ[qt++] = idx + W;
         }
       }
-      if (area >= 2 && area <= 220 && pk >= 0.68) {
+      if (area >= 1 && area <= 260 && pk >= 0.50) {
         blobs.push({
           cx: Number((sx / sw / W).toFixed(5)),
           cy: Number((sy / sw / H).toFixed(5)),
@@ -238,7 +241,7 @@ window.__runRally = async (rawUrl, nFrames) => {
         });
       }
     }
-    out.scoremap?.dispose?.();
+    out.heatmaps?.dispose?.();
     inputTensor.dispose?.();
     blobs.sort((a, b) => b.pk - a.pk);
     frames.push({ fi, blobs: blobs.slice(0, 4) });
@@ -283,7 +286,7 @@ async function extractWithChromeWebGPU(missingTasks, videoPath, detectCourtQuadF
       fs.createReadStream(fp).pipe(res);
       return;
     }
-    if (p === '/models/tracknet_384x224_fp16.onnx') {
+    if (p === '/models/wasb_tennis.onnx') {
       res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
       fs.createReadStream(MODEL_PATH).pipe(res);
       return;
@@ -329,8 +332,8 @@ async function extractWithChromeWebGPU(missingTasks, videoPath, detectCourtQuadF
     const { backend } = await page.evaluate(() => window.__initTrackNet());
     console.log(`TrackNet initialized in headless Chrome (backend=${backend})`);
 
-    const W = 384;
-    const H = 224;
+    const W = 512;
+    const H = 288;
     const PLANE = W * H;
 
     for (let i = 0; i < missingTasks.length; i += 1) {
@@ -384,7 +387,7 @@ async function extractWithChromeWebGPU(missingTasks, videoPath, detectCourtQuadF
           'rgba',
           '-',
         ],
-        { maxBuffer: 120 * 1024 * 1024 }
+        { maxBuffer: 512 * 1024 * 1024 }
       );
       const nFrames = Math.floor(currentRawBuf.length / (PLANE * 4));
       const res = await page.evaluate(
@@ -430,10 +433,13 @@ function mapOutcomeCategory(outcome) {
 }
 
 function mapPredOutcome(endEvents, lastPointReason) {
-  const dbl = endEvents.find((e) => e.type === 'double_fault');
-  if (dbl) return 'fault';
+  const f = endEvents.find((e) => e.type === 'fault' || e.type === 'double_fault');
+  if (f) return 'fault';
   const pe = endEvents.find((e) => e.type === 'point_end');
   if (!pe) return 'none';
+  if (pe.mlOutcome === 'rally_out') return 'out';
+  if (pe.mlOutcome === 'rally_net') return 'net';
+  if (pe.mlOutcome === 'winner') return 'winner';
   if (pe.reason === 'out') return 'out';
   if (pe.reason === 'net') return 'net';
   if (pe.reason === 'double_bounce') return 'double_bounce';
@@ -552,7 +558,7 @@ async function main() {
       let predWinnerSide = null;
       const evLog = [];
 
-      const gtIsServeFault = mapOutcomeCategory(r.outcome) === 'serve_fault';
+      const gtIsServeFault = mapOutcomeCategory(r.outcome) === 'fault';
       const noteTrackerEvents = (events, vSec) => {
         for (const e of events || []) {
           if (predStartSec === null && (e.type === 'serve_started' || e.type === 'rally_confirmed')) {

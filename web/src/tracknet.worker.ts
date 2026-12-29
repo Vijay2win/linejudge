@@ -9,16 +9,18 @@
 
 import * as ort from 'onnxruntime-web/webgpu';
 
-const W = 384;
-const H = 224;
+const W = 512;
+const H = 288;
 const PLANE = W * H;
-const MODEL_URL = '/models/tracknet_384x224_fp16.onnx';
+const MODEL_URL = '/models/wasb_tennis.onnx';
+const MEAN = [0.485, 0.456, 0.406] as const;
+const STD = [0.229, 0.224, 0.225] as const;
 
 let session: ort.InferenceSession | null = null;
 let activeBackend: 'webgpu' | 'wasm' = 'wasm';
 let initPromise: Promise<void> | null = null;
 
-// 3-frame BGR float32 ring buffer (zero per-frame heap allocations!)
+// 3-frame RGB ImageNet-normalized float32 ring buffer (zero per-frame heap allocations!)
 const framePlanes: [Float32Array, Float32Array, Float32Array] = [
   new Float32Array(3 * PLANE),
   new Float32Array(3 * PLANE),
@@ -91,7 +93,8 @@ async function ensureModel(): Promise<void> {
     // Warmup 1 pass so shader compilation doesn't skew first live frames
     const warmTensor = new ort.Tensor('float32', stackedInput, [1, 9, H, W]);
     const warmOut = await session.run({ input: warmTensor });
-    warmOut.scoremap?.dispose?.();
+    warmOut.heatmaps?.dispose?.();
+    warmTensor.dispose?.();
 
     const loadMs = Math.round(performance.now() - t0);
     self.postMessage({ type: 'ready', backend: activeBackend, loadMs });
@@ -198,9 +201,9 @@ function hasLocalFrameMotion(
     const rowOff = y * W;
     for (let x = x0; x <= x1; x += 1) {
       const i = rowOff + x;
-      const dB = Math.abs(curPlane[i] - prevPlane[i]);
-      const dG = Math.abs(curPlane[PLANE + i] - prevPlane[PLANE + i]);
-      const dR = Math.abs(curPlane[2 * PLANE + i] - prevPlane[2 * PLANE + i]);
+      const dR = Math.abs(curPlane[i] - prevPlane[i]) * STD[0];
+      const dG = Math.abs(curPlane[PLANE + i] - prevPlane[PLANE + i]) * STD[1];
+      const dB = Math.abs(curPlane[2 * PLANE + i] - prevPlane[2 * PLANE + i]) * STD[2];
       const d = (dR + dG + dB) / 3;
       if (d > maxDiff) maxDiff = d;
       if (d > 0.075) strongPixels += 1;
@@ -210,14 +213,15 @@ function hasLocalFrameMotion(
 }
 
 /**
- * Extracts the single tightest compact moving ball blob from TrackNet's 384x224 scoremap (fg_max - bg_max),
- * strictly constrained to our active court's 3D volume (ignoring balls on adjacent courts & static lights!).
+ * Extracts the single tightest compact moving ball blob from WASB's 512x288 probability heatmap
+ * (channel 2 = current frame t), strictly constrained to our active court's 3D volume.
  */
 function extractBallFromScoremap(
   sm: ArrayLike<number>,
   nowMs: number,
   curPlane: Float32Array,
-  prevPlane: Float32Array
+  prevPlane: Float32Array,
+  chOff = 2 * PLANE
 ): { x: number; y: number; peak: number; area: number } | null {
   visited.fill(0);
   if (nowMs - lastStaticDecayMs > 600) {
@@ -228,10 +232,10 @@ function extractBallFromScoremap(
   }
 
   const candidates: Array<{ cx: number; cy: number; peak: number; area: number; staticHeat: number }> = [];
-  const THRESH = 0.38;
+  const THRESH = 0.45;
 
   for (let i = 0; i < PLANE; i += 1) {
-    if (sm[i] < THRESH || visited[i]) continue;
+    if (sm[chOff + i] < THRESH || visited[i]) continue;
 
     let qHead = 0;
     let qTail = 0;
@@ -250,7 +254,7 @@ function extractBallFromScoremap(
 
     while (qHead < qTail) {
       const idx = bfsQueue[qHead++];
-      const val = sm[idx];
+      const val = sm[chOff + idx];
       const y = (idx / W) | 0;
       const x = idx - y * W;
       const w = Math.max(0.1, val);
@@ -264,19 +268,19 @@ function extractBallFromScoremap(
       if (y < minY) minY = y;
       if (y > maxY) maxY = y;
 
-      if (x > 0 && !visited[idx - 1] && sm[idx - 1] >= THRESH) {
+      if (x > 0 && !visited[idx - 1] && sm[chOff + idx - 1] >= THRESH) {
         visited[idx - 1] = 1;
         bfsQueue[qTail++] = idx - 1;
       }
-      if (x < W - 1 && !visited[idx + 1] && sm[idx + 1] >= THRESH) {
+      if (x < W - 1 && !visited[idx + 1] && sm[chOff + idx + 1] >= THRESH) {
         visited[idx + 1] = 1;
         bfsQueue[qTail++] = idx + 1;
       }
-      if (y > 0 && !visited[idx - W] && sm[idx - W] >= THRESH) {
+      if (y > 0 && !visited[idx - W] && sm[chOff + idx - W] >= THRESH) {
         visited[idx - W] = 1;
         bfsQueue[qTail++] = idx - W;
       }
-      if (y < H - 1 && !visited[idx + W] && sm[idx + W] >= THRESH) {
+      if (y < H - 1 && !visited[idx + W] && sm[chOff + idx + W] >= THRESH) {
         visited[idx + W] = 1;
         bfsQueue[qTail++] = idx + W;
       }
@@ -285,12 +289,11 @@ function extractBallFromScoremap(
     const spanX = maxX - minX + 1;
     const spanY = maxY - minY + 1;
     const meanY = sumW > 0 ? sumY / sumW : minY;
-    // Far-side tennis balls (78ft away) are only 2-3px wide on 384x224; allow area>=2 & peak>=0.72 in upper frame
     const isFarHalf = meanY < H * 0.65;
-    const minArea = isFarHalf ? 2 : 3;
-    const minPeak = isFarHalf ? 0.68 : 0.80;
-    // Compact circular Gaussian ball peak (rejects 1px speckles and huge non-ball regions)
-    if (area >= minArea && area <= 220 && spanX <= 26 && spanY <= 26 && peak >= minPeak && sumW > 0) {
+    const minArea = isFarHalf ? 1 : 2;
+    const minPeak = isFarHalf ? 0.50 : 0.55;
+    // Compact circular Gaussian ball peak (rejects huge non-ball regions)
+    if (area >= minArea && area <= 260 && spanX <= 30 && spanY <= 30 && peak >= minPeak && sumW > 0) {
       const cx = sumX / sumW;
       const cy = meanY;
       // Reject static fence lights / net poles (must have real local motion vs prev frame)
@@ -352,7 +355,7 @@ function extractBallFromScoremap(
   return {
     x: normX,
     y: normY,
-    peak: Math.min(255, Math.round(160 + best.peak * 22)),
+    peak: Math.min(255, Math.round(160 + best.peak * 95)),
     area: best.area,
   };
 }
@@ -427,16 +430,16 @@ self.onmessage = async (ev: MessageEvent) => {
         return;
       }
 
-      // Pack RGBA -> BGR CHW float32 [0..1] (exact yastrebksv/TrackNet format)
+      // Pack RGBA -> ImageNet-normalized RGB CHW float32 (exact WASB-SBDT format)
       const dst = framePlanes[ringHead];
       const inv255 = 1 / 255;
       const gOff = PLANE;
-      const rOff = 2 * PLANE;
+      const bOff = 2 * PLANE;
       for (let i = 0; i < PLANE; i += 1) {
         const p = i * 4;
-        dst[i] = rgba[p + 2] * inv255; // B
-        dst[gOff + i] = rgba[p + 1] * inv255; // G
-        dst[rOff + i] = rgba[p] * inv255; // R
+        dst[i] = (rgba[p] * inv255 - MEAN[0]) / STD[0]; // R
+        dst[gOff + i] = (rgba[p + 1] * inv255 - MEAN[1]) / STD[1]; // G
+        dst[bOff + i] = (rgba[p + 2] * inv255 - MEAN[2]) / STD[2]; // B
       }
 
       const curIdx = ringHead;
@@ -457,17 +460,18 @@ self.onmessage = async (ev: MessageEvent) => {
         return;
       }
 
-      // Stack [cur, prev, prev2] -> (1, 9, H, W)
-      stackedInput.set(framePlanes[curIdx], 0);
+      // Stack oldest -> newest [prev2, prev, cur] -> (1, 9, H, W)
+      stackedInput.set(framePlanes[prev2Idx], 0);
       stackedInput.set(framePlanes[prevIdx], 3 * PLANE);
-      stackedInput.set(framePlanes[prev2Idx], 6 * PLANE);
+      stackedInput.set(framePlanes[curIdx], 6 * PLANE);
 
       const inputTensor = new ort.Tensor('float32', stackedInput, [1, 9, H, W]);
       const outputs = await session.run({ input: inputTensor });
-      const smTensor = outputs.scoremap;
-      const smData = (await smTensor.getData()) as Float32Array;
-      const ball = extractBallFromScoremap(smData, nowMs, framePlanes[curIdx], framePlanes[prevIdx]);
-      smTensor.dispose?.();
+      const hmTensor = outputs.heatmaps;
+      const hmData = (await hmTensor.getData()) as Float32Array;
+      const ball = extractBallFromScoremap(hmData, nowMs, framePlanes[curIdx], framePlanes[prevIdx], 2 * PLANE);
+      hmTensor.dispose?.();
+      inputTensor.dispose?.();
 
       const inferMs = Number((performance.now() - t0).toFixed(2));
       self.postMessage({

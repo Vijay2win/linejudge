@@ -34,7 +34,7 @@ const DEFAULT_VIDEO = '/Users/vijay.parthasarathy/Downloads/tennis_1798131074116
 const DEFAULT_ANNOTATIONS = path.join(REPO_ROOT, 'eval', 'annotations.json');
 const DEFAULT_CACHE =
   '/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/cb87124c-f20e-4345-b760-218dcbece823/scratch/full_video_tracknet_cache.json';
-const MODEL_PATH = path.join(REPO_ROOT, 'web', 'public', 'models', 'tracknet_384x224_fp16.onnx');
+const MODEL_PATH = path.join(REPO_ROOT, 'web', 'public', 'models', 'wasb_tennis.onnx');
 const ORT_BUNDLE_PATH = path.join(
   REPO_ROOT,
   'web',
@@ -209,9 +209,11 @@ const EXTRACT_HTML = `<!doctype html>
 <body>
 <script type="module">
 import * as ort from '/ort.mjs';
-const W = 384;
-const H = 224;
+const W = 512;
+const H = 288;
 const PLANE = W * H;
+const MEAN = [0.485, 0.456, 0.406];
+const STD = [0.229, 0.224, 0.225];
 
 let session = null;
 let backend = 'wasm';
@@ -224,7 +226,7 @@ async function ensureSession() {
     ort.env.wasm.wasmPaths = '/ort/';
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.proxy = false;
-    const resp = await fetch('/models/tracknet_384x224_fp16.onnx');
+    const resp = await fetch('/models/wasb_tennis.onnx');
     const modelBytes = new Uint8Array(await resp.arrayBuffer());
     if (typeof navigator.gpu !== 'undefined') {
       try {
@@ -246,7 +248,7 @@ async function ensureSession() {
     }
     const warm = new ort.Tensor('float32', new Float32Array(9 * PLANE), [1, 9, H, W]);
     const wout = await session.run({ input: warm });
-    wout.scoremap?.dispose?.();
+    wout.heatmaps?.dispose?.();
     warm.dispose?.();
     return session;
   })();
@@ -279,9 +281,9 @@ window.__runChunk = async (rawUrl, nFrames) => {
     const dst = framePlanes[head];
     for (let i = 0; i < PLANE; i += 1) {
       const p = off + i * 4;
-      dst[i] = rgba[p + 2] / 255;
-      dst[PLANE + i] = rgba[p + 1] / 255;
-      dst[2 * PLANE + i] = rgba[p] / 255;
+      dst[i] = (rgba[p] / 255 - MEAN[0]) / STD[0];
+      dst[PLANE + i] = (rgba[p + 1] / 255 - MEAN[1]) / STD[1];
+      dst[2 * PLANE + i] = (rgba[p + 2] / 255 - MEAN[2]) / STD[2];
     }
     const curIdx = head;
     const prevIdx = (head + 2) % 3;
@@ -291,16 +293,17 @@ window.__runChunk = async (rawUrl, nFrames) => {
       frames.push({ fi, blobs: [] });
       continue;
     }
-    stacked.set(framePlanes[curIdx], 0);
+    stacked.set(framePlanes[prev2Idx], 0);
     stacked.set(framePlanes[prevIdx], 3 * PLANE);
-    stacked.set(framePlanes[prev2Idx], 6 * PLANE);
+    stacked.set(framePlanes[curIdx], 6 * PLANE);
     const inputTensor = new ort.Tensor('float32', stacked, [1, 9, H, W]);
     const out = await sess.run({ input: inputTensor });
-    const rawData = await (out.scoremap.getData ? out.scoremap.getData() : out.scoremap.data);
+    const rawData = await (out.heatmaps.getData ? out.heatmaps.getData() : out.heatmaps.data);
+    const chOff = 2 * PLANE;
     visited.fill(0);
     const blobs = [];
     for (let i = 0; i < PLANE; i += 1) {
-      if (rawData[i] < 0.38 || visited[i]) continue;
+      if (rawData[chOff + i] < 0.45 || visited[i]) continue;
       let qh = 0;
       let qt = 0;
       bfsQ[qt++] = i;
@@ -312,7 +315,7 @@ window.__runChunk = async (rawUrl, nFrames) => {
       let area = 0;
       while (qh < qt) {
         const idx = bfsQ[qh++];
-        const val = rawData[idx];
+        const val = rawData[chOff + idx];
         const y = (idx / W) | 0;
         const x = idx - y * W;
         const w = Math.max(0.1, val);
@@ -321,12 +324,12 @@ window.__runChunk = async (rawUrl, nFrames) => {
         sy += y * w;
         if (val > pk) pk = val;
         area += 1;
-        if (x > 0 && !visited[idx - 1] && rawData[idx - 1] >= 0.38) { visited[idx - 1] = 1; bfsQ[qt++] = idx - 1; }
-        if (x < W - 1 && !visited[idx + 1] && rawData[idx + 1] >= 0.38) { visited[idx + 1] = 1; bfsQ[qt++] = idx + 1; }
-        if (y > 0 && !visited[idx - W] && rawData[idx - W] >= 0.38) { visited[idx - W] = 1; bfsQ[qt++] = idx - W; }
-        if (y < H - 1 && !visited[idx + W] && rawData[idx + W] >= 0.38) { visited[idx + W] = 1; bfsQ[qt++] = idx + W; }
+        if (x > 0 && !visited[idx - 1] && rawData[chOff + idx - 1] >= 0.45) { visited[idx - 1] = 1; bfsQ[qt++] = idx - 1; }
+        if (x < W - 1 && !visited[idx + 1] && rawData[chOff + idx + 1] >= 0.45) { visited[idx + 1] = 1; bfsQ[qt++] = idx + 1; }
+        if (y > 0 && !visited[idx - W] && rawData[chOff + idx - W] >= 0.45) { visited[idx - W] = 1; bfsQ[qt++] = idx - W; }
+        if (y < H - 1 && !visited[idx + W] && rawData[chOff + idx + W] >= 0.45) { visited[idx + W] = 1; bfsQ[qt++] = idx + W; }
       }
-      if (area >= 2 && area <= 220 && pk >= 0.68) {
+      if (area >= 1 && area <= 260 && pk >= 0.50) {
         blobs.push({
           cx: Number((sx / sw / W).toFixed(5)),
           cy: Number((sy / sw / H).toFixed(5)),
@@ -335,7 +338,7 @@ window.__runChunk = async (rawUrl, nFrames) => {
         });
       }
     }
-    out.scoremap?.dispose?.();
+    out.heatmaps?.dispose?.();
     inputTensor.dispose?.();
     blobs.sort((a, b) => b.pk - a.pk);
     frames.push({ fi, blobs: blobs.slice(0, 4) });
@@ -552,7 +555,7 @@ async function main() {
           fs.createReadStream(fp).pipe(res);
           return;
         }
-        if (p === '/models/tracknet_384x224_fp16.onnx') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); fs.createReadStream(MODEL_PATH).pipe(res); return; }
+        if (p === '/models/wasb_tennis.onnx') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); fs.createReadStream(MODEL_PATH).pipe(res); return; }
         if (p === '/raw') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': currentRawBuf.length }); res.end(currentRawBuf); return; }
         res.writeHead(404); res.end();
       });
@@ -577,8 +580,8 @@ async function main() {
       console.log(`TrackNet ready in headless Chrome (backend=${backend})`);
     }
 
-    const W = 384;
-    const H = 224;
+    const W = 512;
+    const H = 288;
     const PLANE = W * H;
     const dtMs = Math.round(1000 / opts.fps);
     let totalNewDrafts = 0;
@@ -599,7 +602,7 @@ async function main() {
             '-vf', `fps=${opts.fps},scale=${W}:${H}`,
             '-f', 'rawvideo', '-pix_fmt', 'rgba', '-',
           ],
-          { maxBuffer: 180 * 1024 * 1024 }
+          { maxBuffer: 512 * 1024 * 1024 }
         );
         const nFrames = Math.floor(currentRawBuf.length / (PLANE * 4));
         const res = await page.evaluate(({ nf }) => window.__runChunk(`/raw?c=${Date.now()}`, nf), { nf: nFrames });

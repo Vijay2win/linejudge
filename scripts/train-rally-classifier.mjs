@@ -24,6 +24,8 @@ const require = createRequire(import.meta.url);
 
 const ANNOTATIONS_PATH = path.join(REPO_ROOT, 'eval', 'annotations.json');
 const MODEL_TS_PATH = path.join(REPO_ROOT, 'web', 'src', 'rallyOutcomeModel.ts');
+const WASB_EVAL_CACHE_PATH =
+  '/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/cb87124c-f20e-4345-b760-218dcbece823/scratch/wasb/wasb_eval_56_cache.json';
 const FULL_CACHE_PATH =
   '/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/cb87124c-f20e-4345-b760-218dcbece823/scratch/full_video_tracknet_cache.json';
 const EVAL_CACHE_PATH =
@@ -129,17 +131,28 @@ async function main() {
     } = await import(`file://${bundlePath}`);
 
     const ann = JSON.parse(fs.readFileSync(ANNOTATIONS_PATH, 'utf8'));
-    const fullCache = JSON.parse(fs.readFileSync(FULL_CACHE_PATH, 'utf8'));
-    const evalCache = JSON.parse(fs.readFileSync(EVAL_CACHE_PATH, 'utf8'));
-    const calib = Object.values(evalCache).find((e) => e && e.calib && e.calib.quad)?.calib;
-    if (!calib) throw new Error('No court calibration found in tracknet_eval_cache.json');
+    const useWasbCache = fs.existsSync(WASB_EVAL_CACHE_PATH);
+    const wasbCache = useWasbCache ? JSON.parse(fs.readFileSync(WASB_EVAL_CACHE_PATH, 'utf8')) : {};
+    const fullCache = !useWasbCache && fs.existsSync(FULL_CACHE_PATH)
+      ? JSON.parse(fs.readFileSync(FULL_CACHE_PATH, 'utf8'))
+      : {};
+    const evalCache = fs.existsSync(EVAL_CACHE_PATH)
+      ? JSON.parse(fs.readFileSync(EVAL_CACHE_PATH, 'utf8'))
+      : {};
+    const calib =
+      Object.values(wasbCache).find((e) => e && e.calib && e.calib.quad)?.calib ||
+      Object.values(evalCache).find((e) => e && e.calib && e.calib.quad)?.calib;
+    if (!calib) throw new Error('No court calibration found in cache');
+    console.log(`Using ${useWasbCache ? 'WASB 512x288 cache' : 'legacy TrackNetV2 cache'} for training`);
 
     const frameByTenths = new Map();
-    for (const chunk of Object.values(fullCache)) {
-      for (const fr of chunk.frames) {
-        const t = Math.round((chunk.cs + fr.fi * 0.1) * 10);
-        if (!frameByTenths.has(t) || fr.blobs.length > frameByTenths.get(t).length) {
-          frameByTenths.set(t, fr.blobs);
+    if (!useWasbCache) {
+      for (const chunk of Object.values(fullCache)) {
+        for (const fr of chunk.frames) {
+          const t = Math.round((chunk.cs + fr.fi * 0.1) * 10);
+          if (!frameByTenths.has(t) || fr.blobs.length > frameByTenths.get(t).length) {
+            frameByTenths.set(t, fr.blobs);
+          }
         }
       }
     }
@@ -153,17 +166,21 @@ async function main() {
     for (const r of verified) {
       const label = mapGtClass(r.outcome);
       if (!label) continue;
+      const videoBase = path.basename(r.video_file || 'tennis_1798131074116.mp4');
+      const rKey = `${videoBase}|${r.id}|${r.start_sec}|${r.end_sec}`;
+      const wasbEntry = useWasbCache ? wasbCache[rKey] : null;
+      const activeCalib = wasbEntry?.calib || calib;
 
       const judge = new OnDeviceLineJudge();
-      const cal = judge.setManualQuad(calib.quad);
-      cal.excludeBoxes = calib.excludeBoxes || [];
+      const cal = judge.setManualQuad(activeCalib.quad);
+      cal.excludeBoxes = activeCalib.excludeBoxes || [];
       const tracker = new MatchTurnTracker(
         r.server_side === 'far' ? 'far' : 'near',
         r.court_mode === 'singles' ? 'singles' : 'doubles'
       );
       const collector = new RallyFeatureCollector();
-      const winStart = Math.max(0, r.start_sec - 1.0);
-      const winEnd = r.end_sec + 1.2;
+      const winStart = wasbEntry ? wasbEntry.winStart : Math.max(0, r.start_sec - 1.0);
+      const winEnd = wasbEntry ? wasbEntry.winStart + (wasbEntry.frames.length - 1) * 0.1 : r.end_sec + 1.2;
       const baseWall = 10000;
       const t0 = Math.round(winStart * 10);
       const t1 = Math.round(winEnd * 10);
@@ -181,7 +198,9 @@ async function main() {
       for (let tt = t0; tt <= t1; tt += 1) {
         const wallNow = baseWall + (tt - t0) * 100;
         const vSec = tt / 10;
-        const blobs = frameByTenths.get(tt) || [];
+        const blobs = wasbEntry
+          ? (wasbEntry.frames[tt - t0]?.blobs || [])
+          : (frameByTenths.get(tt) || []);
         const hasActive = lastNX >= 0 && wallNow - lastTs < 500;
         let best = null;
         for (const b of blobs) {

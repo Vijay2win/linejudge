@@ -21,8 +21,8 @@ export interface TrackNetResult {
   nowMs: number;
 }
 
-const W = 384;
-const H = 224;
+const W = 512;
+const H = 288;
 
 export class TrackNetClient {
   private worker: Worker | null = null;
