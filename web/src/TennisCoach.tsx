@@ -22,23 +22,36 @@ import {
 import ChallengeReplay, { type ReplayFrame } from './ChallengeReplay';
 import CourtHeatmap from './CourtHeatmap';
 import {
+  IconActivity,
+  IconAlertTriangle,
+  IconBolt,
   IconCamera,
   IconCheck,
   IconChevronRight,
+  IconClock,
   IconCorners,
+  IconDownload,
+  IconEdit,
+  IconEye,
+  IconFlag,
+  IconGrid,
+  IconLayers,
   IconMoreHorizontal,
   IconPause,
   IconPlay,
   IconRotateCw,
   IconSkipBack,
   IconSkipForward,
+  IconSparkles,
   IconStop,
   IconStream,
   IconSwap,
+  IconTrophy,
   IconUndo,
   IconUpload,
   IconVolumeOff,
   IconVolumeOn,
+  IconXCircle,
 } from './Icons';
 import LiveVideoBallOverlay from './LiveVideoBallOverlay';
 import { DEFAULT_CONFIRM_DELAY_MS, MatchTurnTracker, type MatchTurnState } from './matchTurnTracker';
@@ -336,6 +349,7 @@ export default function TennisCoach({
   const [rallyTimelineEvents, setRallyTimelineEvents] = useState<RallyTimelineEvent[]>([]);
   const [rallyStartWallMs, setRallyStartWallMs] = useState<number>(0);
   const rallyStartWallMsRef = useRef<number>(0);
+  const lastPointEndWallMsRef = useRef<number>(0);
   const lastTurnPhaseRef = useRef<MatchTurnState['phase']>('ready_to_serve');
   const lastRacketLogAtRef = useRef<number>(0);
   const timelineSeqRef = useRef<number>(0);
@@ -1227,6 +1241,54 @@ export default function TennisCoach({
 
       // Clean, noise-free match commentary (Serve -> Rally -> How Point Ended).
       for (const e of events) {
+        // Record physics-recovered bounces onto the 2D court map even if commentary skips bounce_in.
+        if (
+          e.detail.includes('missed-bounce recovery') &&
+          e.classification &&
+          (e.type === 'bounce_in' ||
+            e.type === 'serve_in' ||
+            e.type === 'fault' ||
+            e.type === 'double_fault' ||
+            e.type === 'bounce_out' ||
+            e.type === 'point_end')
+        ) {
+          const evTs = e.ts || wallNow;
+          const lastPredBounce = turnTrackerRef.current.getLastPrediction()?.bounce;
+          const u =
+            typeof e.prediction?.bounceU === 'number'
+              ? e.prediction.bounceU
+              : lastPredBounce?.u;
+          const v =
+            typeof e.prediction?.bounceV === 'number'
+              ? e.prediction.bounceV
+              : lastPredBounce?.v;
+          if (typeof u !== 'number' || typeof v !== 'number') continue;
+          const recLabel: 'IN' | 'OUT' | 'FAULT' | 'NET' =
+            e.type === 'fault' || e.type === 'double_fault'
+              ? 'FAULT'
+              : e.type === 'bounce_out' || e.reason === 'out'
+                ? 'OUT'
+                : 'IN';
+          setLiveDetectedBounces((prev) => {
+            const exists = prev.some(
+              (b) => Math.abs(b.ts - evTs) <= 800 && Math.hypot((b.u ?? b.x / 10) - u, (b.v ?? b.y / 10) - v) < 12
+            );
+            if (exists) return prev;
+            return [
+              ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
+              {
+                x: Math.round(u * 10),
+                y: Math.round(v * 10),
+                u,
+                v,
+                ts: evTs,
+                label: recLabel,
+                timestampSec: Number(Math.max(0, videoSec).toFixed(1)),
+              },
+            ];
+          });
+        }
+
         if (
           e.type === 'dead_ball_ignored' ||
           e.type === 'duplicate_bounce_ignored' ||
@@ -1240,9 +1302,9 @@ export default function TennisCoach({
         const evTimestampSec = Number(Math.max(0, videoSec - lagSec).toFixed(1));
 
         if (e.type === 'serve_started') {
-          rallyStartWallMsRef.current = wallNow;
-          setRallyStartWallMs(wallNow);
-          setLiveDetectedBounces([]);
+          const startMs = Math.max(lastPointEndWallMsRef.current, (e.ts || wallNow) - 400);
+          rallyStartWallMsRef.current = startMs;
+          setRallyStartWallMs(startMs);
           appendTimelineEvent({
             timestampSec: evTimestampSec,
             wallMs: wallNow,
@@ -1266,9 +1328,9 @@ export default function TennisCoach({
           // Skip noisy mid-rally racket hits — keep only actual rally starts.
           if (e.detail.startsWith('Racket hit')) continue;
           if (prevPhase === 'ready_to_serve' || prevPhase === 'point_over') {
-            rallyStartWallMsRef.current = wallNow;
-            setRallyStartWallMs(wallNow);
-            setLiveDetectedBounces([]);
+            const startMs = Math.max(lastPointEndWallMsRef.current + 1, wallNow - 7000);
+            rallyStartWallMsRef.current = startMs;
+            setRallyStartWallMs(startMs);
           }
           appendTimelineEvent({
             timestampSec: evTimestampSec,
@@ -1301,6 +1363,7 @@ export default function TennisCoach({
             side: e.classification?.side,
           });
         } else if (e.type === 'double_fault') {
+          lastPointEndWallMsRef.current = wallNow;
           const endedPtNum = Math.max(1, nextTurn.pointNumber - 1);
           const winText = nextTurn.lastPointWinnerSide
             ? ` Point to ${sideName(nextTurn.lastPointWinnerSide)}.`
@@ -1337,6 +1400,7 @@ export default function TennisCoach({
             side: 'net',
           });
         } else if (e.type === 'point_end') {
+          lastPointEndWallMsRef.current = wallNow;
           const endedPtNum = Math.max(1, nextTurn.pointNumber - 1);
           const winText = nextTurn.lastPointWinnerSide
             ? ` Point to ${sideName(nextTurn.lastPointWinnerSide)}.`
@@ -3144,6 +3208,7 @@ export default function TennisCoach({
     setLiveDetectedBounces([]);
     setRallyTimelineEvents([]);
     rallyStartWallMsRef.current = 0;
+    lastPointEndWallMsRef.current = 0;
     setRallyStartWallMs(0);
     lastTurnPhaseRef.current = 'ready_to_serve';
     sessionIdRef.current = `tennis_${Date.now()}`;
@@ -3470,6 +3535,7 @@ export default function TennisCoach({
     liveBallTrailRef.current = [];
     const nowSeek = Date.now();
     rallyStartWallMsRef.current = nowSeek;
+    lastPointEndWallMsRef.current = nowSeek;
     setRallyStartWallMs(nowSeek);
     setLiveDetectedBounces([]);
     turnTrackerRef.current.reset(matchTurnState.serverSide);
@@ -3750,6 +3816,7 @@ export default function TennisCoach({
     setLiveDetectedBounces([]);
     setRallyTimelineEvents([]);
     rallyStartWallMsRef.current = 0;
+    lastPointEndWallMsRef.current = 0;
     setRallyStartWallMs(0);
     lastTurnPhaseRef.current = 'ready_to_serve';
     sessionFramesRef.current = [];
@@ -4345,7 +4412,8 @@ export default function TennisCoach({
                       disabled={checkingLine}
                       onClick={() => void triggerManualLineCall()}
                     >
-                      {checkingLine ? 'Checking…' : 'Call'}
+                      <IconSparkles size={13} />
+                      <span>{checkingLine ? 'Checking…' : 'Call'}</span>
                     </button>
                   )}
                   <button
@@ -4387,7 +4455,9 @@ export default function TennisCoach({
                               setSplitWatchLive((v) => !v);
                             }}
                           >
-                            <span>Split Video View</span>
+                            <span className="live-more-lbl">
+                              <IconLayers size={14} /> Split Video View
+                            </span>
                             {splitWatchLive && <IconCheck size={14} />}
                           </button>
                           <button
@@ -4400,7 +4470,9 @@ export default function TennisCoach({
                               onUpdateTennisSettings?.({ courtMode: nextMode });
                             }}
                           >
-                            <span>Court Mode</span>
+                            <span className="live-more-lbl">
+                              <IconGrid size={14} /> Court Mode
+                            </span>
                             <span className="live-more-meta">
                               {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'}
                             </span>
@@ -4443,7 +4515,9 @@ export default function TennisCoach({
                                 }
                               }}
                             >
-                              <span>Reset Auto Corners</span>
+                              <span className="live-more-lbl">
+                                <IconRotateCw size={14} /> Reset Auto Corners
+                              </span>
                             </button>
                           )}
                           <button
@@ -4451,7 +4525,9 @@ export default function TennisCoach({
                             className="live-more-item"
                             onClick={() => setBallTrailEnabled((v) => !v)}
                           >
-                            <span>Ball Trail</span>
+                            <span className="live-more-lbl">
+                              <IconActivity size={14} /> Ball Trail
+                            </span>
                             {ballTrailEnabled ? <IconCheck size={14} /> : <span className="live-more-meta">Off</span>}
                           </button>
                           <button
@@ -4459,7 +4535,9 @@ export default function TennisCoach({
                             className="live-more-item"
                             onClick={() => setShowBoxes((v) => !v)}
                           >
-                            <span>Ball Box</span>
+                            <span className="live-more-lbl">
+                              <IconEye size={14} /> Ball Box
+                            </span>
                             {showBoxes ? <IconCheck size={14} /> : <span className="live-more-meta">Off</span>}
                           </button>
                           <div className="live-more-sep" />
@@ -4471,7 +4549,9 @@ export default function TennisCoach({
                               openChallengeReplay();
                             }}
                           >
-                            <span>Challenge Replay</span>
+                            <span className="live-more-lbl">
+                              <IconPlay size={14} /> Challenge Replay
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -4482,7 +4562,9 @@ export default function TennisCoach({
                               setSubView('sessions');
                             }}
                           >
-                            <span>Faults &amp; Outs</span>
+                            <span className="live-more-lbl">
+                              <IconFlag size={14} /> Faults &amp; Outs
+                            </span>
                             {outCount > 0 && <span className="live-more-meta">{outCount}</span>}
                           </button>
                           {isUploadedPlayback && (tennisSettings?.advancedVideoTools ?? true) && (() => {
@@ -4502,7 +4584,9 @@ export default function TennisCoach({
                                     setUploadAnnotatorOpen(true);
                                   }}
                                 >
-                                  <span>Annotate / Fix Rallies</span>
+                                  <span className="live-more-lbl">
+                                    <IconEdit size={14} /> Annotate / Fix Rallies
+                                  </span>
                                   {uploadAnns.length > 0 && (
                                     <span className="live-more-meta">{uploadAnns.length}</span>
                                   )}
@@ -4519,7 +4603,9 @@ export default function TennisCoach({
                                       );
                                     }}
                                   >
-                                    <span>Export Annotations JSON</span>
+                                    <span className="live-more-lbl">
+                                      <IconDownload size={14} /> Export Annotations JSON
+                                    </span>
                                   </button>
                                 )}
                               </>
@@ -4942,6 +5028,7 @@ export default function TennisCoach({
 
                           <div className="upload-start-row">
                             <label className="upload-start-field">
+                              <IconClock size={14} />
                               <span>Start at</span>
                               <input
                                 type="text"
@@ -4962,7 +5049,8 @@ export default function TennisCoach({
                                 onUpdateTennisSettings?.({ courtMode: nextMode });
                               }}
                             >
-                              {matchScore.courtMode === 'doubles' ? 'Doubles Court' : 'Singles Court'}
+                              <IconGrid size={13} />
+                              <span>{matchScore.courtMode === 'doubles' ? 'Doubles Court' : 'Singles Court'}</span>
                             </button>
                           </div>
 
@@ -4972,6 +5060,7 @@ export default function TennisCoach({
                             disabled={!uploadedFile}
                             onClick={() => void startUploadedVideoJudging()}
                           >
+                            <IconPlay size={15} />
                             <span>Play &amp; Track Ball Live</span>
                           </button>
                         </div>
@@ -5210,11 +5299,17 @@ export default function TennisCoach({
 
           <div className="score-quick-grid">
             <button type="button" className="score-action-tile" onClick={handleAce}>
-              <strong>Ace</strong>
+              <div className="score-action-head">
+                <strong>Ace</strong>
+                <IconBolt size={15} />
+              </div>
               <span>Server</span>
             </button>
             <button type="button" className="score-action-tile is-warn" onClick={handleServeFault}>
-              <strong>{matchScore.serveNumber === 1 ? '1st Fault' : 'Double Fault'}</strong>
+              <div className="score-action-head">
+                <strong>{matchScore.serveNumber === 1 ? '1st Fault' : 'Double Fault'}</strong>
+                <IconAlertTriangle size={15} />
+              </div>
               <span>Serve fault</span>
             </button>
             <button
@@ -5222,7 +5317,10 @@ export default function TennisCoach({
               className="score-action-tile"
               onClick={() => handlePoint('me', 'winner')}
             >
-              <strong>Winner</strong>
+              <div className="score-action-head">
+                <strong>Winner</strong>
+                <IconTrophy size={15} />
+              </div>
               <span>{matchScore.meName}</span>
             </button>
             <button
@@ -5230,7 +5328,10 @@ export default function TennisCoach({
               className="score-action-tile"
               onClick={() => handlePoint('opp', 'error')}
             >
-              <strong>My Error</strong>
+              <div className="score-action-head">
+                <strong>My Error</strong>
+                <IconXCircle size={15} />
+              </div>
               <span>{matchScore.oppName}</span>
             </button>
           </div>

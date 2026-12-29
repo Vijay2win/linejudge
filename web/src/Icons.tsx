@@ -324,3 +324,182 @@ export function IconTrash({ size = 15, className }: IconProps) {
     </svg>
   );
 }
+
+export function IconAlertTriangle({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      <line x1="12" y1="9" x2="12" y2="13.2" />
+      <circle cx="12" cy="17" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconTrophy({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M6 4h12v5a6 6 0 0 1-12 0V4Z" />
+      <path d="M6 6H4a2 2 0 0 0 0 4h2" />
+      <path d="M18 6h2a2 2 0 0 1 0 4h-2" />
+      <line x1="12" y1="15" x2="12" y2="19.5" />
+      <line x1="8" y1="19.5" x2="16" y2="19.5" />
+    </svg>
+  );
+}
+
+export function IconXCircle({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <line x1="9" y1="9" x2="15" y2="15" />
+      <line x1="15" y1="9" x2="9" y2="15" />
+    </svg>
+  );
+}
+
+export function IconTarget({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="4.5" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconActivity({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <polyline points="3 12 7 12 10 5 14 19 17 12 21 12" />
+    </svg>
+  );
+}
+
+export function IconClock({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <polyline points="12 7.5 12 12 15.2 13.8" />
+    </svg>
+  );
+}
+
+export function IconLayers({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <polygon points="12 3 3 8 12 13 21 8 12 3" />
+      <polyline points="3 12.5 12 17.5 21 12.5" />
+      <polyline points="3 17 12 22 21 17" />
+    </svg>
+  );
+}
+
+export function IconEye({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.7" />
+    </svg>
+  );
+}
+
+export function IconFlag({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M5 20.5V4.5h12l-2.5 4.2L17 13H5" />
+    </svg>
+  );
+}
+
+export function IconEdit({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 20h8" />
+      <path d="M16.5 3.8a2.1 2.1 0 0 1 3 3L7.5 18.8 3.5 20l1.2-4L16.5 3.8Z" />
+    </svg>
+  );
+}
+
+export function IconDownload({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12 4v11" />
+      <polyline points="7.5 10.5 12 15 16.5 10.5" />
+      <path d="M4 16.5v2A2 2 0 0 0 6 20.5h12a2 2 0 0 0 2-2v-2" />
+    </svg>
+  );
+}
+
+export function IconGrid({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <line x1="12" y1="4.5" x2="12" y2="19.5" />
+      <line x1="3.5" y1="12" x2="20.5" y2="12" />
+    </svg>
+  );
+}
+
+export function IconBell({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M18 9a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 15 18 9Z" />
+      <path d="M10.2 19.5a2 2 0 0 0 3.6 0" />
+    </svg>
+  );
+}
+
+export function IconServer({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="3.5" y="4.5" width="17" height="6" rx="1.8" />
+      <rect x="3.5" y="13.5" width="17" height="6" rx="1.8" />
+      <circle cx="7.5" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="7.5" cy="16.5" r="0.8" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconBarChart({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <line x1="5" y1="19" x2="19" y2="19" />
+      <rect x="6.2" y="11.5" width="2.8" height="7.5" rx="0.8" />
+      <rect x="10.6" y="7" width="2.8" height="12" rx="0.8" />
+      <rect x="15" y="13.5" width="2.8" height="5.5" rx="0.8" />
+    </svg>
+  );
+}
+
+export function IconGoogle({ size = 16, className }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        d="M21.35 12.23c0-.64-.06-1.26-.16-1.85H12v3.5h5.25a4.48 4.48 0 0 1-1.95 2.94v2.44h3.15c1.85-1.7 2.9-4.2 2.9-7.03Z"
+        fill="currentColor"
+      />
+      <path
+        d="M12 21.75c2.63 0 4.84-.87 6.45-2.36l-3.15-2.44c-.87.58-1.99.93-3.3.93-2.54 0-4.69-1.71-5.46-4.01H3.28v2.52A9.74 9.74 0 0 0 12 21.75Z"
+        fill="currentColor"
+        fillOpacity="0.82"
+      />
+      <path
+        d="M6.54 13.87a5.85 5.85 0 0 1 0-3.74V7.61H3.28a9.74 9.74 0 0 0 0 8.78l3.26-2.52Z"
+        fill="currentColor"
+        fillOpacity="0.65"
+      />
+      <path
+        d="M12 6.12c1.43 0 2.71.49 3.72 1.46l2.79-2.79C16.83 3.22 14.63 2.25 12 2.25a9.74 9.74 0 0 0-8.72 5.36l3.26 2.52C7.31 7.83 9.46 6.12 12 6.12Z"
+        fill="currentColor"
+        fillOpacity="0.9"
+      />
+    </svg>
+  );
+}

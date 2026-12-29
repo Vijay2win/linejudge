@@ -29,6 +29,7 @@ import {
 import CoachChat from './CoachChat';
 import {
   IconCoach,
+  IconGoogle,
   IconJudge,
   IconRefresh,
   IconReplay,
@@ -344,7 +345,8 @@ export default function App() {
             disabled={signingIn}
             onClick={() => handleSignIn('redirect')}
           >
-            {signingIn ? 'Redirecting to Google...' : 'Sign in with Google'}
+            <IconGoogle size={17} />
+            <span>{signingIn ? 'Redirecting to Google...' : 'Sign in with Google'}</span>
           </button>
           <button
             className="btn-link"

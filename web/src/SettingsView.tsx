@@ -1,4 +1,16 @@
 import React from 'react';
+import {
+  IconBell,
+  IconCamera,
+  IconEdit,
+  IconGrid,
+  IconScore,
+  IconServer,
+  IconSliders,
+  IconTarget,
+  IconTrophy,
+  IconVolumeOn,
+} from './Icons';
 import { getNativePushToken, isNativeIOS, nativeHaptic, nativeNotify } from './nativeBridge';
 import type { TennisPreferences } from './settingsStore';
 import { MATCH_FORMAT_LABELS, type MatchFormat } from './tennisScore';
@@ -58,10 +70,13 @@ export default function SettingsView({
         </div>
         <div className="settings-card">
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Video Source</div>
-              <div className="settings-row-desc">
-                Fence camera, stream link, or local file
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconCamera size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Video Source</div>
+                <div className="settings-row-desc">
+                  Fence camera, stream link, or local file
+                </div>
               </div>
             </div>
             <div className="settings-seg">
@@ -168,9 +183,12 @@ export default function SettingsView({
           )}
 
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Court Mode</div>
-              <div className="settings-row-desc">Singles sidelines vs full doubles alleys</div>
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconGrid size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Court Mode</div>
+                <div className="settings-row-desc">Singles sidelines vs full doubles alleys</div>
+              </div>
             </div>
             <div className="settings-seg">
               <button
@@ -191,9 +209,12 @@ export default function SettingsView({
           </div>
 
           <div className="settings-row is-stack">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Match Format</div>
-              <div className="settings-row-desc">Default set & tiebreak rules</div>
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconTrophy size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Match Format</div>
+                <div className="settings-row-desc">Default set & tiebreak rules</div>
+              </div>
             </div>
             <div className="settings-pills">
               {(Object.keys(MATCH_FORMAT_LABELS) as MatchFormat[]).map((fmt) => (
@@ -210,9 +231,12 @@ export default function SettingsView({
           </div>
 
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Deuce Scoring</div>
-              <div className="settings-row-desc">Standard Advantage vs No-Ad sudden death</div>
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconSliders size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Deuce Scoring</div>
+                <div className="settings-row-desc">Standard Advantage vs No-Ad sudden death</div>
+              </div>
             </div>
             <div className="settings-seg">
               <button
@@ -233,10 +257,13 @@ export default function SettingsView({
           </div>
 
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Auto Line Calling</div>
-              <div className="settings-row-desc">
-                Continuous bounce judging on painted lines
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconTarget size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Auto Line Calling</div>
+                <div className="settings-row-desc">
+                  Continuous bounce judging on painted lines
+                </div>
               </div>
             </div>
             <button
@@ -251,10 +278,13 @@ export default function SettingsView({
           </div>
 
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Voice Callouts</div>
-              <div className="settings-row-desc">
-                Loud OUT, FAULT &amp; NET alerts (silent on IN)
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconVolumeOn size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Voice Callouts</div>
+                <div className="settings-row-desc">
+                  Loud OUT, FAULT &amp; NET alerts (silent on IN)
+                </div>
               </div>
             </div>
             <button
@@ -269,10 +299,13 @@ export default function SettingsView({
           </div>
 
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Rally Annotator</div>
-              <div className="settings-row-desc">
-                Show rally correction and export tools on videos
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconEdit size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Rally Annotator</div>
+                <div className="settings-row-desc">
+                  Show rally correction and export tools on videos
+                </div>
               </div>
             </div>
             <button
@@ -287,9 +320,12 @@ export default function SettingsView({
           </div>
 
           <div className="settings-row is-stack">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">Scoreboard Player Labels</div>
-              <div className="settings-row-desc">Shown on the live scoreboard and match reports</div>
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconScore size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">Scoreboard Player Labels</div>
+                <div className="settings-row-desc">Shown on the live scoreboard and match reports</div>
+              </div>
             </div>
             <div className="settings-names-row">
               <label className="settings-input-wrap">
@@ -326,14 +362,17 @@ export default function SettingsView({
         </div>
         <div className="settings-card">
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">iPhone App Alerts</div>
-              <div className="settings-row-desc">
-                {apnsToken
-                  ? `Remote APNs registered (${apnsToken.environment})`
-                  : nativeApp
-                    ? 'Active in-app native iOS banners'
-                    : 'Install LineJudge iOS app for native banners & Wake Lock'}
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconBell size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">iPhone App Alerts</div>
+                <div className="settings-row-desc">
+                  {apnsToken
+                    ? `Remote APNs registered (${apnsToken.environment})`
+                    : nativeApp
+                      ? 'Active in-app native iOS banners'
+                      : 'Install LineJudge iOS app for native banners & Wake Lock'}
+                </div>
               </div>
             </div>
             <span className={`settings-badge ${apnsToken || nativeApp ? 'is-ok' : 'is-muted'}`}>
@@ -390,12 +429,15 @@ export default function SettingsView({
         </div>
         <div className="settings-card">
           <div className="settings-row">
-            <div className="settings-row-meta">
-              <div className="settings-row-label">DGX Spark Bridge</div>
-              <div className="settings-row-desc">
-                {bridgeStatus?.hostname || 'spark'}
-                {bridgeStatus?.version ? ` • v${bridgeStatus.version}` : ''} • Last heartbeat{' '}
-                {bridgeLastSeenLabel}
+            <div className="settings-row-left">
+              <span className="settings-row-icon"><IconServer size={15} /></span>
+              <div className="settings-row-meta">
+                <div className="settings-row-label">DGX Spark Bridge</div>
+                <div className="settings-row-desc">
+                  {bridgeStatus?.hostname || 'spark'}
+                  {bridgeStatus?.version ? ` • v${bridgeStatus.version}` : ''} • Last heartbeat{' '}
+                  {bridgeLastSeenLabel}
+                </div>
               </div>
             </div>
             <div className="settings-inline-actions">

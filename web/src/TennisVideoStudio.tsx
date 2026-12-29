@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconActivity,
+  IconClock,
   IconClose,
+  IconLayers,
   IconMessage,
   IconPause,
   IconPlay,
   IconRotateCw,
+  IconTarget,
+  IconTrash,
   IconVolumeOff,
   IconVolumeOn,
 } from './Icons';
@@ -449,7 +454,8 @@ function CourtMap2D({
                     : 'Showing all recent bounces — tap to auto-clear per rally'
                 }
               >
-                {mapScope === 'rally' ? 'Rally' : 'All'}
+                <IconLayers size={12} />
+                <span>{mapScope === 'rally' ? 'Rally' : 'All'}</span>
               </button>
             )}
             {onClearMap && bounces.length > 0 && (
@@ -459,7 +465,8 @@ function CourtMap2D({
                 onClick={onClearMap}
                 title="Clear 2D court map"
               >
-                Clear
+                <IconTrash size={12} />
+                <span>Clear</span>
               </button>
             )}
             {!isAutoOriented && onResetAutoOrientation && (
@@ -1534,7 +1541,8 @@ export default function TennisVideoStudio({
                 className={`live-fs-seg-btn ${tab === 'ball_path' ? 'is-active' : ''}`}
                 onClick={() => setTab('ball_path')}
               >
-                Court
+                <IconTarget size={13} />
+                <span>Court</span>
               </button>
               <button
                 type="button"
@@ -1543,7 +1551,8 @@ export default function TennisVideoStudio({
                 className={`live-fs-seg-btn ${tab === 'bounces' ? 'is-active' : ''}`}
                 onClick={() => setTab('bounces')}
               >
-                Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}
+                <IconActivity size={13} />
+                <span>Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}</span>
               </button>
               <button
                 type="button"
@@ -1552,7 +1561,8 @@ export default function TennisVideoStudio({
                 className={`live-fs-seg-btn ${tab === 'timeline' ? 'is-active' : ''}`}
                 onClick={() => setTab('timeline')}
               >
-                Timeline
+                <IconClock size={13} />
+                <span>Timeline</span>
               </button>
             </div>
             <button

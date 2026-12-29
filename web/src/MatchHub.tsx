@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CourtHeatmap from './CourtHeatmap';
 import {
   IconBolt,
+  IconCamera,
+  IconClock,
   IconCoach,
   IconMoreHorizontal,
   IconPause,
@@ -1826,19 +1828,20 @@ export default function MatchHub({
       <div className="mh-filter-row" role="tablist" aria-label="Filter matches">
         {(
           [
-            ['all', 'All'],
-            ['starred', 'Starred'],
-            ['analyzed', 'Analyzed'],
-            ['needs_analysis', 'Unanalyzed'],
-          ] as Array<[MasterFilter, string]>
-        ).map(([k, lbl]) => (
+            ['all', 'All', null],
+            ['starred', 'Starred', <IconStar key="s" size={13} />],
+            ['analyzed', 'Analyzed', <IconSparkles key="a" size={13} />],
+            ['needs_analysis', 'Unanalyzed', <IconClock key="u" size={13} />],
+          ] as Array<[MasterFilter, string, React.ReactNode]>
+        ).map(([k, lbl, icon]) => (
           <button
             key={k}
             type="button"
             className={`mh-pill ${filter === k ? 'is-active' : ''}`}
             onClick={() => setFilter(k)}
           >
-            {lbl}
+            {icon}
+            <span>{lbl}</span>
           </button>
         ))}
       </div>
@@ -1911,7 +1914,8 @@ export default function MatchHub({
             Record on <strong>Live Court</strong> or attach a shared camera link — your videos, rallies, highlights, and AI coaching reports will appear here.
           </p>
           <button type="button" className="mh-btn-lime" onClick={onGoToLiveCourt}>
-            <span className="rec-start-dot" aria-hidden="true" /> Open Live Court
+            <IconCamera size={16} />
+            <span>Open Live Court</span>
           </button>
         </div>
       ) : filteredMatches.length === 0 ? (

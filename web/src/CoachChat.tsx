@@ -9,7 +9,15 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { IconArrowUp } from './Icons';
+import {
+  IconArrowUp,
+  IconBarChart,
+  IconBolt,
+  IconFlag,
+  IconSparkles,
+  IconStar,
+  IconTarget,
+} from './Icons';
 import type { ChatMessageRecord } from './types';
 
 interface CoachChatProps {
@@ -19,11 +27,11 @@ interface CoachChatProps {
 }
 
 const QUICK_PROMPTS = [
-  { label: 'In or out?', prompt: 'Was that ball in or out?' },
-  { label: 'Mark Highlight', prompt: 'Mark highlight' },
-  { label: 'Mark Lowlight', prompt: 'Mark lowlight' },
-  { label: 'Last match', prompt: 'Summarize my last recorded tennis match.' },
-  { label: 'Priority drill', prompt: 'What is the #1 drill I should work on next based on my lowlights?' },
+  { label: 'In or out?', prompt: 'Was that ball in or out?', icon: <IconTarget size={13} /> },
+  { label: 'Mark Highlight', prompt: 'Mark highlight', icon: <IconStar size={13} /> },
+  { label: 'Mark Lowlight', prompt: 'Mark lowlight', icon: <IconFlag size={13} /> },
+  { label: 'Last match', prompt: 'Summarize my last recorded tennis match.', icon: <IconBarChart size={13} /> },
+  { label: 'Priority drill', prompt: 'What is the #1 drill I should work on next based on my lowlights?', icon: <IconBolt size={13} /> },
 ];
 
 export default function CoachChat({
@@ -99,7 +107,8 @@ export default function CoachChat({
             disabled={!bridgeOnline || sending}
             onClick={() => void sendMessage(q.prompt)}
           >
-            {q.label}
+            {q.icon}
+            <span>{q.label}</span>
           </button>
         ))}
       </div>
@@ -107,6 +116,9 @@ export default function CoachChat({
       <div className="chat-feed">
         {messages.length === 0 ? (
           <div className="chat-empty">
+            <div className="chat-empty-icon">
+              <IconSparkles size={20} />
+            </div>
             <div className="chat-empty-title">LineJudge Coach</div>
             <p className="muted">
               Ask about close calls, mark highlights, or review your match stats — processed locally on DGX Spark.
