@@ -10,6 +10,7 @@ import {
   longitudinalMetresPerNormY,
 } from '../src/physics.ts';
 import { PointEngine } from '../src/pointEngine.ts';
+import { CourtWorldModel, WORLD_FEATURE_NAMES } from '../src/courtWorldModel.ts';
 import { createInitialScore } from '../src/tennisScore.ts';
 
 // Generate ground-truth samples from a known launch, with optional noise
@@ -569,4 +570,172 @@ test('pre-serve bounce next to server is suppressed by CourtWorldModel', () => {
   assert.equal(e.onServeLaunch('near', 62, 1200).length, 0);
   assert.equal(e.onBall({ u: 62, v: 97, zM: 2.0, speedMps: 15, ts: 1300 }).length, 0);
   assert.equal(e.getState().phase, 'between_points');
+});
+
+// ─── Deferred lookahead confirmation & dual-head CourtWorldModel tests ───────
+
+test('confirmDelayMs=1200: false mid-rally OUT vetoed by fast net crossing back', () => {
+  const e = new PointEngine({ serverSide: 'near', confirmDelayMs: 1200 });
+  serveBall(e, 1000, 'near');
+  const box = courtMToUv({ x: -2, y: -3 });
+  assert.equal(e.onBounce(box.u, box.v, 1500)[0].type, 'serve_in');
+  assert.equal(e.getState().phase, 'rally');
+
+  // Tentative OUT long past far baseline — deferred, rally stays live
+  const longUv = courtMToUv({ x: 0, y: -13 });
+  assert.equal(e.onBounce(longUv.u, longUv.v, 2000).length, 0);
+  assert.equal(e.hasPendingCall(), true);
+  assert.equal(e.getState().phase, 'rally');
+
+  // Ball crosses cleanly back toward near side at shot speed within 1.2s -> vetoes OUT!
+  e.onBall({ u: 50, v: 45, zM: 1.4, speedMps: 20, ts: 2200 });
+  const vetoEv = e.onBall({ u: 50, v: 64, zM: 1.3, speedMps: 20, ts: 2400 });
+  assert.equal(e.hasPendingCall(), false);
+  assert.equal(e.getState().phase, 'rally');
+  assert.equal(vetoEv.some((ev) => ev.type === 'point_end'), false);
+  // After confirm window passes, no deferred OUT fires
+  assert.equal(e.onTick(3500).length, 0);
+  assert.equal(e.getState().phase, 'rally');
+});
+
+test('confirmDelayMs=1200: false mid-rally NET vetoed by subsequent IN bounce', () => {
+  const e = new PointEngine({ serverSide: 'near', confirmDelayMs: 1200 });
+  serveBall(e, 1000, 'near');
+  const box = courtMToUv({ x: -2, y: -3 });
+  e.onBounce(box.u, box.v, 1500);
+  assert.equal(e.getState().phase, 'rally');
+
+  // Tentative net contact — deferred
+  assert.equal(e.onNetContact(2000, false).length, 0);
+  assert.equal(e.hasPendingCall(), true);
+
+  // Genuine IN bounce 400ms later vetoes the false net call
+  const inUv = courtMToUv({ x: 1, y: 5 });
+  const bEv = e.onBounce(inUv.u, inUv.v, 2400);
+  assert.equal(e.hasPendingCall(), false);
+  assert.equal(bEv[0].type, 'bounce_in');
+  assert.equal(e.getState().phase, 'rally');
+  assert.equal(e.onTick(3500).length, 0);
+});
+
+test('confirmDelayMs=1200: false serve fault vetoed by return; own-side bounce does NOT veto', () => {
+  // Case 1: valid fault on receiving side after approaching net -> receiver returns -> serve_in
+  const e1 = new PointEngine({ serverSide: 'near', confirmDelayMs: 1200 });
+  serveBall(e1, 1000, 'near');
+  e1.onBall({ u: 44, v: 35, zM: 1.5, speedMps: 30, ts: 1300 }); // approached net
+  const faultFar = courtMToUv({ x: -2, y: -8.5 });
+  assert.equal(e1.onBounce(faultFar.u, faultFar.v, 1500).length, 0);
+  assert.equal(e1.hasPendingCall(), true);
+  assert.equal(e1.getState().serveNumber, 1);
+
+  const returnInNear = courtMToUv({ x: 1, y: 5 });
+  const veto = e1.onBounce(returnInNear.u, returnInNear.v, 2100);
+  assert.equal(veto[0].type, 'serve_in');
+  assert.equal(e1.hasPendingCall(), false);
+  assert.equal(e1.getState().phase, 'rally');
+
+  // Case 2: fault on serverSide (e.g. baseline dribble before crossing net) MUST NOT veto into rally
+  const e2 = new PointEngine({ serverSide: 'near', confirmDelayMs: 1200 });
+  serveBall(e2, 1000, 'near');
+  const faultOwn = courtMToUv({ x: 0, y: 5 }); // on near (server) side, never approached net
+  assert.equal(e2.onBounce(faultOwn.u, faultOwn.v, 1400).length, 0);
+  const dribble = courtMToUv({ x: 0, y: 9 });
+  const ignored = e2.onBounce(dribble.u, dribble.v, 1800);
+  assert.equal(ignored[0].type, 'duplicate_bounce_ignored');
+  assert.equal(e2.hasPendingCall(), true);
+  // Confirms as fault after 1200ms
+  const settled = e2.onTick(2650);
+  assert.equal(settled[0].type, 'fault');
+  assert.equal(settled[0].ts, 1400);
+  assert.equal(e2.getState().serveNumber, 2);
+});
+
+test('confirmDelayMs=1200: true OUT confirms after 1200ms preserving bounce timestamp', () => {
+  const score = createInitialScore('ME', 'OPP', 'me', 'best_of_3', 'singles', false);
+  const e = new PointEngine({ serverSide: 'near', score, confirmDelayMs: 1200 });
+  serveBall(e, 1000, 'near');
+  const box = courtMToUv({ x: -2, y: -3 });
+  e.onBounce(box.u, box.v, 1500);
+
+  const longUv = courtMToUv({ x: 0, y: -13.5 });
+  assert.equal(e.onBounce(longUv.u, longUv.v, 2000).length, 0);
+  assert.equal(e.onTick(3100).length, 0); // still waiting at 1100ms
+  const evs = e.onTick(3200);
+  assert.equal(evs.length, 1);
+  assert.equal(evs[0].type, 'point_end');
+  assert.equal(evs[0].reason, 'out');
+  assert.equal(evs[0].ts, 2000, 'preserves original bounce timestamp');
+  assert.equal(e.score.pointsOpp, 1, 'far wins point on near-side miss into far out');
+});
+
+test('confirmDelayMs=1200: true serve fault confirms after 1200ms and advances to 2nd serve', () => {
+  const e = new PointEngine({ serverSide: 'near', confirmDelayMs: 1200 });
+  serveBall(e, 1000, 'near');
+  const wide = courtMToUv({ x: 3, y: -3 });
+  assert.equal(e.onBounce(wide.u, wide.v, 1600).length, 0);
+  assert.equal(e.getState().serveNumber, 1);
+  assert.equal(e.onTick(2700).length, 0);
+  const evs = e.onTick(2800);
+  assert.equal(evs.length, 1);
+  assert.equal(evs[0].type, 'fault');
+  assert.equal(evs[0].ts, 1600);
+  assert.equal(e.getState().serveNumber, 2);
+});
+
+test('CourtWorldModel: causal vs bidirectional evaluateAt populates lookahead, cycle & recovery', () => {
+  const wm = new CourtWorldModel();
+  const makeAw = (ts, nearV) => ({
+    ts,
+    playerCount: 2,
+    nearCount: 1,
+    farCount: 1,
+    maxPlayerSpeedMps: 1.5,
+    meanPlayerSpeedMps: 1.2,
+    movingPlayersCount: 2,
+    overheadNear: false,
+    overheadFar: false,
+    bentOverNear: false,
+    bentOverFar: false,
+    nearBaselineStationary: false,
+    farBaselineStationary: false,
+    serveReadyFormation: true,
+    players: [
+      { side: 'near', u: 50, v: nearV, speedMps: 1.5, overhead: false, wristsBelowWaist: false, bentOver: false, poseConf: 0.5 },
+      { side: 'far', u: 50, v: 20, speedMps: 1.0, overhead: false, wristsBelowWaist: false, bentOver: false, poseConf: 0.5 },
+    ],
+  });
+
+  // Push 2.4s sequence: near player moves from v=98 toward ready anchor v=82 (positive recovery),
+  // ball crosses the net with high speed after t=2000ms.
+  let causalPred = null;
+  for (let i = 0; i <= 24; i += 1) {
+    const ts = 1000 + i * 100;
+    const nearV = Math.max(82, 98 - i * 0.7);
+    const ballV = 90 - i * 3.0;
+    if (i === 10) wm.recordRacketHit(ts);
+    causalPred = wm.step({
+      ts,
+      ballPresent: true,
+      ballU: 50,
+      ballV,
+      ballZM: 1.5,
+      awareness: makeAw(ts, nearV),
+    });
+  }
+  assert.equal(causalPred.hasLookahead, false);
+  assert.equal(causalPred.features.length, WORLD_FEATURE_NAMES.length);
+
+  const bidir = wm.evaluateAt(2000);
+  assert.ok(bidir !== null);
+  assert.equal(bidir.hasLookahead, true);
+  // Future lookahead features (24..29) populated from (2000, 3000]
+  assert.ok(bidir.features[24] > 0.9, `fut_ball_pres_10s=${bidir.features[24]}`);
+  assert.ok(bidir.features[25] > 5, `fut_ball_speed_max_10s=${bidir.features[25]}`);
+  // Crossing happened around i=13..14 (t=2300..2400) inside (2000, 3000]
+  assert.ok(bidir.features[26] >= 1, `fut_net_cross_10s=${bidir.features[26]}`);
+  // Cyclic phase anchored at racketHit t=2000 => theta=0 => sin=0, cos=1
+  assert.ok(Math.abs(bidir.features[32]) < 1e-4, `cycle_sin=${bidir.features[32]}`);
+  assert.ok(Math.abs(bidir.features[33] - 1) < 1e-4, `cycle_cos=${bidir.features[33]}`);
+  // Near player recovering toward v=82 => positive recovery velocity
+  assert.ok(bidir.features[35] > 0.2, `recovery_toward_center_15s=${bidir.features[35]}`);
 });

@@ -266,6 +266,7 @@ async function main() {
       detectCourtQuadFromRgba,
       isPointInActiveCourtVolume,
       MatchTurnTracker,
+      DEFAULT_CONFIRM_DELAY_MS,
     } = await import(`file://${bundlePath}`);
 
     let cache = {};
@@ -360,7 +361,7 @@ async function main() {
           const j = new OnDeviceLineJudge();
           const cal = j.setManualQuad(entry.calib.quad);
           cal.excludeBoxes = entry.calib.excludeBoxes || [];
-          const tr = new MatchTurnTracker('near', 'doubles');
+          const tr = new MatchTurnTracker('near', 'doubles', { confirmDelayMs: DEFAULT_CONFIRM_DELAY_MS });
           const pMap = new Map();
           if (useWm) for (const pf of c.poseFrames) pMap.set(pf.fi * 2, pf.persons);
           let lx = -1, ly = -1, lt = -1;
@@ -414,6 +415,11 @@ async function main() {
               }
             }
             tr.onTick(wallNow); note(tr.lastEvents, vSec);
+          }
+          const lastW = 10000 + c.wasbFrames.length * 100;
+          for (let tAdd = 200; tAdd <= DEFAULT_CONFIRM_DELAY_MS + 400; tAdd += 200) {
+            const vS = Number((c.start + c.wasbFrames.length * 0.1 + tAdd / 1000).toFixed(1));
+            tr.onTick(lastW + tAdd); note(tr.lastEvents, vS);
           }
           timelines.push(`    [${c.start}–${c.start + c.dur}s] ${evsShort.join(' -> ') || '(quiet)'}`);
         }

@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 /**
- * Trains the compact Temporal Court-Awareness World Model (20 -> 16 ReLU -> 3 Softmax)
- * in `web/src/courtWorldModel.ts` using:
- *   - All 56 human-verified rallies (`wasb_eval_56_cache.json` + `pose_and_dead_cache.json`)
- *   - All 15 dead-ball / walking / pre-serve gap clips (`pose_and_dead_cache.json`)
+ * Trains the Dual-Head Temporal Court-Awareness World Model v3 in `web/src/courtWorldModel.ts`:
+ *   1. Causal Head (`WORLD_MODEL_CAUSAL_WEIGHTS`, 30 -> H ReLU -> 3 Softmax):
+ *      24 causal features + 6 Vid2Player3D causal features (zero future skew for live `t=now` gating).
+ *   2. Bidirectional Head (`WORLD_MODEL_WEIGHTS`, 36 -> H ReLU -> 3 Softmax):
+ *      All 36 features incl. 1.0s future-window lookahead (for deferred confirmation & end-of-rally).
  *
  * Strictly evaluated via 5-fold chronological block cross-validation (zero temporal leakage!).
- * Reports per-class precision/recall/F1 and IN_PLAY vs DEAD/PRE_SERVE ROC-AUC.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { generateSyntheticWorldExamples } from './synth-tennis-data.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,7 +33,7 @@ function buildBundle() {
       contents: `
         export * from './onDeviceJudge.ts';
         export * from './courtWorldModel.ts';
-        export * as physics from './physics.ts';
+        export * from './liveTrajectory.ts';
       `,
       resolveDir: path.join(REPO_ROOT, 'web', 'src'),
     },
@@ -45,10 +44,6 @@ function buildBundle() {
     logLevel: 'silent',
   });
   return bundlePath;
-}
-
-function uvToCourtM(u, v) {
-  return { x: ((u - 50) / 100) * 10.97, y: ((v - 50) / 100) * 23.77 };
 }
 
 function computeAuc(labels, scores) {
@@ -77,7 +72,7 @@ function seededRand(seed = 1337) {
   };
 }
 
-function trainMlp(train, val, D, H = 16, K = 3, reg = 0.008) {
+function trainMlp(train, val, D, H = 16, K = 3, reg = 0.02) {
   const mean = Array(D).fill(0);
   const std = Array(D).fill(1);
   for (let j = 0; j < D; j += 1) {
@@ -92,7 +87,6 @@ function trainMlp(train, val, D, H = 16, K = 3, reg = 0.008) {
     counts[ex.y] += sw;
     wTotal += sw;
   }
-  // Mild class balancing preserves probability calibration (avoids 4.8x pre_serve over-prediction)
   const classW = counts.map((c) => Math.pow(wTotal / (K * Math.max(1, c)), 0.35));
 
   const rand = seededRand(42);
@@ -103,7 +97,6 @@ function trainMlp(train, val, D, H = 16, K = 3, reg = 0.008) {
   const w2 = Array.from({ length: K }, () => Array.from({ length: H }, () => (rand() * 2 - 1) * s2));
   const b2 = Array(K).fill(0);
 
-  // Adam state
   const mW1 = w1.map((r) => r.map(() => 0)), vW1 = w1.map((r) => r.map(() => 0));
   const mB1 = Array(H).fill(0), vB1 = Array(H).fill(0);
   const mW2 = w2.map((r) => r.map(() => 0)), vW2 = w2.map((r) => r.map(() => 0));
@@ -240,6 +233,78 @@ function predictProbs(model, feats) {
 
 function r5(n) { return Number(n.toFixed(5)); }
 
+function cvSelectAndTrain(label, examples, D, tagPrefix) {
+  const sorted = [...examples].sort((a, b) => a.t - b.t);
+  const counts = [0, 0, 0];
+  for (const ex of sorted) counts[ex.y] += 1;
+  console.log(`\n[${label}] ${sorted.length} examples (dead=${counts[0]}, pre_serve=${counts[1]}, in_play=${counts[2]})`);
+
+  const FOLD_COUNT = 5;
+  const names = ['dead', 'pre_serve', 'in_play'];
+  let bestH = 16;
+  let bestReg = 0.02;
+  let bestScore = -1;
+  let bestStats = null;
+
+  for (const H of [16, 20]) {
+    for (const reg of [0.005, 0.015, 0.04]) {
+      const conf = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      const binLabels = [];
+      const binScores = [];
+      let correct = 0;
+
+      for (let f = 0; f < FOLD_COUNT; f += 1) {
+        const i0 = Math.floor((f * sorted.length) / FOLD_COUNT);
+        const i1 = Math.floor(((f + 1) * sorted.length) / FOLD_COUNT);
+        const val = sorted.slice(i0, i1);
+        const train = [...sorted.slice(0, i0), ...sorted.slice(i1)];
+        const m = trainMlp(train, val, D, H, 3, reg);
+        for (const ex of val) {
+          const probs = predictProbs(m, ex.feats);
+          const py = probs.indexOf(Math.max(...probs));
+          conf[ex.y][py] += 1;
+          if (py === ex.y) correct += 1;
+          binLabels.push(ex.y === 2 ? 1 : 0);
+          binScores.push(probs[2]);
+        }
+      }
+
+      const cvAcc = correct / Math.max(1, sorted.length);
+      const cvAuc = computeAuc(binLabels, binScores);
+      const binCorrect = binLabels.reduce((s, y, i) => s + ((binScores[i] >= 0.5 ? 1 : 0) === y ? 1 : 0), 0);
+      const binAcc = binCorrect / Math.max(1, binLabels.length);
+      console.log(`  H=${H} reg=${reg.toFixed(3)} -> 3cls=${(cvAcc * 100).toFixed(1)}% | bin=${(binAcc * 100).toFixed(1)}% | AUC=${cvAuc.toFixed(4)}`);
+      if (binAcc + cvAuc > bestScore) {
+        bestScore = binAcc + cvAuc;
+        bestH = H;
+        bestReg = reg;
+        bestStats = { correct, cvAcc, binAcc, cvAuc, conf };
+      }
+    }
+  }
+
+  const { correct, cvAcc, binAcc, cvAuc, conf } = bestStats;
+  console.log(`  BEST (H=${bestH}, reg=${bestReg.toFixed(3)}): 3cls=${correct}/${sorted.length} (${(cvAcc * 100).toFixed(1)}%) | bin=${(binAcc * 100).toFixed(1)}% | AUC=${cvAuc.toFixed(4)}`);
+  for (let k = 0; k < 3; k += 1) {
+    const tot = conf[k].reduce((a, b) => a + b, 0);
+    const rec = tot > 0 ? ((conf[k][k] / tot) * 100).toFixed(1) : '0.0';
+    console.log(`    ${names[k].padEnd(10)} ${JSON.stringify(conf[k]).padEnd(20)} recall=${rec}%`);
+  }
+
+  const finalModel = trainMlp(sorted, [], D, bestH, 3, bestReg);
+  return {
+    mean: finalModel.mean.map(r5),
+    std: finalModel.std.map(r5),
+    w1: finalModel.w1.map((r) => r.map(r5)),
+    b1: finalModel.b1.map(r5),
+    w2: finalModel.w2.map((r) => r.map(r5)),
+    b2: finalModel.b2.map(r5),
+    trainedOn: `${tagPrefix}_N${sorted.length}_H${bestH}_reg${bestReg}`,
+    cvAcc: Number(binAcc.toFixed(4)),
+    cvAuc: Number(cvAuc.toFixed(4)),
+  };
+}
+
 async function main() {
   const bundlePath = buildBundle();
   try {
@@ -248,7 +313,8 @@ async function main() {
       isPointInActiveCourtVolume,
       CourtWorldModel,
       WORLD_FEATURE_NAMES,
-      physics,
+      CAUSAL_FEATURE_INDICES,
+      LiveTrajectoryPredictor,
     } = await import(`file://${bundlePath}`);
 
     const ann = JSON.parse(fs.readFileSync(ANNOTATIONS_PATH, 'utf8'));
@@ -256,20 +322,33 @@ async function main() {
     const poseCache = JSON.parse(fs.readFileSync(POSE_CACHE_PATH, 'utf8'));
     const videoBase = 'tennis_1798131074116.mp4';
 
-    const examples = [];
+    const causalExamples = [];
+    const bidirExamples = [];
 
     const replaySequence = ({ calib, wasbFrames, poseFrames, winStart, courtMode, labelFn }) => {
       const judge = new OnDeviceLineJudge();
       const cal = judge.setManualQuad(calib.quad);
       cal.excludeBoxes = calib.excludeBoxes || [];
       const wm = new CourtWorldModel();
+      const predEng = new LiveTrajectoryPredictor();
       const poseByFi = new Map();
       for (const pf of poseFrames || []) poseByFi.set(pf.fi * 2, pf.persons);
 
       let lastNX = -1, lastNY = -1, lastTs = -1;
-      let lastU = 50, lastV = 50, lastBallTs = -1;
-      let lastSide = null;
       const baseWall = 10000;
+      const pending = [];
+
+      const flushPending = (wallNow, minFutureMs) => {
+        while (pending.length > 0 && wallNow - pending[0].sampleTs >= minFutureMs) {
+          const item = pending.shift();
+          const ev = wm.evaluateAt(item.sampleTs);
+          if (!ev || !ev.hasLookahead) continue;
+          const y = item.yFn(item.vSec, ev.features);
+          if (y !== null) {
+            bidirExamples.push({ t: item.vSec, y, feats: ev.features });
+          }
+        }
+      };
 
       for (const wf of wasbFrames || []) {
         const wallNow = baseWall + wf.fi * 100;
@@ -297,8 +376,43 @@ async function main() {
           courtMode, startedAtMs: baseWall - Math.round(winStart * 1000), nowMs: wallNow, videoSec: vSec,
         });
 
+        if (res.racketHit) {
+          wm.recordRacketHit(wallNow);
+          predEng.resetShot();
+        }
         if (res.bounceEvent && res.bounceEvent.verdict === 'IN' && !res.bounceEvent.is_net) {
           wm.recordBounceIn(wallNow);
+          predEng.resetShot();
+        }
+
+        if (res.ball) {
+          const physPred = predEng.onSample(
+            {
+              u: res.ball.u,
+              v: res.ball.v,
+              zM: res.ball.heightM,
+              ts: wallNow,
+              calibrationLocked: true,
+              imgX: res.ball.x,
+              imgY: res.ball.y,
+              quad: calib.quad,
+              aspect: 16 / 9,
+            },
+            {
+              inPlay: true,
+              isServe: false,
+              serverSide: 'near',
+              serveBox: 'deuce',
+              courtMode,
+            }
+          );
+          if (physPred) {
+            wm.recordPhysicsHint(
+              wallNow,
+              physPred.classification?.verdict === 'IN',
+              Boolean(physPred.net && !physPred.net.willHitNet)
+            );
+          }
         }
 
         const pred = wm.step({
@@ -310,15 +424,23 @@ async function main() {
           awareness: aw,
         });
 
-        // Sample every 0.2s (even fi)
         if (wf.fi % 2 === 0 && wf.fi >= 4) {
-          const y = labelFn(vSec, pred.features);
-          if (y !== null) examples.push({ t: vSec, y, feats: pred.features });
+          const yCausal = labelFn(vSec, pred.features);
+          if (yCausal !== null) {
+            causalExamples.push({
+              t: vSec,
+              y: yCausal,
+              feats: CAUSAL_FEATURE_INDICES.map((idx) => pred.features[idx]),
+            });
+          }
+          pending.push({ sampleTs: wallNow, vSec, yFn: labelFn });
         }
+        flushPending(wallNow, 1000);
       }
+      const lastWall = baseWall + ((wasbFrames?.length || 1) - 1) * 100;
+      flushPending(lastWall, 900);
     };
 
-    // 1. All 56 rallies
     for (const r of ann.rallies) {
       const key = `${videoBase}|${r.id}|${r.start_sec}|${r.end_sec}`;
       const wE = wasbCache[key];
@@ -331,17 +453,16 @@ async function main() {
         winStart: wE.winStart,
         courtMode: r.court_mode === 'singles' ? 'singles' : 'doubles',
         labelFn: (vSec, feats) => {
-          if (vSec >= r.start_sec && vSec <= r.end_sec) return 2; // in_play
+          if (vSec >= r.start_sec && vSec <= r.end_sec) return 2;
           if (vSec >= r.start_sec - 2.0 && vSec <= r.start_sec - 0.3) {
-            return feats[9] >= 0.1 || feats[10] <= 3.5 ? 1 : 0; // pre_serve vs dead
+            return feats[9] >= 0.1 || feats[10] <= 3.5 ? 1 : 0;
           }
-          if (vSec >= r.end_sec + 0.8 && vSec <= r.end_sec + 2.5) return 0; // dead
+          if (vSec >= r.end_sec + 0.8 && vSec <= r.end_sec + 2.5) return 0;
           return null;
         },
       });
     }
 
-    // 2. All 15 dead-ball gap clips
     for (const g of poseCache.deadGaps || []) {
       replaySequence({
         calib: g.calib,
@@ -349,109 +470,40 @@ async function main() {
         poseFrames: g.poseFrames,
         winStart: g.winStart,
         courtMode: 'doubles',
-        labelFn: (_vSec, feats) => {
-          return feats[9] >= 0.15 ? 1 : 0; // pre_serve dribble vs dead
-        },
+        labelFn: (_vSec, feats) => (feats[9] >= 0.15 ? 1 : 0),
       });
     }
 
-    examples.sort((a, b) => a.t - b.t);
-    const counts = [0, 0, 0];
-    for (const ex of examples) counts[ex.y] += 1;
-    console.log(`Dataset: ${examples.length} examples (dead=${counts[0]}, pre_serve=${counts[1]}, in_play=${counts[2]})`);
-
-    const synthRaw = generateSyntheticWorldExamples({ CourtWorldModel, physics, countPerClass: 65 });
-    const synthCounts = [0, 0, 0];
-    for (const sx of synthRaw) synthCounts[sx.y] += 1;
-    console.log(`Synthetic (train-only): ${synthRaw.length} examples (dead=${synthCounts[0]}, pre_serve=${synthCounts[1]}, in_play=${synthCounts[2]})`);
-
-    // 5-fold chronological block CV strictly on REAL examples (zero temporal/synthetic leakage!)
-    const D = WORLD_FEATURE_NAMES.length;
-    const FOLD_COUNT = 5;
-    const names = ['dead', 'pre_serve', 'in_play'];
-    let bestReg = 0.005;
-    let bestSynthW = 0.0;
-    let bestScore = -1;
-    let bestStats = null;
-
-    for (const synthW of [0.0, 0.12, 0.25, 0.45]) {
-      const synthWeighted = synthW > 0 ? synthRaw.map((sx) => ({ ...sx, sampleWeight: synthW })) : [];
-      for (const reg of [0.005, 0.015, 0.04]) {
-        const conf = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-        const binLabels = [];
-        const binScores = [];
-        let correct = 0;
-
-        for (let f = 0; f < FOLD_COUNT; f += 1) {
-          const i0 = Math.floor((f * examples.length) / FOLD_COUNT);
-          const i1 = Math.floor(((f + 1) * examples.length) / FOLD_COUNT);
-          const val = examples.slice(i0, i1);
-          const train = [...examples.slice(0, i0), ...examples.slice(i1), ...synthWeighted];
-          const m = trainMlp(train, val, D, 16, 3, reg);
-          for (const ex of val) {
-            const probs = predictProbs(m, ex.feats);
-            const py = probs.indexOf(Math.max(...probs));
-            conf[ex.y][py] += 1;
-            if (py === ex.y) correct += 1;
-            binLabels.push(ex.y === 2 ? 1 : 0);
-            binScores.push(probs[2]);
-          }
-        }
-
-        const cvAcc = correct / Math.max(1, examples.length);
-        const cvAuc = computeAuc(binLabels, binScores);
-        const binCorrect = binLabels.reduce((s, y, i) => s + ((binScores[i] >= 0.5 ? 1 : 0) === y ? 1 : 0), 0);
-        const binAcc = binCorrect / Math.max(1, binLabels.length);
-        console.log(`  synthW=${synthW.toFixed(2)} reg=${reg.toFixed(3)} -> 3cls=${(cvAcc * 100).toFixed(1)}% | bin=${(binAcc * 100).toFixed(1)}% | AUC=${cvAuc.toFixed(4)}`);
-        if (binAcc + cvAuc > bestScore) {
-          bestScore = binAcc + cvAuc;
-          bestReg = reg;
-          bestSynthW = synthW;
-          bestStats = { correct, cvAcc, binAcc, cvAuc, conf };
-        }
-      }
-    }
-
-    const { correct, cvAcc, binAcc, cvAuc, conf } = bestStats;
-    console.log(`\nBest 5-Fold Chronological Block CV (synthW=${bestSynthW.toFixed(2)}, reg=${bestReg.toFixed(3)}):`);
-    console.log(`  3-class accuracy : ${correct}/${examples.length} (${(cvAcc * 100).toFixed(1)}%)`);
-    console.log(`  IN_PLAY vs DEAD/PRE_SERVE acc : ${(binAcc * 100).toFixed(1)}%  |  ROC-AUC : ${cvAuc.toFixed(4)}`);
-    console.log('  Confusion matrix (rows=GT, cols=Pred):', names);
-    for (let k = 0; k < 3; k += 1) {
-      const tot = conf[k].reduce((a, b) => a + b, 0);
-      const rec = tot > 0 ? ((conf[k][k] / tot) * 100).toFixed(1) : '0.0';
-      console.log(`    ${names[k].padEnd(10)} ${JSON.stringify(conf[k]).padEnd(20)} recall=${rec}%`);
-    }
-
-    // Train final full model with winning (synthW, reg)
-    const finalTrain = bestSynthW > 0
-      ? [...examples, ...synthRaw.map((sx) => ({ ...sx, sampleWeight: bestSynthW }))]
-      : examples;
-    const finalModel = trainMlp(finalTrain, [], D, 16, 3, bestReg);
-    const weightsObj = {
-      mean: finalModel.mean.map(r5),
-      std: finalModel.std.map(r5),
-      w1: finalModel.w1.map((r) => r.map(r5)),
-      b1: finalModel.b1.map(r5),
-      w2: finalModel.w2.map((r) => r.map(r5)),
-      b2: finalModel.b2.map(r5),
-      trainedOn: `56_rallies_15_deadgaps_N${examples.length}_synthW${bestSynthW}`,
-      cvAcc: Number(binAcc.toFixed(4)),
-      cvAuc: Number(cvAuc.toFixed(4)),
-    };
+    const causalWeights = cvSelectAndTrain(
+      'CAUSAL 24-FEAT HEAD',
+      causalExamples,
+      CAUSAL_FEATURE_INDICES.length,
+      'v3_causal_56_rallies_15_deadgaps'
+    );
+    const bidirWeights = cvSelectAndTrain(
+      'BIDIRECTIONAL 36-FEAT HEAD',
+      bidirExamples,
+      WORLD_FEATURE_NAMES.length,
+      'v3_bidir_56_rallies_15_deadgaps'
+    );
 
     const src = fs.readFileSync(MODEL_TS_PATH, 'utf8');
-    const markerStart = 'export const WORLD_MODEL_WEIGHTS: WorldMlpWeights = ';
-    const idx = src.indexOf(markerStart);
-    if (idx < 0) throw new Error('Could not find WORLD_MODEL_WEIGHTS in courtWorldModel.ts');
-    const endIdx = src.indexOf(';\n\ninterface HistoryEntry', idx);
-    if (endIdx < 0) throw new Error('Could not find end of WORLD_MODEL_WEIGHTS block');
+    const cMarker = 'export const WORLD_MODEL_CAUSAL_WEIGHTS: WorldMlpWeights = ';
+    const bMarker = 'export const WORLD_MODEL_WEIGHTS: WorldMlpWeights = ';
+    const cIdx = src.indexOf(cMarker);
+    const bIdx = src.indexOf(bMarker);
+    const endIdx = src.indexOf(';\n\ninterface HistoryEntry', bIdx);
+    if (cIdx < 0 || bIdx < 0 || endIdx < 0) {
+      throw new Error('Could not find weight markers in courtWorldModel.ts');
+    }
     const nextSrc =
-      src.slice(0, idx) +
-      `${markerStart}${JSON.stringify(weightsObj, null, 2)};\n\ninterface HistoryEntry` +
+      src.slice(0, cIdx) +
+      `${cMarker}${JSON.stringify(causalWeights, null, 2)};\n\n` +
+      `// Bidirectional 36-feature weights (1.0s lookahead); replaced by scripts/train-court-world-model.mjs\n` +
+      `${bMarker}${JSON.stringify(bidirWeights, null, 2)};\n\ninterface HistoryEntry` +
       src.slice(endIdx + ';\n\ninterface HistoryEntry'.length);
     fs.writeFileSync(MODEL_TS_PATH, nextSrc, 'utf8');
-    console.log(`\nWrote calibrated weights to ${MODEL_TS_PATH}`);
+    console.log(`\nWrote dual-head v3 weights (causal D=${CAUSAL_FEATURE_INDICES.length} + bidir D=${WORLD_FEATURE_NAMES.length}) to ${MODEL_TS_PATH}`);
   } finally {
     try { fs.unlinkSync(bundlePath); } catch {}
   }

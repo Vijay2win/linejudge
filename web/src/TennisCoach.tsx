@@ -23,7 +23,7 @@ import ChallengeReplay, { type ReplayFrame } from './ChallengeReplay';
 import CourtHeatmap from './CourtHeatmap';
 import { IconCamera, IconChevronRight, IconStream, IconUpload } from './Icons';
 import LiveVideoBallOverlay from './LiveVideoBallOverlay';
-import { MatchTurnTracker, type MatchTurnState } from './matchTurnTracker';
+import { DEFAULT_CONFIRM_DELAY_MS, MatchTurnTracker, type MatchTurnState } from './matchTurnTracker';
 import type { PointEvent } from './pointEngine';
 import {
   OnDeviceLineJudge,
@@ -336,7 +336,9 @@ export default function TennisCoach({
     frames: 0,
     boxes: [],
   });
-  const turnTrackerRef = useRef<MatchTurnTracker>(new MatchTurnTracker('near'));
+  const turnTrackerRef = useRef<MatchTurnTracker>(
+    new MatchTurnTracker('near', 'singles', { confirmDelayMs: DEFAULT_CONFIRM_DELAY_MS })
+  );
   const [matchTurnState, setMatchTurnState] = useState<MatchTurnState>(() =>
     turnTrackerRef.current.getState()
   );
@@ -1214,12 +1216,16 @@ export default function TennisCoach({
           continue;
         }
 
+        const lagSec =
+          e.ts > 0 && wallNow >= e.ts && wallNow - e.ts <= 5000 ? (wallNow - e.ts) / 1000 : 0;
+        const evTimestampSec = Number(Math.max(0, videoSec - lagSec).toFixed(1));
+
         if (e.type === 'serve_started') {
           rallyStartWallMsRef.current = wallNow;
           setRallyStartWallMs(wallNow);
           setLiveDetectedBounces([]);
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'serve_start',
@@ -1229,7 +1235,7 @@ export default function TennisCoach({
           });
         } else if (e.type === 'serve_in') {
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'rally_start',
@@ -1246,7 +1252,7 @@ export default function TennisCoach({
             setLiveDetectedBounces([]);
           }
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'rally_start',
@@ -1267,7 +1273,7 @@ export default function TennisCoach({
                   ? '1st serve long — 2nd serve'
                   : '1st serve fault — 2nd serve';
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'fault',
@@ -1281,7 +1287,7 @@ export default function TennisCoach({
             ? ` Point to ${sideName(nextTurn.lastPointWinnerSide)}.`
             : '';
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: endedPtNum,
             kind: 'fault',
@@ -1291,7 +1297,7 @@ export default function TennisCoach({
           });
         } else if (e.type === 'let') {
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'net',
@@ -1303,7 +1309,7 @@ export default function TennisCoach({
           // Only log net when it stops play (skip transient serve-cord awaiting-bounce noise).
           if (/awaiting bounce/i.test(e.detail || '')) continue;
           appendTimelineEvent({
-            timestampSec: videoSec,
+            timestampSec: evTimestampSec,
             wallMs: wallNow,
             pointNumber: nextTurn.pointNumber,
             kind: 'net',
@@ -1320,7 +1326,7 @@ export default function TennisCoach({
             const dir = e.classification?.line === 'sideline' ? 'wide' : 'long';
             const sideLbl = e.classification?.side ? ` on the ${e.classification.side} side` : '';
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'out',
@@ -1330,7 +1336,7 @@ export default function TennisCoach({
             });
           } else if (e.mlOutcome === 'rally_out') {
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'out',
@@ -1340,7 +1346,7 @@ export default function TennisCoach({
             });
           } else if (e.reason === 'net' || e.mlOutcome === 'rally_net') {
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'net',
@@ -1350,7 +1356,7 @@ export default function TennisCoach({
             });
           } else if (e.reason === 'double_bounce') {
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'point_end',
@@ -1360,7 +1366,7 @@ export default function TennisCoach({
             });
           } else if (e.reason === 'winner_no_return' || e.mlOutcome === 'winner') {
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'point_end',
@@ -1370,7 +1376,7 @@ export default function TennisCoach({
             });
           } else if (e.reason === 'own_side') {
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'fault',
@@ -1380,7 +1386,7 @@ export default function TennisCoach({
             });
           } else {
             appendTimelineEvent({
-              timestampSec: videoSec,
+              timestampSec: evTimestampSec,
               wallMs: wallNow,
               pointNumber: endedPtNum,
               kind: 'point_end',

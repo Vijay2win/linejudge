@@ -11,7 +11,7 @@
  */
 
 import {
-  PointEngine, type PointEvent, type PredictionSummary,
+  DEFAULT_CONFIRM_DELAY_MS, PointEngine, type PointEvent, type PredictionSummary,
 } from './pointEngine.ts';
 import {
   LiveTrajectoryPredictor, type LivePrediction, type LivePredictorStats,
@@ -25,6 +25,7 @@ import {
 import type { CourtAwarenessSnapshot } from './playerDepthTracker.ts';
 import type { CourtQuadNorm } from './physics.ts';
 
+export { DEFAULT_CONFIRM_DELAY_MS };
 export type { LivePrediction, LivePredictorStats, PredictionSummary, MlOutcomePrediction, MlRallyOutcome, CourtWorldPrediction };
 
 export type PointPhase = 'ready_to_serve' | 'serving' | 'in_rally' | 'point_over';
@@ -58,8 +59,17 @@ export class MatchTurnTracker {
   /** Events from the most recent ingestion (for UI/audio hooks). */
   lastEvents: PointEvent[] = [];
 
-  constructor(initialServer: CourtHalf = 'near', courtMode: 'singles' | 'doubles' = 'singles') {
-    this.engine = new PointEngine({ serverSide: initialServer, courtMode });
+  constructor(
+    initialServer: CourtHalf = 'near',
+    courtMode: 'singles' | 'doubles' = 'singles',
+    opts?: { confirmDelayMs?: number }
+  ) {
+    this.engine = new PointEngine({
+      serverSide: initialServer,
+      courtMode,
+      confirmDelayMs: opts?.confirmDelayMs ?? 0,
+    });
+    this.engine.setWorldEvaluator((targetTs) => this.worldModel.evaluateAt(targetTs));
   }
 
   getLastMlOutcome(): MlOutcomePrediction | null {
@@ -148,6 +158,7 @@ export class MatchTurnTracker {
 
   onRacketHit(u: number, v: number, nowMs = Date.now()): MatchTurnState | null {
     this.mlCollector.onRacketHit(nowMs);
+    this.worldModel.recordRacketHit(nowMs);
     const events = this.engine.onRacketHit(u, v, nowMs);
     if (events.length > 0) {
       this.predictor.resetShot();
@@ -229,7 +240,14 @@ export class MatchTurnTracker {
         expectedSide: mid.ballHeadingTo ?? undefined,
       }
     );
-    if (prediction) events.push(...this.engine.onPrediction(prediction));
+    if (prediction) {
+      this.worldModel.recordPhysicsHint(
+        nowMs,
+        prediction.classification?.verdict === 'IN',
+        Boolean(prediction.net && !prediction.net.willHitNet)
+      );
+      events.push(...this.engine.onPrediction(prediction));
+    }
     this.trackMlEvents(events, nowMs);
     const curPhase = this.engine.getState().phase;
     if (curPhase === 'serve_flight' || curPhase === 'rally') {

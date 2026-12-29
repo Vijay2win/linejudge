@@ -54,6 +54,7 @@ function parseArgs(argv) {
     videoPath: DEFAULT_VIDEO,
     cachePath: DEFAULT_CACHE,
     poseCachePath: null,
+    confirmDelayMs: null,
     noCache: false,
   };
   for (let i = 2; i < argv.length; i += 1) {
@@ -62,6 +63,7 @@ function parseArgs(argv) {
     else if (a === '--video' && argv[i + 1]) opts.videoPath = path.resolve(argv[++i]);
     else if (a === '--cache' && argv[i + 1]) opts.cachePath = path.resolve(argv[++i]);
     else if (a === '--pose-cache' && argv[i + 1]) opts.poseCachePath = path.resolve(argv[++i]);
+    else if (a === '--confirm-delay' && argv[i + 1]) opts.confirmDelayMs = Math.max(0, Number(argv[++i]) || 0);
     else if (a === '--no-cache') opts.noCache = true;
     else if (a === '--workers' && argv[i + 1]) i += 1; // accepted for backwards compat
   }
@@ -501,7 +503,10 @@ async function main() {
       detectCourtQuadFromRgba,
       isPointInActiveCourtVolume,
       MatchTurnTracker,
+      DEFAULT_CONFIRM_DELAY_MS,
     } = await import(`file://${bundlePath}`);
+    const confirmDelayMs = opts.confirmDelayMs !== null ? opts.confirmDelayMs : DEFAULT_CONFIRM_DELAY_MS;
+    console.log(`Confirm lookahead delay: ${confirmDelayMs} ms`);
 
     if (missingTasks.length > 0) {
       if (!fs.existsSync(opts.videoPath)) {
@@ -546,7 +551,8 @@ async function main() {
       cal.excludeBoxes = entry.calib.excludeBoxes || [];
       const tracker = new MatchTurnTracker(
         r.server_side === 'far' ? 'far' : 'near',
-        r.court_mode === 'singles' ? 'singles' : 'doubles'
+        r.court_mode === 'singles' ? 'singles' : 'doubles',
+        { confirmDelayMs }
       );
 
       let lastNX = -1;
@@ -567,37 +573,38 @@ async function main() {
       let predWinnerSide = null;
       const evLog = [];
 
+      const baseWall = 10000;
       const gtIsServeFault = mapOutcomeCategory(r.outcome) === 'fault';
       const noteTrackerEvents = (events, vSec) => {
         for (const e of events || []) {
+          const evSec =
+            e.ts >= baseWall ? Number((entry.winStart + (e.ts - baseWall) / 1000).toFixed(1)) : vSec;
           if (predStartSec === null && (e.type === 'serve_started' || e.type === 'rally_confirmed')) {
-            predStartSec = vSec;
+            predStartSec = evSec;
             predStartHow = e.type;
           }
           if (e.type === 'serve_started') {
-            evLog.push(`t=${vSec.toFixed(1)}s SERVE_START(${e.detail || ''})`);
+            evLog.push(`t=${evSec.toFixed(1)}s SERVE_START(${e.detail || ''})`);
           } else if (e.type === 'serve_in') {
-            evLog.push(`t=${vSec.toFixed(1)}s RALLY_START(serve_in ${e.detail || ''})`);
+            evLog.push(`t=${evSec.toFixed(1)}s RALLY_START(serve_in ${e.detail || ''})`);
           } else if (e.type === 'rally_confirmed') {
-            evLog.push(`t=${vSec.toFixed(1)}s ${e.detail?.startsWith('Racket hit') ? 'HIT' : 'RALLY_START'}(${e.detail || ''})`);
+            evLog.push(`t=${evSec.toFixed(1)}s ${e.detail?.startsWith('Racket hit') ? 'HIT' : 'RALLY_START'}(${e.detail || ''})`);
           } else if (e.type === 'bounce_in' || e.type === 'fault' || e.type === 'let' || e.type === 'net') {
-            evLog.push(`t=${vSec.toFixed(1)}s ${e.type.toUpperCase()}(${e.detail || ''})`);
+            evLog.push(`t=${evSec.toFixed(1)}s ${e.type.toUpperCase()}(${e.detail || ''})`);
           }
           if (
             predEndSec === null &&
             (e.type === 'point_end' || e.type === 'double_fault' || (gtIsServeFault && e.type === 'fault'))
           ) {
-            predEndSec = vSec;
+            predEndSec = evSec;
             predEndEvents.push(e);
             const st = tracker.getState();
             predEndReason = st.lastPointReason || e.detail || e.reason || e.type;
             predWinnerSide = st.lastPointWinnerSide || e.winnerSide || null;
-            evLog.push(`t=${vSec.toFixed(1)}s POINT_END(${e.type}/${e.reason || ''} win=${predWinnerSide})`);
+            evLog.push(`t=${evSec.toFixed(1)}s POINT_END(${e.type}/${e.reason || ''} win=${predWinnerSide})`);
           }
         }
       };
-
-      const baseWall = 10000;
       const poseEntry = poseCache?.rallies?.[key] || null;
       const poseByFi = new Map();
       if (poseEntry) {
@@ -810,7 +817,7 @@ async function main() {
         const gj = new OnDeviceLineJudge();
         const gcal = gj.setManualQuad(g.calib.quad);
         gcal.excludeBoxes = g.calib.excludeBoxes || [];
-        const gt = new MatchTurnTracker('near', 'doubles');
+        const gt = new MatchTurnTracker('near', 'doubles', { confirmDelayMs });
         const gPoseByFi = new Map();
         for (const pf of g.poseFrames || []) gPoseByFi.set(pf.fi * 2, pf.persons);
         let glx = -1, gly = -1, glt = -1;
@@ -855,6 +862,10 @@ async function main() {
             else { const { events } = gt.onClassifiedBounce(ev.court_xy[0], ev.court_xy[1], wallNow); countGapEvs(events); }
           }
           gt.onTick(wallNow); countGapEvs(gt.lastEvents);
+        }
+        const gLastWall = 10000 + (g.wasbFrames?.length || 0) * 100;
+        for (let tAdd = 200; tAdd <= confirmDelayMs + 400; tAdd += 200) {
+          gt.onTick(gLastWall + tAdd); countGapEvs(gt.lastEvents);
         }
       }
       console.log(`\n=== DEAD-BALL / PRE-SERVE FALSE-ALARM CHECK (${poseCache.deadGaps.length} x ${poseCache.deadGaps[0]?.winDur || 10}s clips) ===`);
