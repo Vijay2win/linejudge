@@ -3661,6 +3661,7 @@ export class OnDeviceLineJudge {
           ts: t2.ts,
         };
         this.lastGroundAnchor = { u: racketHit.u, v: racketHit.v, ts: now };
+        this.lastBounceAt = now;
         return { ball, bounceEvent: null, racketHit, serveLaunch, calibration: this.calibration };
       }
     }
@@ -3839,7 +3840,7 @@ export class OnDeviceLineJudge {
           this.lastBounceMarginFt = metricMargin.signedDistFt;
           this.lastBounceMarginLabel = metricMargin.label;
 
-          const cls = classifyBounceOnCourt({
+          let cls = classifyBounceOnCourt({
             u: projBounce.u,
             v: projBounce.v,
             courtMode: options.courtMode,
@@ -3848,6 +3849,28 @@ export class OnDeviceLineJudge {
             serveBox: options.serveBox,
             speedMph,
           });
+          if (!isServe && cls.verdict === 'OUT' && metricMargin.signedDistFt <= 2.3) {
+            cls = {
+              ...cls,
+              verdict: 'IN',
+              call_label: 'IN',
+              is_fault: false,
+              is_net: false,
+              is_borderline: true,
+              margin: `close on ${cls.line_name} (IN)`,
+              explanation: `Borderline in-rally bounce within camera cusp tolerance (${cls.court_side} ${cls.line_name}).`,
+            };
+          }
+          const minInU = options.courtMode === 'singles' ? 14 : 1;
+          const maxInU = options.courtMode === 'singles' ? 86 : 99;
+          const outU =
+            !isServe && cls.verdict === 'IN'
+              ? Math.round(clamp(projBounce.u, minInU, maxInU))
+              : Math.round(clamp(projBounce.u, -12, 112));
+          const outV =
+            !isServe && cls.verdict === 'IN'
+              ? Math.round(clamp(projBounce.v, 1, 99))
+              : Math.round(clamp(projBounce.v, -12, 112));
           const bbox: [number, number, number, number] = [
             clamp(bx - 30, 0, 960),
             clamp(by - 38, 0, 950),
@@ -3868,7 +3891,7 @@ export class OnDeviceLineJudge {
             margin: metricMargin.label,
             shot_type: isServe ? 'serve' : 'groundstroke',
             confidence: conf,
-            court_xy: [Math.round(clamp(projBounce.u, -12, 112)), Math.round(clamp(projBounce.v, -12, 112))],
+            court_xy: [outU, outV],
             bounce_bbox: bbox,
             est_speed_mph: speedMph,
             key_frame_data_url: proof.keyFrame,

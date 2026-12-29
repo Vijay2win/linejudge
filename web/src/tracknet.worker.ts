@@ -291,7 +291,7 @@ function extractBallFromScoremap(
     const meanY = sumW > 0 ? sumY / sumW : minY;
     const isFarHalf = meanY < H * 0.65;
     const minArea = isFarHalf ? 1 : 2;
-    const minPeak = isFarHalf ? 0.50 : 0.55;
+    const minPeak = isFarHalf ? 0.56 : 0.62;
     // Compact circular Gaussian ball peak (rejects huge non-ball regions)
     if (area >= minArea && area <= 260 && spanX <= 30 && spanY <= 30 && peak >= minPeak && sumW > 0) {
       const cx = sumX / sumW;

@@ -590,6 +590,8 @@ async function main() {
         const hasActive = lastNX >= 0 && wallNow - lastTs < 500;
         let best = null;
         for (const b of fr.blobs) {
+          const minPk = b.cy < 0.65 ? 0.56 : 0.62;
+          if (b.pk < minPk) continue;
           rawHits += 1;
           const inVol = isPointInActiveCourtVolume(
             b.cx,

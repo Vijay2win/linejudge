@@ -204,6 +204,8 @@ async function main() {
         const hasActive = lastNX >= 0 && wallNow - lastTs < 500;
         let best = null;
         for (const b of blobs) {
+          const minPk = b.cy < 0.65 ? 0.56 : 0.62;
+          if (b.pk < minPk) continue;
           if (
             isPointInActiveCourtVolume(
               b.cx,

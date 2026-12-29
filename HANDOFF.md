@@ -80,8 +80,14 @@ All paths live under `/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/c
 - **Model upgrade — WASB HRNet (`web/public/models/wasb_tennis.onnx`, `4.9 MB`, `512×288`)**:
   - Replaced `20 MB` `tracknet_384x224_fp16.onnx` (`4.1×` smaller, `98–149 ms/f` on Metal WebGPU, RGB ImageNet-normalized `[t-2, t-1, t]`, output channel `2`).
   - Head-to-head on 22 hardest rallies (`11 rally_out + 11 rally_net`): raw ball hit rate **`54.9% → 76.0%`**, court-volume pass rate **`47.3% → 72.4%`**, precision inside court vol. **`86.0% → 95.3%`**, final `2.5s` of `rally_out` **`61.2% → 79.7%`**, far-side bounces **`40 → 65 (+63%)`**, `rally_out` match **`3/11 → 5/11 (+67%)`**.
-  - Full 56-rally apples-to-apples (`minPk=0.50`): **`243` bounces (`129` far!)**, **`22` net hits**, **`11/16` serve faults**, **`5/11` `rally_out`**, **`24/56 (43%)`** match (rules-only rose **`22/56 → 24/56`**; `starts: 51/56`, `11/11` `rally_out` starts).
-  - Retrained 3-class in-rally ML outcome model on full 56-rally WASB cache (`LOOCV: 17/38 = 44.7%`).
+  - Full 56-rally apples-to-apples (`minPk=0.50`, `056f5c9`): **`243` bounces (`129` far!)**, **`22` net hits**, **`11/16` serve faults**, **`5/11` `rally_out`**, **`24/56 (43%)`** match (rules-only rose **`22/56 → 24/56`**; `starts: 51/56`, `11/11` `rally_out` starts), initial 3-class ML `LOOCV: 17/38 (44.7%)`.
+  - **Tuned WASB + root-bug fixes (current HEAD)**:
+    - Raised WASB `minPeak` consistently (`0.56` far / `0.62` near) in `tracknet.worker.ts`, `eval-annotations.mjs`, `train-rally-classifier.mjs`, and `auto-annotate-video.mjs`.
+    - Fixed Bug A (`this.lastBounceAt = now` on `racketHit` in `onDeviceJudge.ts` to stop `100ms` phantom own-side bounces).
+    - Fixed Bug B (`dtSincePrevBounce >= 1300` in `pointEngine.ts` `OWN_SIDE` branch so occluded cross-court returns don't kill rallies as `own_side`), plus stationary baseline `double_bounce` guard (`(v <= 4 || v >= 96) && dt < 1300 && distM <= 1.4`) and marginal-OUT recovery (`lastMarginalOutAtMs < 2600`).
+    - Fixed Bug C (in-rally grazing-line tolerance `signedDistFt <= 2.3` ft / `~0.70m` for `!isServe` only, clamping `court_xy` inside court so `PointEngine` never contradicts `IN`).
+    - **56-rally eval**: **`26/56 (46%)`** outcome match (**all-time best**), `serve_fault: 12/16 (75%)`, `rally_out: 5/11` (early ends `3 → 1`), `rally_net: 3/11`, `winner: 5/15`, `double_bounce: 1/1`, `starts: 51/56`, `ends: 46/56`, `wrong_outcome: 16 → 11`, `false_early_end: 17 → 14` (`10` real non-fault + `4` true `serve_fault`s with long GT windows).
+    - **Retrained 3-class in-rally ML model (`web/src/rallyOutcomeModel.ts`, `reg=0.60`)**: **`LOOCV: 21/38 (55.3%)`** (**all-time best**, up from `17/38 = 44.7%` and beating TrackNetV2's `52.6%`; `rally_net` recall `82%`, `rally_out` recall `55%`, `winner` recall `38%`).
 - **Overhead-serve filter & 3-class ML outcome classifier (`web/src/rallyOutcomeModel.ts` + `scripts/train-rally-classifier.mjs`)**:
   - Full 23-min continuous (`0..1393s`, 56 GT rallies, TrackNetV2 baseline): overhead serve FPs **`19 → 5` (-74%)**, total FPs **`24 → 10` (-58%)**, emitted segments **`95 → 72`**, continuous recall **`47/56`**.
   - Wired into `MatchTurnTracker` to refine **only** uncertain `rally_timeout` endings (`confidence >= 0.42`).

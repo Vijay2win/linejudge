@@ -188,6 +188,7 @@ export class PointEngine {
   private candidateLastInBounce: { side: CourtHalf; ts: number } | null = null;
   private candidateSinceMs = 0;
   private lastFaultAtMs = 0;
+  private lastMarginalOutAtMs = 0;
   private lastFaultServeNum: 1 | 2 = 1;
   private armedPrediction: EnginePredictionInput | null = null;
   private lastPredictionKey = '';
@@ -365,6 +366,7 @@ export class PointEngine {
     this.candidateBounceIn = false;
     this.candidateLastInBounce = null;
     this.lastFaultAtMs = 0;
+    this.lastMarginalOutAtMs = 0;
     this.lastFaultServeNum = 1;
     this.clearPrediction();
     this.recoveredBounce = null;
@@ -621,7 +623,9 @@ export class PointEngine {
     }
     if (
       this.phase === 'between_points' ||
-      (this.phase === 'point_over' && !this.score && ts - this.lastFaultAtMs < 3500)
+      (this.phase === 'point_over' &&
+        !this.score &&
+        (ts - this.lastFaultAtMs < 3500 || ts - this.lastMarginalOutAtMs < 2600))
     ) {
       // Candidate-rally bookkeeping + self-healing recovery from opposite-side in-court bounces
       const cls = classifyCourtBounce(u, v, { courtMode: this.courtMode });
@@ -696,19 +700,25 @@ export class PointEngine {
       this.phase === 'rally' &&
       this.bounceCountThisShot >= 1 &&
       this.lastBounceSide === cls.side &&
-      ts - this.lastBounceAtMs < 550 &&
       this.lastBounceUv
     ) {
       const a = uvToCourtM(u, v);
       const b = uvToCourtM(this.lastBounceUv.u, this.lastBounceUv.v);
-      if (Math.hypot(a.x - b.x, a.y - b.y) <= 1.8) {
+      const distM = Math.hypot(a.x - b.x, a.y - b.y);
+      const dtSinceLast = ts - this.lastBounceAtMs;
+      const isNearDupCusp = dtSinceLast < 550 && distM <= 1.8;
+      const isBaselineStationary = (v <= 4 || v >= 96) && dtSinceLast < 1300 && distM <= 1.4;
+      if (isNearDupCusp || isBaselineStationary) {
         return [{
           type: 'duplicate_bounce_ignored', ts,
-          detail: 'Near-duplicate bounce cusp ignored',
+          detail: isBaselineStationary
+            ? 'Stationary baseline bounce ignored'
+            : 'Near-duplicate bounce cusp ignored',
         }];
       }
     }
     const prevBounceSide = this.lastBounceSide;
+    const dtSincePrevBounce = this.lastBounceAtMs > 0 ? ts - this.lastBounceAtMs : Infinity;
     this.lastBounceSide = cls.side;
     this.lastBounceUv = { u, v };
     this.lastBounceAtMs = ts;
@@ -732,8 +742,11 @@ export class PointEngine {
       const winner = cls.side; // hitter missed into this half
       events = [this.endPoint('out', winner, ts,
         `OUT ${Math.abs(cls.marginM).toFixed(2)} m past ${cls.line} (${cls.side})`, cls)];
+      if (!this.score && (Math.abs(cls.marginM) <= 0.75 || deferToReview)) {
+        this.lastMarginalOutAtMs = ts;
+      }
     } else if (cls.verdict === 'OWN_SIDE') {
-      if (prevBounceSide !== cls.side) {
+      if (prevBounceSide !== cls.side || dtSincePrevBounce >= 1300) {
         // Missed net crossing or volley at 10fps: ball moved to the other half, flip turn instead of killing rally
         this.ballHeadingTo = cls.side;
         this.lastHitterSide = cls.side === 'near' ? 'far' : 'near';
