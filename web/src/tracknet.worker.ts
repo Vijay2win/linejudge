@@ -189,12 +189,14 @@ function hasLocalFrameMotion(
   curPlane: Float32Array,
   prevPlane: Float32Array,
   cx: number,
-  cy: number
+  cy: number,
+  isFarHalf = false
 ): boolean {
   const x0 = Math.max(0, Math.round(cx) - 3);
   const x1 = Math.min(W - 1, Math.round(cx) + 3);
   const y0 = Math.max(0, Math.round(cy) - 3);
   const y1 = Math.min(H - 1, Math.round(cy) + 3);
+  const pxThresh = isFarHalf ? 0.052 : 0.075;
   let maxDiff = 0;
   let strongPixels = 0;
   for (let y = y0; y <= y1; y += 1) {
@@ -206,10 +208,10 @@ function hasLocalFrameMotion(
       const dB = Math.abs(curPlane[2 * PLANE + i] - prevPlane[2 * PLANE + i]) * STD[2];
       const d = (dR + dG + dB) / 3;
       if (d > maxDiff) maxDiff = d;
-      if (d > 0.075) strongPixels += 1;
+      if (d > pxThresh) strongPixels += 1;
     }
   }
-  return maxDiff >= 0.095 && strongPixels >= 2;
+  return isFarHalf ? (maxDiff >= 0.062 && strongPixels >= 1) : (maxDiff >= 0.095 && strongPixels >= 2);
 }
 
 /**
@@ -300,7 +302,7 @@ function extractBallFromScoremap(
       // AND strictly reject balls playing on adjacent courts outside our calibrated court volume!
       if (
         isInActiveCourtVolume(cx / W, cy / H, nowMs) &&
-        hasLocalFrameMotion(curPlane, prevPlane, cx, cy)
+        hasLocalFrameMotion(curPlane, prevPlane, cx, cy, isFarHalf)
       ) {
         const gCol = Math.min(STATIC_COLS - 1, Math.max(0, Math.floor((cx / W) * STATIC_COLS)));
         const gRow = Math.min(STATIC_ROWS - 1, Math.max(0, Math.floor((cy / H) * STATIC_ROWS)));
@@ -341,9 +343,11 @@ function extractBallFromScoremap(
 
   const normX = Math.round((best.cx / W) * 1000);
   const normY = Math.round((best.cy / H) * 1000);
-  // If detection barely moved from the previous detection (<16 norm units), heat up its static cell
+  // If detection barely moved from the previous detection, heat up its static cell
   // so stationary dead balls sitting on court get suppressed automatically after a couple frames!
-  if (hasRecent && Math.hypot(normX - lastNormX, normY - lastNormY) < 16) {
+  // Far-side rally balls move fewer pixels due to perspective foreshortening, so use a smaller threshold there.
+  const staticMoveThresh = normY < 650 ? 5 : 14;
+  if (hasRecent && Math.hypot(normX - lastNormX, normY - lastNormY) < staticMoveThresh) {
     const gCol = Math.min(STATIC_COLS - 1, Math.max(0, Math.floor((best.cx / W) * STATIC_COLS)));
     const gRow = Math.min(STATIC_ROWS - 1, Math.max(0, Math.floor((best.cy / H) * STATIC_ROWS)));
     staticGrid[gRow * STATIC_COLS + gCol] += 1.4;

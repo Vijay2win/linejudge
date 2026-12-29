@@ -3833,7 +3833,7 @@ export class OnDeviceLineJudge {
         // At ground contact (z = 0), ALWAYS use exact ground-plane homography for maximum line accuracy!
         const projBounce = projectFrameToCourt(bx / 1000, by / 1000, this.calibration);
         const inCourtEnvelope =
-          projBounce.u >= -24 && projBounce.u <= 124 && projBounce.v >= -22 && projBounce.v <= 122;
+          projBounce.u >= -24 && projBounce.u <= 124 && projBounce.v >= -14 && projBounce.v <= 122;
 
         // Pre-serve dribble suppression: ignore low bounces right next to a stationary baseline player
         let isPreServeDribbleBounce = false;

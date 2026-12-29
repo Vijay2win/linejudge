@@ -445,11 +445,13 @@ export class PointEngine {
     const pred = this.armedPrediction;
     if (!pred?.bounce) return [];
     const { u, v, ts, sigmaAlongM } = pred.bounce;
+    const summary = this.predictionSummary() ?? undefined;
     this.recoveredBounce = { ts, u, v };
     this.clearPrediction();
     const events = this.onBounce(u, v, Math.round(ts), sigmaAlongM);
     for (const e of events) {
       e.detail += ` (missed-bounce recovery: ${how}, decisive trajectory prediction)`;
+      if (!e.prediction && summary) e.prediction = summary;
     }
     this.updatedAtMs = nowMs;
     return events;

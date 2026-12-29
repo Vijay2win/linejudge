@@ -227,18 +227,21 @@ function placementsFromLineCalls(calls: TennisLineCall[]): TennisShotPlacement[]
       x = c.court_xy[0];
       y = c.court_xy[1];
     } else {
-      // Deterministic visual fallback based on line_name & verdict when VLM omits court_xy
+      // Deterministic visual fallback based on line_name, court_side & verdict when VLM omits court_xy
       const jitter = ((idx * 17) % 36) - 18;
       const line = (c.line_name || '').toLowerCase();
+      const isNear = (c.court_side || '').toLowerCase() === 'near';
       if (line.includes('service')) {
         x = Math.max(15, Math.min(85, 50 + jitter));
-        y = v === 'OUT' ? 23 : 29;
+        y = isNear ? (v === 'OUT' ? 77 : 71) : v === 'OUT' ? 23 : 29;
       } else if (line.includes('sideline')) {
         x = v === 'OUT' ? (idx % 2 === 0 ? 7 : 93) : idx % 2 === 0 ? 16 : 84;
-        y = Math.max(12, Math.min(88, 28 + (idx * 13) % 50));
+        y = isNear
+          ? Math.max(58, Math.min(92, 64 + ((idx * 13) % 28)))
+          : Math.max(12, Math.min(44, 14 + ((idx * 13) % 28)));
       } else {
         x = Math.max(16, Math.min(84, 50 + jitter));
-        y = v === 'OUT' ? 3 : 10;
+        y = isNear ? (v === 'OUT' ? 97 : 90) : v === 'OUT' ? 3 : 10;
       }
     }
     out.push({
@@ -1253,16 +1256,10 @@ export default function TennisCoach({
             e.type === 'point_end')
         ) {
           const evTs = e.ts || wallNow;
-          const lastPredBounce = turnTrackerRef.current.getLastPrediction()?.bounce;
-          const u =
-            typeof e.prediction?.bounceU === 'number'
-              ? e.prediction.bounceU
-              : lastPredBounce?.u;
-          const v =
-            typeof e.prediction?.bounceV === 'number'
-              ? e.prediction.bounceV
-              : lastPredBounce?.v;
+          const u = e.prediction?.bounceU;
+          const v = e.prediction?.bounceV;
           if (typeof u !== 'number' || typeof v !== 'number') continue;
+          if ((v < 50 ? 'far' : 'near') !== e.classification.side) continue;
           const recLabel: 'IN' | 'OUT' | 'FAULT' | 'NET' =
             e.type === 'fault' || e.type === 'double_fault'
               ? 'FAULT'
@@ -1616,10 +1613,13 @@ export default function TennisCoach({
           setMatchTurnState(nextTurn);
           const isDeadBall =
             bounceEvents.length > 0 && bounceEvents.every((e) => e.type === 'dead_ball_ignored');
-          const isDup = bounceEvents.some((e) => e.type === 'duplicate_bounce_ignored');
+          const isTrueDup = bounceEvents.some(
+            (e) => e.type === 'duplicate_bounce_ignored' && !/awaits confirmation/i.test(e.detail || '')
+          );
           // Keep dead-ball gating strictly for loud shouts, logs & scoreboard points — ALWAYS mark every
-          // non-duplicate detected bounce on the 2D court map so IN/OUT is visible on every bounce!
-          if (!isDup) {
+          // non-duplicate detected bounce (including bounces arriving during the 1.2s confirmation window)
+          // on the 2D court map so IN/OUT is visible on BOTH sides!
+          if (!isTrueDup) {
             if (!isDeadBall) {
               recentBounceSecsRef.current = [...recentBounceSecsRef.current.slice(-24), ev.timestamp_sec];
             }
@@ -1634,20 +1634,28 @@ export default function TennisCoach({
                     : bounceEvents.some((e) => e.type === 'serve_in' || e.type === 'bounce_in')
                       ? 'IN'
                       : ev.call_label || 'IN';
-            setLiveDetectedBounces((prev) => [
-              ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
-              {
-                x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
-                y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
-                u: ev.court_xy[0],
-                v: ev.court_xy[1],
-                ts: wallNow,
-                label: mappedLabel,
-                speedMph: ev.est_speed_mph,
-                margin: ev.margin,
-                timestampSec: ev.timestamp_sec,
-              },
-            ]);
+            setLiveDetectedBounces((prev) => {
+              const dupInPrev = prev.some(
+                (b) =>
+                  Math.abs(b.ts - wallNow) <= 450 &&
+                  Math.hypot((b.u ?? b.x / 10) - ev.court_xy[0], (b.v ?? b.y / 10) - ev.court_xy[1]) < 12
+              );
+              if (dupInPrev) return prev;
+              return [
+                ...prev.filter((b) => wallNow - b.ts < 10 * 60 * 1000).slice(-39),
+                {
+                  x: Math.round((ev.bounce_bbox[0] + ev.bounce_bbox[2]) / 2),
+                  y: Math.round((ev.bounce_bbox[1] + ev.bounce_bbox[3]) / 2),
+                  u: ev.court_xy[0],
+                  v: ev.court_xy[1],
+                  ts: wallNow,
+                  label: mappedLabel,
+                  speedMph: ev.est_speed_mph,
+                  margin: ev.margin,
+                  timestampSec: ev.timestamp_sec,
+                },
+              ];
+            });
           }
         }
 
