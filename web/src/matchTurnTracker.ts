@@ -19,9 +19,13 @@ import {
 import {
   RallyFeatureCollector, type MlOutcomePrediction, type MlRallyOutcome,
 } from './rallyOutcomeModel.ts';
+import {
+  CourtWorldModel, type CourtWorldPrediction,
+} from './courtWorldModel.ts';
+import type { CourtAwarenessSnapshot } from './playerDepthTracker.ts';
 import type { CourtQuadNorm } from './physics.ts';
 
-export type { LivePrediction, LivePredictorStats, PredictionSummary, MlOutcomePrediction, MlRallyOutcome };
+export type { LivePrediction, LivePredictorStats, PredictionSummary, MlOutcomePrediction, MlRallyOutcome, CourtWorldPrediction };
 
 export type PointPhase = 'ready_to_serve' | 'serving' | 'in_rally' | 'point_over';
 export type CourtHalf = 'near' | 'far';
@@ -47,6 +51,8 @@ export class MatchTurnTracker {
   private engine: PointEngine;
   private predictor = new LiveTrajectoryPredictor();
   private mlCollector = new RallyFeatureCollector();
+  private worldModel = new CourtWorldModel();
+  private lastAwareness: CourtAwarenessSnapshot | null = null;
   private lastMlOutcome: MlOutcomePrediction | null = null;
   private lastGamesCount = 0;
   /** Events from the most recent ingestion (for UI/audio hooks). */
@@ -58,6 +64,17 @@ export class MatchTurnTracker {
 
   getLastMlOutcome(): MlOutcomePrediction | null {
     return this.lastMlOutcome;
+  }
+
+  getLastWorldPrediction(): CourtWorldPrediction | null {
+    return this.worldModel.getLastPrediction();
+  }
+
+  onCourtAwareness(awareness: CourtAwarenessSnapshot, nowMs = Date.now()): CourtWorldPrediction {
+    this.lastAwareness = awareness;
+    const pred = this.worldModel.updateAwareness(awareness, nowMs);
+    this.engine.setWorldPrediction(pred);
+    return pred;
   }
 
   private trackMlEvents(events: PointEvent[], nowMs: number): void {
@@ -101,6 +118,8 @@ export class MatchTurnTracker {
     this.engine.reset(serverSide);
     this.predictor.reset();
     this.mlCollector.reset(0);
+    this.worldModel.reset();
+    this.lastAwareness = null;
     this.lastMlOutcome = null;
     this.lastGamesCount = 0;
     this.lastEvents = [];
@@ -175,6 +194,18 @@ export class MatchTurnTracker {
     u: number, v: number, nowMs = Date.now(),
     extra?: { zM?: number; speedMps?: number; calibrationLocked?: boolean; imgX?: number; imgY?: number; quad?: CourtQuadNorm; aspect?: number }
   ): MatchTurnState | null {
+    if (this.lastAwareness) {
+      const wp = this.worldModel.step({
+        ts: nowMs,
+        ballPresent: true,
+        ballU: u,
+        ballV: v,
+        ballZM: extra?.zM,
+        ballSpeedMps: extra?.speedMps,
+        awareness: this.lastAwareness,
+      });
+      this.engine.setWorldPrediction(wp);
+    }
     const before = this.engine.getState();
     const events = this.engine.onBall({
       u, v, ts: nowMs, zM: extra?.zM, speedMps: extra?.speedMps,
@@ -233,6 +264,9 @@ export class MatchTurnTracker {
             ? 'FAULT'
             : 'IN';
       this.mlCollector.onBounce(u, v, lbl, nowMs);
+    }
+    if (ev0?.classification?.verdict === 'IN') {
+      this.worldModel.recordBounceIn(nowMs);
     }
     this.trackMlEvents(events, nowMs);
     // Shot is over at the bounce: never fit across it. Post-bounce samples

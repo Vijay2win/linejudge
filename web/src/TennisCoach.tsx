@@ -1121,6 +1121,9 @@ export default function TennisCoach({
       const jv = videoRef.current;
       const ar = jv && jv.videoHeight > 0 ? jv.videoWidth / jv.videoHeight : 16 / 9;
       judge.ingestPersons(persons, courtModeRef.current, pNow, ar);
+      if (judge.getCalibration().locked) {
+        turnTrackerRef.current.onCourtAwareness(judge.getCourtAwarenessSnapshot(pNow), pNow);
+      }
       if (pNow - lastDistUiAtRef.current >= 200) {
         lastDistUiAtRef.current = pNow;
         setDistanceMetrics(judge.getDistanceMetrics(pNow));
@@ -1605,6 +1608,7 @@ export default function TennisCoach({
           qwenVerdicts: qwenVerdictsRef.current,
           persons: personStatsRef.current,
           turn: turnTrackerRef.current.getState(),
+          worldModel: turnTrackerRef.current.getLastWorldPrediction(),
           prediction: turnTrackerRef.current.getLastPrediction(),
           predictionStats: turnTrackerRef.current.getPredictionStats(),
           distance: (() => {

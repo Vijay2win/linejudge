@@ -46,6 +46,46 @@ export interface TrackedPlayer {
   lastSeenMs: number;
   // Recent court-space trail for subtle movement path
   trail: Array<{ u: number; v: number }>;
+  // Instantaneous court velocity (m/s) & YOLOv8-pose flags
+  speedMps?: number;
+  overhead?: boolean;
+  wristsBelowWaist?: boolean;
+  bentOver?: boolean;
+  poseConf?: number;
+  minWristY?: number;
+  headY?: number;
+  hipY?: number;
+  standingHeight?: number;
+  seenCount?: number;
+}
+
+export interface CourtAwarenessPlayer {
+  side: 'near' | 'far';
+  u: number;
+  v: number;
+  speedMps: number;
+  overhead: boolean;
+  wristsBelowWaist: boolean;
+  bentOver: boolean;
+  poseConf: number;
+}
+
+export interface CourtAwarenessSnapshot {
+  ts: number;
+  playerCount: number;
+  nearCount: number;
+  farCount: number;
+  maxPlayerSpeedMps: number;
+  meanPlayerSpeedMps: number;
+  movingPlayersCount: number;
+  overheadNear: boolean;
+  overheadFar: boolean;
+  bentOverNear: boolean;
+  bentOverFar: boolean;
+  nearBaselineStationary: boolean;
+  farBaselineStationary: boolean;
+  serveReadyFormation: boolean;
+  players: CourtAwarenessPlayer[];
 }
 
 export interface DistanceMetricsSnapshot {
@@ -67,6 +107,15 @@ interface RawPlayerCand {
   normHeight: number;
   bbox: [number, number, number, number];
   score: number;
+  overhead?: boolean;
+  wristsBelowWaist?: boolean;
+  bentOver?: boolean;
+  poseConf?: number;
+  minWristY?: number;
+  headY?: number;
+  hipY?: number;
+  standingHeight?: number;
+  seenCount?: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -236,6 +285,75 @@ export class PlayerDepthTracker {
 
   getPlayers(nowMs = Date.now()): TrackedPlayer[] {
     return this.players.filter((p) => nowMs - p.lastSeenMs < 2400);
+  }
+
+  getCourtAwarenessSnapshot(nowMs = Date.now()): CourtAwarenessSnapshot {
+    const active = this.getPlayers(nowMs);
+    let nearCount = 0;
+    let farCount = 0;
+    let maxPlayerSpeedMps = 0;
+    let sumSpeed = 0;
+    let movingPlayersCount = 0;
+    let overheadNear = false;
+    let overheadFar = false;
+    let bentOverNear = false;
+    let bentOverFar = false;
+    let nearBaselineStationary = false;
+    let farBaselineStationary = false;
+    let hasBaselinePlayer = false;
+
+    const players: CourtAwarenessPlayer[] = active.map((p) => {
+      const speedMps = p.speedMps ?? 0;
+      const overhead = Boolean(p.overhead);
+      const wristsBelowWaist = Boolean(p.wristsBelowWaist);
+      const bentOver = Boolean(p.bentOver);
+      const poseConf = p.poseConf ?? 0;
+      if (p.side === 'near') {
+        nearCount += 1;
+        if (overhead) overheadNear = true;
+        if (bentOver) bentOverNear = true;
+        if (p.v >= 78 && speedMps < 0.85 && !overhead) nearBaselineStationary = true;
+        if (p.v >= 76) hasBaselinePlayer = true;
+      } else {
+        farCount += 1;
+        if (overhead) overheadFar = true;
+        if (bentOver) bentOverFar = true;
+        if (p.v <= 22 && speedMps < 0.85 && !overhead) farBaselineStationary = true;
+        if (p.v <= 24) hasBaselinePlayer = true;
+      }
+      if (speedMps > maxPlayerSpeedMps) maxPlayerSpeedMps = speedMps;
+      sumSpeed += speedMps;
+      if (speedMps >= 1.2) movingPlayersCount += 1;
+      return {
+        side: p.side,
+        u: p.u,
+        v: p.v,
+        speedMps: Number(speedMps.toFixed(2)),
+        overhead,
+        wristsBelowWaist,
+        bentOver,
+        poseConf,
+      };
+    });
+
+    const meanPlayerSpeedMps = active.length > 0 ? sumSpeed / active.length : 0;
+    return {
+      ts: nowMs,
+      playerCount: active.length,
+      nearCount,
+      farCount,
+      maxPlayerSpeedMps: Number(maxPlayerSpeedMps.toFixed(2)),
+      meanPlayerSpeedMps: Number(meanPlayerSpeedMps.toFixed(2)),
+      movingPlayersCount,
+      overheadNear,
+      overheadFar,
+      bentOverNear,
+      bentOverFar,
+      nearBaselineStationary,
+      farBaselineStationary,
+      serveReadyFormation: hasBaselinePlayer && nearCount > 0 && farCount > 0,
+      players,
+    };
   }
 
   getTotalMovementFt(): number {
@@ -465,7 +583,20 @@ export class PlayerDepthTracker {
    * the same "choose players by court proximity" idea as abdullahtarek/tennis_analysis), then track them.
    */
   updateFromPersons(
-    persons: Array<{ x1: number; y1: number; x2: number; y2: number; conf: number }>,
+    persons: Array<{
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      conf: number;
+      overhead?: boolean;
+      wristsBelowWaist?: boolean;
+      bentOver?: boolean;
+      minWristY?: number;
+      headY?: number;
+      hipY?: number;
+      poseConf?: number;
+    }>,
     cal: CourtCalibration,
     courtMode: 'singles' | 'doubles',
     nowMs = Date.now(),
@@ -499,6 +630,13 @@ export class PlayerDepthTracker {
         normHeight: bh,
         bbox: [p.x1, p.y1, p.x2, p.y2],
         score: p.conf * proximity * (1 / (1 + Math.abs(ratio - 1))),
+        overhead: p.overhead,
+        wristsBelowWaist: p.wristsBelowWaist,
+        bentOver: p.bentOver,
+        poseConf: p.poseConf,
+        minWristY: p.minWristY,
+        headY: p.headY,
+        hipY: p.hipY,
       });
     }
     return this.applyCandidates(cands, cal, courtMode, nowMs, aspectRatio);
@@ -557,6 +695,12 @@ export class PlayerDepthTracker {
         const nextV = bestMatch.v * (1 - smooth) + c.v * smooth;
         const nextFt = courtUvToFeet(nextU, nextV);
         const stepFt = Math.hypot(nextFt.xFt - bestMatch.xFt, nextFt.yFt - bestMatch.yFt);
+        const dtSec = clamp((nowMs - bestMatch.lastSeenMs) / 1000, 0.08, 1.5);
+        const instSpeedMps = clamp((stepFt * 0.3048) / dtSec, 0, 12);
+        bestMatch.speedMps =
+          bestMatch.speedMps !== undefined
+            ? Number((bestMatch.speedMps * 0.55 + instSpeedMps * 0.45).toFixed(2))
+            : Number(instSpeedMps.toFixed(2));
         // Ignore tiny <0.35ft jitter; accumulate real player footwork!
         if (stepFt >= 0.35 && stepFt <= 8.0) {
           bestMatch.distanceMovedFt += stepFt;
@@ -573,6 +717,33 @@ export class PlayerDepthTracker {
         bestMatch.footY = bestMatch.footY * 0.6 + c.footY * 0.4;
         bestMatch.bbox = c.bbox;
         bestMatch.lastSeenMs = nowMs;
+        if (c.poseConf !== undefined) {
+          bestMatch.overhead = c.overhead;
+          bestMatch.wristsBelowWaist = c.wristsBelowWaist;
+          bestMatch.bentOver = c.bentOver;
+          bestMatch.poseConf = c.poseConf;
+          bestMatch.minWristY = c.minWristY;
+          bestMatch.headY = c.headY;
+          bestMatch.hipY = c.hipY;
+        } else {
+          // Universal relative-stature pose cues for ALL 4 players (near & far!)
+          const seen = (bestMatch.seenCount ?? 1) + 1;
+          bestMatch.seenCount = seen;
+          const prevStand = bestMatch.standingHeight ?? c.normHeight;
+          const hRatio = c.normHeight / Math.max(0.03, prevStand);
+          if ((bestMatch.speedMps ?? 0) < 1.8 && hRatio >= 0.88 && hRatio <= 1.12) {
+            bestMatch.standingHeight = prevStand * 0.94 + c.normHeight * 0.06;
+          } else if (bestMatch.standingHeight === undefined) {
+            bestMatch.standingHeight = c.normHeight;
+          }
+          const ready = seen >= 4;
+          const oh = ready && c.normHeight >= 0.11 && hRatio >= 1.22;
+          const bent = ready && hRatio <= 0.82;
+          bestMatch.overhead = oh;
+          bestMatch.bentOver = bent;
+          bestMatch.wristsBelowWaist = ready && !oh && !bent && hRatio <= 1.06;
+          bestMatch.poseConf = ready ? 0.75 : 0.15;
+        }
         if (
           bestMatch.trail.length === 0 ||
           Math.hypot(
@@ -605,6 +776,16 @@ export class PlayerDepthTracker {
             bbox: c.bbox,
             lastSeenMs: nowMs,
             trail: [{ u: Math.round(c.u * 10) / 10, v: Math.round(c.v * 10) / 10 }],
+            speedMps: 0,
+            overhead: c.overhead,
+            wristsBelowWaist: c.wristsBelowWaist,
+            bentOver: c.bentOver,
+            poseConf: c.poseConf,
+            minWristY: c.minWristY,
+            headY: c.headY,
+            hipY: c.hipY,
+            standingHeight: c.normHeight,
+            seenCount: 1,
           });
         }
       }

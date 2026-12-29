@@ -9,6 +9,13 @@ export interface PersonBox {
   x2: number;
   y2: number;
   conf: number;
+  overhead?: boolean;          // wrist above nose/head or well above shoulder (serve trophy / smash)
+  wristsBelowWaist?: boolean;  // visible wrists below hip line (pre-serve dribble / underarm pass)
+  bentOver?: boolean;          // picking ball off court / crouching
+  minWristY?: number;          // 0..1000
+  headY?: number;              // 0..1000
+  hipY?: number;               // 0..1000
+  poseConf?: number;           // 0..1 fraction of key upper-body joints confident
 }
 
 const S = 640;

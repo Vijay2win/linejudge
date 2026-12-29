@@ -53,6 +53,7 @@
  */
 
 import { classifyCourtBounce, uvToCourtM, type BounceClassification } from './physics.ts';
+import type { CourtWorldPrediction } from './courtWorldModel.ts';
 import {
   awardPoint, recordServeFault,
   type PlayerSide, type TennisMatchScore,
@@ -145,6 +146,15 @@ export interface PointEngineState {
   updatedAtMs: number;
   /** Freshest armed live trajectory prediction, if a point is in play. */
   prediction: PredictionSummary | null;
+  /** Compact court-awareness world model output when player/pose data is active. */
+  courtAwareness?: {
+    state: 'dead' | 'pre_serve' | 'in_play';
+    pDead: number;
+    pPreServe: number;
+    pInPlay: number;
+    preServeBounceActive: boolean;
+    overheadServeSide: 'near' | 'far' | null;
+  } | null;
 }
 
 const SERVE_MIN_SPEED_MPS = 10.5; // tuned for 10fps club streams; still >> slow passes (<=9 m/s)
@@ -194,6 +204,7 @@ export class PointEngine {
   private lastPredictionKey = '';
   private netWarnedThisShot = false;
   private recoveredBounce: { ts: number; u: number; v: number } | null = null;
+  private lastWorldPred: CourtWorldPrediction | null = null;
   private updatedAtMs = Date.now();
   courtMode: 'singles' | 'doubles';
   score: TennisMatchScore | null;
@@ -210,6 +221,10 @@ export class PointEngine {
 
   setCourtMode(mode: 'singles' | 'doubles'): void {
     this.courtMode = mode;
+  }
+
+  setWorldPrediction(pred: CourtWorldPrediction | null): void {
+    this.lastWorldPred = pred;
   }
 
   getState(): PointEngineState {
@@ -250,6 +265,16 @@ export class PointEngine {
       statusLine,
       updatedAtMs: this.updatedAtMs,
       prediction,
+      courtAwareness: this.lastWorldPred
+        ? {
+            state: this.lastWorldPred.state,
+            pDead: this.lastWorldPred.probs.dead,
+            pPreServe: this.lastWorldPred.probs.pre_serve,
+            pInPlay: this.lastWorldPred.probs.in_play,
+            preServeBounceActive: this.lastWorldPred.preServeBounceActive,
+            overheadServeSide: this.lastWorldPred.overheadServeSide,
+          }
+        : null,
     };
   }
 
@@ -370,6 +395,7 @@ export class PointEngine {
     this.lastFaultServeNum = 1;
     this.clearPrediction();
     this.recoveredBounce = null;
+    this.lastWorldPred = null;
     this.updatedAtMs = Date.now();
   }
 
@@ -385,6 +411,15 @@ export class PointEngine {
    */
   onServeLaunch(side: CourtHalf, u: number, ts: number): PointEvent[] {
     if (this.phase !== 'between_points' && this.phase !== 'point_over') {
+      return [];
+    }
+    const wp = this.lastWorldPred && ts - this.lastWorldPred.ts <= 1800 ? this.lastWorldPred : null;
+    if (
+      wp &&
+      (wp.preServeBounceActive ||
+        wp.probs.dead >= 0.85 ||
+        (wp.probs.dead >= 0.62 && wp.probs.in_play < 0.34 && wp.overheadServeSide !== side))
+    ) {
       return [];
     }
     this.serverSide = side;
@@ -500,6 +535,16 @@ export class PointEngine {
     }
 
     if (this.phase === 'between_points') {
+      // Court-awareness world model gate (only active when player/pose data is supplied):
+      // suppresses false starts during pre-serve baseline dribbles or clearly dead between-point walks.
+      const wp = this.lastWorldPred && obs.ts - this.lastWorldPred.ts <= 1800 ? this.lastWorldPred : null;
+      const worldBlocksStart =
+        Boolean(wp) &&
+        (wp!.preServeBounceActive ||
+          wp!.probs.dead >= 0.85 ||
+          (wp!.probs.dead >= 0.58 && wp!.probs.in_play < 0.38) ||
+          (wp!.probs.dead + wp!.probs.pre_serve >= 0.74 && wp!.probs.in_play < 0.26));
+
       // Serve launch pattern: near a baseline, moving toward the net,
       // fast and/or from serve-contact height. Passes are slow and low.
       const nearBaseline = Math.abs(y) > 8.0;
@@ -507,13 +552,14 @@ export class PointEngine {
       const hasHeight = typeof obs.zM === 'number';
       const highContact = hasHeight && obs.zM! >= 1.75;
       const lowFallingParallax = hasHeight && obs.zM! < 1.45;
-      if (
+      const serveLaunchOk =
         nearBaseline &&
         towardNet &&
         speed >= SERVE_MIN_SPEED_MPS &&
         !lowFallingParallax &&
-        (highContact || (!hasHeight && speed >= 13.5) || speed >= 18)
-      ) {
+        !worldBlocksStart &&
+        (highContact || (!hasHeight && speed >= 13.5) || speed >= 18);
+      if (serveLaunchOk) {
         this.serverSide = side;
         // When no live scoreboard dictates deuce/ad, infer the serve box from the server's side of the court!
         if (!this.score) {
@@ -546,7 +592,7 @@ export class PointEngine {
           type: 'serve_started', ts: obs.ts,
           detail: `${side} ${this.serveNumber === 1 ? '1st' : '2nd'} serve (${this.serveBox}) at ${speed.toFixed(0)} m/s`,
         });
-      } else if (speed >= RALLY_MIN_SPEED_MPS) {
+      } else if (speed >= RALLY_MIN_SPEED_MPS && !worldBlocksStart) {
         // Possible missed serve: count fast net crossings as candidates.
         // A single crossing is just a passed/thrown ball; confirm only on
         // the second crossing with an in-court bounce in between.
@@ -630,7 +676,13 @@ export class PointEngine {
       // Candidate-rally bookkeeping + self-healing recovery from opposite-side in-court bounces
       const cls = classifyCourtBounce(u, v, { courtMode: this.courtMode });
       if (cls.verdict === 'IN') {
+        const wpBounce =
+          this.lastWorldPred && ts - this.lastWorldPred.ts <= 1800 ? this.lastWorldPred : null;
+        const worldBlocksRecovery =
+          Boolean(wpBounce) &&
+          (wpBounce!.preServeBounceActive || wpBounce!.probs.dead >= 0.72);
         if (
+          !worldBlocksRecovery &&
           this.candidateLastInBounce &&
           this.candidateLastInBounce.side !== cls.side &&
           ts - this.candidateLastInBounce.ts >= 450 &&

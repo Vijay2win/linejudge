@@ -53,6 +53,7 @@ function parseArgs(argv) {
     annotationsPath: DEFAULT_ANNOTATIONS,
     videoPath: DEFAULT_VIDEO,
     cachePath: DEFAULT_CACHE,
+    poseCachePath: null,
     noCache: false,
   };
   for (let i = 2; i < argv.length; i += 1) {
@@ -60,6 +61,7 @@ function parseArgs(argv) {
     if (a === '--annotations' && argv[i + 1]) opts.annotationsPath = path.resolve(argv[++i]);
     else if (a === '--video' && argv[i + 1]) opts.videoPath = path.resolve(argv[++i]);
     else if (a === '--cache' && argv[i + 1]) opts.cachePath = path.resolve(argv[++i]);
+    else if (a === '--pose-cache' && argv[i + 1]) opts.poseCachePath = path.resolve(argv[++i]);
     else if (a === '--no-cache') opts.noCache = true;
     else if (a === '--workers' && argv[i + 1]) i += 1; // accepted for backwards compat
   }
@@ -520,6 +522,13 @@ async function main() {
     }
 
     // Stage 2: deterministic replay using production TS modules
+    const poseCache =
+      opts.poseCachePath && fs.existsSync(opts.poseCachePath)
+        ? JSON.parse(fs.readFileSync(opts.poseCachePath, 'utf8'))
+        : null;
+    if (poseCache) {
+      console.log(`Loaded pose + dead-ball cache (${opts.poseCachePath})`);
+    }
     const rows = [];
     const details = [];
 
@@ -584,9 +593,24 @@ async function main() {
       };
 
       const baseWall = 10000;
+      const poseEntry = poseCache?.rallies?.[key] || null;
+      const poseByFi = new Map();
+      if (poseEntry) {
+        for (const pf of poseEntry.frames || []) poseByFi.set(pf.fi * 2, pf.persons);
+      }
       for (const fr of entry.frames) {
         const wallNow = baseWall + fr.fi * 100;
         const vSec = Number((entry.winStart + fr.fi * 0.1).toFixed(1));
+        const pPersons = poseByFi.get(fr.fi);
+        if (pPersons) {
+          judge.ingestPersons(
+            pPersons,
+            r.court_mode === 'singles' ? 'singles' : 'doubles',
+            wallNow,
+            16 / 9
+          );
+          tracker.onCourtAwareness(judge.getCourtAwarenessSnapshot(wallNow), wallNow);
+        }
         const hasActive = lastNX >= 0 && wallNow - lastTs < 500;
         let best = null;
         for (const b of fr.blobs) {
@@ -771,6 +795,66 @@ async function main() {
     console.log(`Winner side match       : ${winOk}/${total} (${((winOk / total) * 100).toFixed(0)}%)`);
     console.log(`Fully exact             : ${exactOk}/${total} (${((exactOk / total) * 100).toFixed(0)}%)`);
     console.log(`Failure breakdown       :`, byStatus);
+
+    if (poseCache && Array.isArray(poseCache.deadGaps) && poseCache.deadGaps.length > 0) {
+      let gapStarts = 0;
+      let gapOuts = 0;
+      let gapFaults = 0;
+      for (const g of poseCache.deadGaps) {
+        if (!g || !g.calib) continue;
+        const gj = new OnDeviceLineJudge();
+        const gcal = gj.setManualQuad(g.calib.quad);
+        gcal.excludeBoxes = g.calib.excludeBoxes || [];
+        const gt = new MatchTurnTracker('near', 'doubles');
+        const gPoseByFi = new Map();
+        for (const pf of g.poseFrames || []) gPoseByFi.set(pf.fi * 2, pf.persons);
+        let glx = -1, gly = -1, glt = -1;
+        const countGapEvs = (evs) => {
+          for (const e of evs || []) {
+            if (e.type === 'serve_started' || e.type === 'rally_confirmed') gapStarts += 1;
+            if (e.type === 'point_end' && e.reason === 'out') gapOuts += 1;
+            if (e.type === 'fault' || e.type === 'double_fault') gapFaults += 1;
+          }
+        };
+        for (const fr of g.wasbFrames || []) {
+          const wallNow = 10000 + fr.fi * 100;
+          const vSec = Number((g.winStart + fr.fi * 0.1).toFixed(1));
+          const pp = gPoseByFi.get(fr.fi);
+          if (pp) {
+            gj.ingestPersons(pp, 'doubles', wallNow, 16 / 9);
+            gt.onCourtAwareness(gj.getCourtAwarenessSnapshot(wallNow), wallNow);
+          }
+          const hasAct = glx >= 0 && wallNow - glt < 500;
+          let best = null;
+          for (const b of fr.blobs || []) {
+            const minPk = b.cy < 0.65 ? 0.56 : 0.62;
+            if (b.pk < minPk) continue;
+            if (isPointInActiveCourtVolume(b.cx, b.cy, gcal, hasAct ? { hasActiveTrack: true, prevNormX: glx, prevNormY: gly } : undefined)) {
+              if (!best || b.pk > best.pk) {
+                best = { x: Math.round(b.cx * 1000), y: Math.round(b.cy * 1000), peak: Math.min(255, Math.round(160 + b.pk * 22)), area: b.area };
+              }
+            }
+          }
+          if (best) { glx = best.x; gly = best.y; glt = wallNow; }
+          const stNow = gt.getState();
+          const res = gj.ingestNeuralDetection(best, 10, null, {
+            courtMode: 'doubles', startedAtMs: 10000 - Math.round(g.winStart * 1000), nowMs: wallNow, videoSec: vSec,
+            turnPhase: stNow.phase, serverSide: stNow.serverSide, serveBox: stNow.serveBox,
+          });
+          if (res.serveLaunch) { gt.onServeLaunch(res.serveLaunch.side, res.serveLaunch.u, res.serveLaunch.ts); countGapEvs(gt.lastEvents); }
+          if (res.racketHit) { gt.onRacketHit(res.racketHit.u, res.racketHit.v, res.racketHit.ts); countGapEvs(gt.lastEvents); }
+          if (res.ball) { gt.onBallSample(res.ball.u, res.ball.v, wallNow, { zM: res.ball.heightM, calibrationLocked: true }); countGapEvs(gt.lastEvents); }
+          if (res.bounceEvent) {
+            const ev = res.bounceEvent;
+            if (ev.is_net || ev.court_side === 'net') { gt.onNetContact(ev.verdict === 'LET', wallNow); countGapEvs(gt.lastEvents); }
+            else { const { events } = gt.onClassifiedBounce(ev.court_xy[0], ev.court_xy[1], wallNow); countGapEvs(events); }
+          }
+          gt.onTick(wallNow); countGapEvs(gt.lastEvents);
+        }
+      }
+      console.log(`\n=== DEAD-BALL / PRE-SERVE FALSE-ALARM CHECK (${poseCache.deadGaps.length} x ${poseCache.deadGaps[0]?.winDur || 10}s clips) ===`);
+      console.log(`  False starts : ${gapStarts}  |  False OUTs : ${gapOuts}  |  False FAULTs : ${gapFaults}`);
+    }
 
     console.log('\n=== PER-RALLY EVENT TIMELINES ===');
     for (const d of details) {

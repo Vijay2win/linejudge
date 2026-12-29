@@ -88,6 +88,13 @@ All paths live under `/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/c
     - Fixed Bug C (in-rally grazing-line tolerance `signedDistFt <= 2.3` ft / `~0.70m` for `!isServe` only, clamping `court_xy` inside court so `PointEngine` never contradicts `IN`).
     - **56-rally eval**: **`26/56 (46%)`** outcome match (**all-time best**), `serve_fault: 12/16 (75%)`, `rally_out: 5/11` (early ends `3 → 1`), `rally_net: 3/11`, `winner: 5/15`, `double_bounce: 1/1`, `starts: 51/56`, `ends: 46/56`, `wrong_outcome: 16 → 11`, `false_early_end: 17 → 14` (`10` real non-fault + `4` true `serve_fault`s with long GT windows).
     - **Retrained 3-class in-rally ML model (`web/src/rallyOutcomeModel.ts`, `reg=0.60`)**: **`LOOCV: 21/38 (55.3%)`** (**all-time best**, up from `17/38 = 44.7%` and beating TrackNetV2's `52.6%`; `rally_net` recall `82%`, `rally_out` recall `55%`, `winner` recall `38%`).
+  - **4-Player Temporal Court-Awareness World Model (`web/src/courtWorldModel.ts` + `scripts/train-court-world-model.mjs`, current HEAD)**:
+    - Benchmarked `yolov8n-pose`, `yolo11n-pose`, and `yolo11s-pose` on real frame `t=52s` — all COCO-Pose models missed 3/4 players (`1.0%` `>=2` players), whereas **`yolov8n_person.onnx` (`6.1 MB`) hit `100.0%` `>=2` players (`29.9 ms/f`, `0` NaNs)** across all `3,159` rally frames.
+    - Added universal **relative-stature pose cues** (`overhead`, `bentOver`, `wristsBelowWaist`) + player velocity (`speedMps`) + `CourtAwarenessSnapshot` in `playerDepthTracker.ts` for **all 4 players (near & far)**.
+    - Built 24-feature pure-TS causal world model (`24 → 16 ReLU → 3 Softmax`, `<0.1 ms/step`, 100% train/runtime parity) classifying `dead | pre_serve | in_play`.
+    - **5-fold chronological block CV (`N=3,543`, 56 rallies + 15 verified-dead 10s clips inside `0–1369.8s`)**: `3-class: 68.9%`, `IN_PLAY vs DEAD/PRE_SERVE: 70.6%`, **`ROC-AUC: 0.7598`** (`in_play` recall `73.0%`, `dead` `64.5%`, `pre_serve` `59.8%`).
+    - **Dead-ball / pre-serve false-alarm check (`15 × 10s = 150s`)**: False starts **`12 → 5` (-58%)**, False FAULTs **`7 → 3` (-57%)**, False OUTs **`0`**.
+    - **56-rally eval with world model**: `starts: 50/56` (`serve_started: 36 → 39`, `avg Δ: 2.17s → 1.87s`), `wrong_outcome: 11 → 8`, `outcome match: 25/56` (rules+ML).
 - **Overhead-serve filter & 3-class ML outcome classifier (`web/src/rallyOutcomeModel.ts` + `scripts/train-rally-classifier.mjs`)**:
   - Full 23-min continuous (`0..1393s`, 56 GT rallies, TrackNetV2 baseline): overhead serve FPs **`19 → 5` (-74%)**, total FPs **`24 → 10` (-58%)**, emitted segments **`95 → 72`**, continuous recall **`47/56`**.
   - Wired into `MatchTurnTracker` to refine **only** uncertain `rally_timeout` endings (`confidence >= 0.42`).

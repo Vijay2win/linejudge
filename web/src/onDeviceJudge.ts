@@ -17,6 +17,7 @@ import {
   computeMetricLineMargin,
   courtUvToFeet,
   PlayerDepthTracker,
+  type CourtAwarenessSnapshot,
   type DistanceMetricsSnapshot,
   type TrackedPlayer,
 } from './playerDepthTracker';
@@ -1876,7 +1877,20 @@ export class OnDeviceLineJudge {
    * tracker can reject ball "detections" that sit stationary on a body (shirt / shoe / racket-hand false positives).
    */
   ingestPersons(
-    persons: Array<{ x1: number; y1: number; x2: number; y2: number; conf: number }>,
+    persons: Array<{
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      conf: number;
+      overhead?: boolean;
+      wristsBelowWaist?: boolean;
+      bentOver?: boolean;
+      minWristY?: number;
+      headY?: number;
+      hipY?: number;
+      poseConf?: number;
+    }>,
     courtMode: 'singles' | 'doubles',
     nowMs = Date.now(),
     aspectRatio = 16 / 9
@@ -1885,6 +1899,10 @@ export class OnDeviceLineJudge {
     this.lastPersonsAt = nowMs;
     this.neuralPlayersActive = true;
     return this.playerDepth.updateFromPersons(persons, this.calibration, courtMode, nowMs, aspectRatio);
+  }
+
+  getCourtAwarenessSnapshot(nowMs = Date.now()): CourtAwarenessSnapshot {
+    return this.playerDepth.getCourtAwarenessSnapshot(nowMs);
   }
 
   hasNeuralPlayers(nowMs = Date.now()): boolean {
@@ -3365,30 +3383,45 @@ export class OnDeviceLineJudge {
         const overheadPlayer = activePlayers.some(
           (p) =>
             (p.v > 75 || p.v < 25) &&
-            detY <= p.bbox[1] + 25 &&
-            detX >= p.bbox[0] - 50 &&
-            detX <= p.bbox[2] + 50
+            detX >= p.bbox[0] - 70 &&
+            detX <= p.bbox[2] + 70 &&
+            ((p.poseConf ?? 0) >= 0.3
+              ? Boolean(p.overhead) && detY <= p.bbox[1] + (p.bbox[3] - p.bbox[1]) * 0.45
+              : detY <= p.bbox[1] + 25)
         );
-        const belowPlayerWaist = activePlayers.some(
+        const poseBlocksServe = activePlayers.some(
           (p) =>
-            detX >= p.bbox[0] - 45 &&
-            detX <= p.bbox[2] + 45 &&
-            detY > p.bbox[1] + (p.bbox[3] - p.bbox[1]) * 0.45 &&
+            (p.v > 75 || p.v < 25) &&
+            (p.poseConf ?? 0) >= 0.3 &&
+            !p.overhead &&
+            Boolean(p.wristsBelowWaist || p.bentOver) &&
+            detX >= p.bbox[0] - 55 &&
+            detX <= p.bbox[2] + 55 &&
             Math.abs(p.v - rawCourt.v) < 25
         );
+        const belowPlayerWaist =
+          poseBlocksServe ||
+          activePlayers.some(
+            (p) =>
+              !((p.poseConf ?? 0) >= 0.3 && p.overhead) &&
+              detX >= p.bbox[0] - 45 &&
+              detX <= p.bbox[2] + 45 &&
+              detY > p.bbox[1] + (p.bbox[3] - p.bbox[1]) * 0.45 &&
+              Math.abs(p.v - rawCourt.v) < 25
+          );
         const nearBaselineToss =
           isNearVerticalToss &&
           !belowPlayerWaist &&
           startY >= (this.calibration.farY + (this.calibration.nearY - this.calibration.farY) * 0.22) * 1000 &&
           minY < (this.calibration.nearY - 0.145) * 1000 &&
-          ((this.tossTrack.length >= 3 && totalRise >= 42) || (overheadPlayer && totalRise >= 20));
+          ((this.tossTrack.length >= 3 && totalRise >= 42) || (overheadPlayer && totalRise >= 14));
         const farBaselineToss =
           isFarVerticalToss &&
           !belowPlayerWaist &&
           minY <= (this.calibration.farY - 0.01) * 1000 &&
           apexX / 1000 >= this.calibration.farLeftX - 0.08 &&
           apexX / 1000 <= this.calibration.farRightX + 0.08 &&
-          ((this.tossTrack.length >= 2 && totalRise >= 25) || (overheadPlayer && totalRise >= 20));
+          ((this.tossTrack.length >= 2 && totalRise >= 25) || (overheadPlayer && totalRise >= 14));
 
         if (nearBaselineToss || farBaselineToss) {
           const side: 'near' | 'far' = farBaselineToss && !nearBaselineToss ? 'far' : 'near';
