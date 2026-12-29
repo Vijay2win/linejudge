@@ -45,7 +45,7 @@ export default function SettingsView({
         <div>
           <h1 className="settings-title">Settings</h1>
           <p className="settings-subtitle">
-            Camera lens, match scoring, callouts, notifications, and DGX Spark status
+            Camera, scoring, alerts, and Spark connection
           </p>
         </div>
       </div>
@@ -53,15 +53,15 @@ export default function SettingsView({
       {/* 1. Court & Match Configuration */}
       <section className="settings-group">
         <div className="settings-group-head">
-          <span className="settings-group-title">🎾 Court & Match Setup</span>
-          <span className="settings-group-hint">Saved automatically</span>
+          <span className="settings-group-title">Court &amp; Match</span>
+          <span className="settings-group-hint">Auto-saved</span>
         </div>
         <div className="settings-card">
           <div className="settings-row">
             <div className="settings-row-meta">
               <div className="settings-row-label">Video Source</div>
               <div className="settings-row-desc">
-                Use your iPhone camera on the fence or stream a remote single-court webcam link
+                Fence camera, stream link, or local file
               </div>
             </div>
             <div className="settings-seg">
@@ -70,21 +70,21 @@ export default function SettingsView({
                 className={`settings-seg-btn ${prefs.videoSource === 'camera' ? 'is-active' : ''}`}
                 onClick={() => update({ videoSource: 'camera' })}
               >
-                📱 Camera
+                Camera
               </button>
               <button
                 type="button"
                 className={`settings-seg-btn ${prefs.videoSource === 'stream_url' ? 'is-active' : ''}`}
                 onClick={() => update({ videoSource: 'stream_url' })}
               >
-                🌐 Link
+                Link
               </button>
               <button
                 type="button"
                 className={`settings-seg-btn ${prefs.videoSource === 'upload_video' ? 'is-active' : ''}`}
                 onClick={() => update({ videoSource: 'upload_video' })}
               >
-                🎞 Upload
+                Upload
               </button>
             </div>
           </div>
@@ -94,7 +94,7 @@ export default function SettingsView({
               <div className="settings-row-meta">
                 <div className="settings-row-label">Camera Lens</div>
                 <div className="settings-row-desc">
-                  Front camera shows the giant always-on IN/OUT screen; back camera gives a wider view
+                  Front for giant display; back for wider view
                 </div>
               </div>
               <div className="settings-seg">
@@ -103,25 +103,23 @@ export default function SettingsView({
                   className={`settings-seg-btn ${prefs.cameraFacing === 'user' ? 'is-active' : ''}`}
                   onClick={() => update({ cameraFacing: 'user' })}
                 >
-                  📱 Front Cam
+                  Front
                 </button>
                 <button
                   type="button"
                   className={`settings-seg-btn ${prefs.cameraFacing === 'environment' ? 'is-active' : ''}`}
                   onClick={() => update({ cameraFacing: 'environment' })}
                 >
-                  📷 Back Cam
+                  Back
                 </button>
               </div>
             </div>
           ) : prefs.videoSource === 'upload_video' ? (
             <div className="settings-row is-stack">
               <div className="settings-row-meta">
-                <div className="settings-row-label">Local Video Replay & Live Ball Tracker</div>
+                <div className="settings-row-label">Local Video Replay</div>
                 <div className="settings-row-desc">
-                  Pick any local match recording (.mp4, .mov, .webm) on the Judge tab to watch the
-                  game side-by-side with the real-time ball tracker, court map, and live RTF meter —
-                  100% locally on your device.
+                  Plays MP4, MOV, or WebM locally with live ball tracking.
                 </div>
               </div>
             </div>
@@ -236,9 +234,9 @@ export default function SettingsView({
 
           <div className="settings-row">
             <div className="settings-row-meta">
-              <div className="settings-row-label">Auto Line Calling (IN / OUT)</div>
+              <div className="settings-row-label">Auto Line Calling</div>
               <div className="settings-row-desc">
-                Continuously judges live bounces directly against painted white court lines on DGX Spark
+                Continuous bounce judging on painted lines
               </div>
             </div>
             <button
@@ -256,7 +254,7 @@ export default function SettingsView({
             <div className="settings-row-meta">
               <div className="settings-row-label">Voice Callouts</div>
               <div className="settings-row-desc">
-                Speaks IN / OUT aloud through iPhone speaker even if silent switch is on
+                Loud OUT, FAULT &amp; NET alerts (silent on IN)
               </div>
             </div>
             <button
@@ -272,10 +270,9 @@ export default function SettingsView({
 
           <div className="settings-row">
             <div className="settings-row-meta">
-              <div className="settings-row-label">Video Annotator &amp; Human Corrections</div>
+              <div className="settings-row-label">Rally Annotator</div>
               <div className="settings-row-desc">
-                Show Advanced Video controls on replays and Split Watch to mark rallies, fix AI
-                mistakes, and export ground-truth JSON
+                Show rally correction and export tools on videos
               </div>
             </div>
             <button
@@ -324,8 +321,8 @@ export default function SettingsView({
       {/* 2. Notifications & Watch */}
       <section className="settings-group">
         <div className="settings-group-head">
-          <span className="settings-group-title">🔔 Notifications & Watch</span>
-          <span className="settings-group-hint">Outbound-only from DGX Spark</span>
+          <span className="settings-group-title">Notifications</span>
+          <span className="settings-group-hint">Outbound from Spark</span>
         </div>
         <div className="settings-card">
           <div className="settings-row">
@@ -371,7 +368,7 @@ export default function SettingsView({
                   nativeHaptic('success');
                   nativeNotify({
                     id: `lj_test_${Date.now()}`,
-                    title: '🎾 LineJudge Ready',
+                    title: 'LineJudge Ready',
                     body: 'Your court alerts and match reports are enabled.',
                     tab: 'matches',
                   });
@@ -388,8 +385,8 @@ export default function SettingsView({
       {/* 3. Spark Bridge & Account */}
       <section className="settings-group">
         <div className="settings-group-head">
-          <span className="settings-group-title">⚙️ System & Account</span>
-          <span className="settings-group-hint">DGX Spark Local VLM</span>
+          <span className="settings-group-title">System</span>
+          <span className="settings-group-hint">DGX Spark Local AI</span>
         </div>
         <div className="settings-card">
           <div className="settings-row">

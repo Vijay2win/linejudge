@@ -9,6 +9,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { IconArrowUp } from './Icons';
 import type { ChatMessageRecord } from './types';
 
 interface CoachChatProps {
@@ -18,11 +19,11 @@ interface CoachChatProps {
 }
 
 const QUICK_PROMPTS = [
-  { label: '🎾 In or out?', prompt: 'Was that ball in or out?' },
-  { label: '⭐ Mark Highlight', prompt: 'Mark highlight' },
-  { label: '🎯 Mark Lowlight', prompt: 'Mark lowlight' },
-  { label: '📊 Last match', prompt: 'Summarize my last recorded tennis match.' },
-  { label: '🏋️ Priority drill', prompt: 'What is the #1 drill I should work on next based on my lowlights?' },
+  { label: 'In or out?', prompt: 'Was that ball in or out?' },
+  { label: 'Mark Highlight', prompt: 'Mark highlight' },
+  { label: 'Mark Lowlight', prompt: 'Mark lowlight' },
+  { label: 'Last match', prompt: 'Summarize my last recorded tennis match.' },
+  { label: 'Priority drill', prompt: 'What is the #1 drill I should work on next based on my lowlights?' },
 ];
 
 export default function CoachChat({
@@ -56,6 +57,7 @@ export default function CoachChat({
   }, [refreshEpoch]);
 
   useEffect(() => {
+    if (messages.length === 0) return;
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, messages[messages.length - 1]?.status]);
 
@@ -105,11 +107,9 @@ export default function CoachChat({
       <div className="chat-feed">
         {messages.length === 0 ? (
           <div className="chat-empty">
-            <div className="chat-empty-title">🎾 LineJudge AI Tennis Coach</div>
+            <div className="chat-empty-title">LineJudge Coach</div>
             <p className="muted">
-              Ask about live bounces (&ldquo;Was that in or out?&rdquo;), mark highlights from your
-              Apple Watch or phone, or review your recorded matches and drills — 100% locally on DGX
-              Spark.
+              Ask about close calls, mark highlights, or review your match stats — processed locally on DGX Spark.
             </p>
           </div>
         ) : (
@@ -182,9 +182,10 @@ export default function CoachChat({
         <button
           type="submit"
           className="chat-send-btn"
+          aria-label="Send message"
           disabled={!bridgeOnline || sending || !input.trim()}
         >
-          {sending ? '...' : 'Send'}
+          <IconArrowUp size={18} />
         </button>
       </form>
     </main>

@@ -1,19 +1,20 @@
 :root {
   color-scheme: dark;
-  --bg: #0c0e13;
-  --surface: #171a22;
-  --surface-elevated: #202532;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.17);
-  --text: #f5f7fb;
-  --muted: #94a1b8;
-  --accent: #3b82f6;
-  --accent-glow: rgba(59, 130, 246, 0.34);
-  --on-bg: rgba(251, 191, 36, 0.14);
-  --on-border: rgba(251, 191, 36, 0.52);
-  --green: #22c55e;
-  --amber: #f59e0b;
-  --red: #ef4444;
+  --bg: #000000;
+  --surface: #141416;
+  --surface-elevated: #1c1c1e;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #f5f5f7;
+  --muted: #8e8e93;
+  --accent: #0a84ff;
+  --accent-glow: rgba(10, 132, 255, 0.28);
+  --volt: #d9f93b;
+  --on-bg: rgba(255, 159, 10, 0.14);
+  --on-border: rgba(255, 159, 10, 0.45);
+  --green: #30d158;
+  --amber: #ff9f0a;
+  --red: #ff453a;
 }
 
 * {
@@ -9139,4 +9140,1089 @@ body.is-ios-app .duo-nav {
   flex-direction: column;
   align-items: center;
   gap: 9px;
+}
+
+
+/* ==========================================================================
+   Apple Pro Display Dark & Liquid Glass Design System
+   ========================================================================== */
+
+html,
+body,
+#root {
+  background: #000000;
+  color: #f5f5f7;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.duo-shell {
+  background:
+    radial-gradient(900px 420px at 50% -12%, rgba(255, 255, 255, 0.045), transparent 70%),
+    #000000;
+}
+
+.duo-main-area {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
+/* Auth Card */
+.auth-card {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 28px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.65);
+}
+
+.auth-badge {
+  color: #a1a1a6;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.btn-primary-lg {
+  background: #f5f5f7;
+  color: #000000;
+  box-shadow: 0 12px 32px rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  font-weight: 600;
+}
+
+/* Minimal Header Bar */
+.duo-topbar {
+  padding: 4px 2px;
+  margin-bottom: 18px;
+}
+
+.duo-topbar .brand-name {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: #f5f5f7;
+}
+
+.duo-status-badge {
+  height: 30px;
+  padding: 0 11px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #d1d1d6;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.duo-status-badge.is-online .status-dot {
+  background: #30d158;
+  box-shadow: 0 0 8px rgba(48, 209, 88, 0.55);
+}
+
+.duo-icon-circle {
+  width: 30px;
+  height: 30px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #aeaeb2;
+}
+
+/* Floating Liquid Glass Bottom Tab Bar */
+.duo-nav {
+  background: rgba(22, 22, 24, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-top-color: rgba(255, 255, 255, 0.22);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.65),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+}
+
+.duo-nav-btn {
+  color: #8e8e93;
+}
+
+.duo-nav-btn:hover {
+  color: #f5f5f7;
+}
+
+.duo-nav-btn.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+}
+
+/* Toast Positioning: bottom-center so it NEVER overlaps live headers/court maps */
+.duo-shell .toast {
+  top: auto !important;
+  bottom: calc(88px + env(safe-area-inset-bottom)) !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  background: rgba(28, 28, 30, 0.92) !important;
+  color: #f5f5f7 !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6) !important;
+  z-index: 120;
+}
+
+.duo-shell.is-live-fullscreen .toast {
+  bottom: calc(74px + env(safe-area-inset-bottom)) !important;
+}
+
+/* Idle Judge Hero */
+.judge-idle-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 28px;
+}
+
+.tennis-viewfinder.is-idle.is-modern-hero {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 28px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55);
+  max-width: 520px;
+  width: 100%;
+}
+
+.tennis-idle-overlay {
+  padding: 36px 32px 32px;
+  gap: 22px;
+}
+
+.tennis-idle-title {
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #f5f5f7;
+  margin: 0 0 8px;
+}
+
+.idle-hero-sub {
+  font-size: 15px;
+  line-height: 1.45;
+  color: #8e8e93;
+  margin: 0;
+}
+
+.tennis-source-toggle {
+  background: #0a0a0c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 4px;
+  gap: 4px;
+}
+
+.tennis-source-btn {
+  border-radius: 10px;
+  color: #8e8e93;
+  font-size: 13.5px;
+  font-weight: 600;
+  min-height: 38px;
+}
+
+.tennis-source-btn.is-active {
+  background: #2c2c2e;
+  color: #f5f5f7;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.ios-config-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #1c1c1e;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #f5f5f7;
+  font-size: 13.5px;
+  overflow: hidden;
+}
+
+.ios-config-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #aeaeb2;
+  font-weight: 500;
+}
+
+.ios-config-action {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #0a84ff;
+  font-weight: 600;
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.btn-tennis-rec,
+.tennis-idle-overlay .btn-tennis-rec,
+.tennis-stream-setup .btn-tennis-rec {
+  width: 100%;
+  min-height: 52px;
+  border-radius: 16px;
+  background: #f5f5f7 !important;
+  background-image: none !important;
+  color: #000000 !important;
+  border: none !important;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35) !important;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.btn-tennis-rec:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.btn-tennis-rec:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-tennis-rec:disabled {
+  background: #2c2c2e;
+  color: #636366;
+  box-shadow: none;
+}
+
+.btn-tennis-rec .rec-start-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff453a;
+  box-shadow: 0 0 8px rgba(255, 69, 58, 0.55);
+}
+
+.upload-dropzone {
+  background: #1c1c1e;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 16px;
+  color: #f5f5f7;
+}
+
+.upload-dropzone.has-file {
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.24);
+  background: #222225;
+}
+
+/* ==========================================================================
+   Full-Screen Live & Split Watch — Calm Obsidian Glass
+   ========================================================================== */
+.studio-card.is-fullscreen-live {
+  background: #000000;
+  padding: calc(10px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));
+  gap: 10px;
+}
+
+.live-fs-topbar {
+  overflow: visible !important;
+  flex-wrap: nowrap;
+  gap: 10px;
+  min-height: 36px;
+  position: relative;
+  z-index: 80;
+}
+
+.live-fs-center-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.live-fs-view-seg {
+  background: rgba(28, 28, 30, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  padding: 3px;
+}
+
+.live-fs-seg-btn {
+  color: #8e8e93;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 13px;
+}
+
+.live-fs-seg-btn.is-active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+}
+
+.tennis-rec-chip {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(28, 28, 30, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f5f5f7;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.tennis-rec-chip.is-tracking {
+  border-color: rgba(48, 209, 88, 0.45);
+}
+
+.tennis-rec-chip.is-checking {
+  border-color: rgba(10, 132, 255, 0.55);
+  color: #b4d8ff;
+}
+
+.live-hud-pill {
+  height: 32px;
+  padding: 0 12px;
+  background: rgba(28, 28, 30, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #f5f5f7;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.live-hud-pill.is-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.live-hud-pill.is-primary {
+  background: #0a84ff;
+  border-color: rgba(100, 181, 255, 0.45);
+  color: #ffffff;
+}
+
+.live-hud-pill.is-stop {
+  background: #ff453a;
+  border-color: rgba(255, 120, 112, 0.35);
+  color: #ffffff;
+}
+
+.live-hud-pill.is-danger {
+  background: rgba(255, 69, 58, 0.2);
+  border-color: rgba(255, 69, 58, 0.48);
+  color: #ffd2cf;
+}
+
+.live-hud-icon-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(28, 28, 30, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #d1d1d6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.live-hud-icon-btn:hover {
+  background: rgba(58, 58, 60, 0.92);
+  color: #ffffff;
+}
+
+.live-hud-icon-btn:active {
+  transform: scale(0.94);
+}
+
+.live-hud-icon-btn.is-on {
+  color: #30d158;
+  border-color: rgba(48, 209, 88, 0.4);
+}
+
+.live-hud-icon-btn.is-active {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.live-hud-icon-btn.is-play-primary {
+  background: #f5f5f7;
+  color: #000000;
+  border-color: transparent;
+}
+
+.live-icon-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #0a84ff;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Liquid Glass ••• Overflow Popover */
+.live-more-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.live-more-anchor > .live-hud-icon-btn {
+  position: relative;
+  z-index: 96;
+}
+
+.live-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: transparent;
+}
+
+.live-more-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 95;
+  min-width: 232px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(28, 28, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.live-more-item {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 11px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #f5f5f7;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.live-more-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.live-more-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-more-meta {
+  font-size: 12px;
+  color: #8e8e93;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-more-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Split Watch Stage & Mobile Layout (NEVER collapses 2D Court!) */
+.studio-split.is-split-watch-stage {
+  gap: 12px;
+}
+
+.studio-split.is-split-watch-stage .studio-companion-col.is-fs-court {
+  background: #0e0e10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  padding: 12px;
+}
+
+.studio-split.is-split-watch-stage .studio-video-col.is-split-watch-video {
+  background: #0a0a0c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+}
+
+/* Apple Sports 2-Row 2D Court Header */
+.court2d-header {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 0 2px;
+}
+
+.court2d-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.court2d-status-group {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.court2d-turn-pill {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  color: #f5f5f7;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.court2d-window-lbl {
+  color: #f5f5f7;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.court2d-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.court2d-stats .studio-legend-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.court2d-stats .studio-legend-dots em {
+  font-style: normal;
+  font-weight: 600;
+}
+
+.court2d-stats .dot-in { color: #30d158; }
+.court2d-stats .dot-out { color: #ff453a; }
+.court2d-stats .dot-fault { color: #ff9f0a; }
+.court2d-stats .dot-net { color: #ffd60a; }
+
+.court2d-metric-readout {
+  color: #8e8e93;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-orient-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #d1d1d6;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.studio-orient-btn.is-icon-only {
+  width: 26px;
+  padding: 0;
+}
+
+.studio-orient-btn.is-active-scope {
+  background: rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+}
+
+/* Minimal Transport Playback Bar */
+.live-playback-bar {
+  background: rgba(20, 20, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  padding: 8px 12px;
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+
+.live-scrub-track-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding-top: 0;
+  min-height: 22px;
+  min-width: 80px;
+}
+
+.live-scrub-pin {
+  top: -1px;
+  height: 8px;
+  width: 6px;
+  border-radius: 2px;
+}
+
+.live-scrub-range {
+  accent-color: #f5f5f7;
+  margin: 0;
+}
+
+/* Floating Commentary Window — Liquid Glass */
+.studio-floating-log {
+  background: rgba(22, 22, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+}
+
+.studio-floating-log-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #f5f5f7;
+}
+
+/* Subtle Optic-Volt Server Dot (replaces 🎾 emoji) */
+.serve-indicator-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d9f93b;
+  box-shadow: 0 0 8px rgba(217, 249, 59, 0.55);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Scoreboard — Apple Sports Typography */
+.score-pad-card {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 24px;
+}
+
+.score-pad-card.is-serving {
+  border-color: rgba(217, 249, 59, 0.4);
+  background: linear-gradient(180deg, rgba(217, 249, 59, 0.05) 0%, #141416 60%);
+}
+
+.score-pad-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.score-pad-games strong,
+.score-pad-pts strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.score-action-tile {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  padding: 14px 16px;
+}
+
+.score-action-tile.is-warn {
+  border-color: rgba(255, 159, 10, 0.35);
+}
+
+.tennis-drills-card {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+}
+
+/* Settings — Authentic iOS Grouped Inset List */
+.settings-stage {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
+.settings-card {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+}
+
+.settings-group-title {
+  color: #8e8e93;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.settings-seg {
+  background: #0a0a0c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.settings-seg-btn.is-active {
+  background: #2c2c2e;
+  color: #f5f5f7;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.settings-pill-btn {
+  background: #1c1c1e;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #d1d1d6;
+}
+
+.settings-pill-btn.is-active {
+  background: #f5f5f7;
+  border-color: #f5f5f7;
+  color: #000000;
+}
+
+.settings-switch.is-on {
+  background: #30d158;
+}
+
+/* MatchHub — Calm Apple TV+ Minimalism */
+.mh-pill.is-active {
+  background: #f5f5f7;
+  color: #000000;
+  border-color: #f5f5f7;
+}
+
+.mh-hero-cta {
+  background: #f5f5f7 !important;
+  color: #000000 !important;
+  border-radius: 999px !important;
+  font-weight: 650 !important;
+  box-shadow: 0 12px 32px rgba(255, 255, 255, 0.14) !important;
+}
+
+.mh-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.mh-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* CoachChat — iMessage Capsule Composer */
+.chat-chip {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #d1d1d6;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.chat-empty {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 24px;
+}
+
+.chat-input {
+  background: #1c1c1e;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  color: #f5f5f7;
+  padding: 0 18px;
+}
+
+.chat-send-btn {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: #0a84ff;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+}
+
+.chat-send-btn:disabled {
+  background: #2c2c2e;
+  color: #636366;
+}
+
+/* Apple Pro Display Dark — Final Polish (after3) */
+.tennis-video.is-contain-fit,
+.studio-video-col.is-split-watch-video,
+.studio-video-col .tennis-viewfinder,
+.studio-video-col.is-split-watch-video .tennis-viewfinder {
+  background: #0a0a0c !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.settings-input-wrap input,
+.stream-field-input {
+  background: #1c1c1e !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #f5f5f7 !important;
+  border-radius: 12px;
+}
+
+.settings-input-wrap input:focus,
+.stream-field-input:focus {
+  border-color: #0a84ff !important;
+  outline: none;
+}
+
+.btn-tennis-rec:disabled,
+.tennis-idle-overlay .btn-tennis-rec:disabled,
+.tennis-stream-setup .btn-tennis-rec:disabled {
+  background: rgba(255, 255, 255, 0.11) !important;
+  color: rgba(245, 245, 247, 0.38) !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+  cursor: not-allowed;
+}
+
+.tennis-config-edit-btn {
+  background: rgba(10, 132, 255, 0.14) !important;
+  border: 1px solid rgba(10, 132, 255, 0.28) !important;
+  color: #64b5ff !important;
+  border-radius: 999px !important;
+  font-weight: 600;
+}
+
+.score-pad-sets {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #aeaeb2 !important;
+}
+
+.tennis-mini-ctrl {
+  background: #1c1c1e !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  color: #f5f5f7 !important;
+  border-radius: 999px !important;
+}
+
+.tennis-mini-ctrl.is-reset {
+  border-color: rgba(255, 159, 10, 0.38) !important;
+  color: #ff9f0a !important;
+}
+
+.score-action-tile.is-warn {
+  background: rgba(255, 159, 10, 0.08) !important;
+  border-color: rgba(255, 159, 10, 0.3) !important;
+}
+
+.mh-btn-lime {
+  background: #f5f5f7 !important;
+  color: #000000 !important;
+  border: none !important;
+  border-radius: 999px !important;
+  font-weight: 650 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35) !important;
+}
+
+.mh-btn-lime .rec-start-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff453a;
+  display: inline-block;
+}
+
+.chat-stage {
+  height: calc(100dvh - 188px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.chat-quick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px !important;
+}
+
+.chat-feed {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 0 !important;
+}
+
+.chat-empty {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 24px;
+  max-width: 440px;
+  margin: 0 auto;
+}
+
+.settings-stage {
+  padding-bottom: calc(124px + env(safe-area-inset-bottom)) !important;
+}
+
+.score-stage,
+.mh-stage {
+  padding-bottom: calc(112px + env(safe-area-inset-bottom)) !important;
+}
+
+/* Responsive Mobile Refinements (390×844 iPhone) */
+@media (max-width: 820px) {
+  .mh-filter-row {
+    gap: 6px;
+  }
+
+  .mh-pill {
+    padding: 7px 12px;
+    font-size: 13px;
+  }
+
+  .tennis-idle-overlay {
+    padding: 28px 20px 24px;
+    gap: 18px;
+  }
+
+  .studio-card.is-fullscreen-live {
+    padding: calc(8px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .live-fs-topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .live-fs-hud-left {
+    order: 1;
+  }
+
+  .live-fs-hud-right {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .live-fs-center-group {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .live-fs-view-seg {
+    flex: 1;
+    display: flex;
+  }
+
+  .live-fs-seg-btn {
+    flex: 1;
+    text-align: center;
+    padding: 5px 8px;
+  }
+
+  .studio-split.is-split-watch-stage {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .studio-split.is-split-watch-stage .studio-video-col.is-split-watch-video {
+    height: auto;
+    aspect-ratio: 16 / 9;
+    flex-shrink: 0;
+    width: 100%;
+  }
+
+  .studio-split.is-split-watch-stage .studio-companion-col.is-fs-court {
+    flex: 0 0 auto;
+    height: 440px;
+    min-height: 400px;
+    width: 100%;
+  }
+
+  .live-playback-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .live-playback-scrub {
+    order: -1;
+    width: 100%;
+    flex: 1 0 100%;
+  }
+
+  .duo-topbar {
+    margin-bottom: 12px;
+  }
 }

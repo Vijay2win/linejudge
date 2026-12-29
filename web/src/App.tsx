@@ -277,7 +277,7 @@ export default function App() {
     if (!bridgeStatus.online || ageMs > STALE_THRESHOLD_MS) {
       return { state: 'offline' as const, label: 'Offline' };
     }
-    return { state: 'online' as const, label: 'Spark Online' };
+    return { state: 'online' as const, label: 'Spark' };
   }, [bridgeStatus, nowMs]);
 
   const handleSignIn = async (mode: 'redirect' | 'popup') => {
@@ -336,8 +336,7 @@ export default function App() {
           <div className="auth-badge">LINEJUDGE</div>
           <h1>LineJudge</h1>
           <p className="muted">
-            Electronic IN / OUT / FAULT line calling, 3D bounce tracking, loud court alerts, and
-            match replays powered locally on DGX Spark.
+            Automated line calling, 2D court tracking, and match analytics.
           </p>
           {authError && <div className="alert-error">{authError}</div>}
           <button
@@ -410,7 +409,7 @@ export default function App() {
           <div className="duo-topbar-right">
             <div className={`duo-status-badge is-${bridgeHealth.state}`}>
               <span className="status-dot" />
-              <span>{bridgeHealth.state === 'online' ? 'Online' : 'Offline'}</span>
+              <span>{bridgeHealth.state === 'online' ? 'Spark' : 'Offline'}</span>
             </div>
             <button
               type="button"

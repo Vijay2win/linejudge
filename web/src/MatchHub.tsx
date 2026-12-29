@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CourtHeatmap from './CourtHeatmap';
+import {
+  IconBolt,
+  IconCoach,
+  IconMoreHorizontal,
+  IconPause,
+  IconPlay,
+  IconRefresh,
+  IconShare,
+  IconSparkles,
+  IconStar,
+  IconTrash,
+} from './Icons';
 import OutCallStream from './OutCallStream';
 import RallyAnnotatorModal from './RallyAnnotatorModal';
 import {
@@ -504,7 +516,7 @@ export default function MatchHub({
       <div className="mh-menu" onClick={(e) => e.stopPropagation()}>
         {m.archive && (
           <button type="button" className="mh-menu-item" onClick={() => beginEdit(m)}>
-            ✏️ Edit Title &amp; Notes
+            Edit Title &amp; Notes
           </button>
         )}
         {m.archive && inDetail && bridgeOnline && !m.isLive && (
@@ -516,7 +528,7 @@ export default function MatchHub({
               onAnalyzeArchive(m.archive!);
             }}
           >
-            🧠 {m.isAnalyzed ? 'Re-analyze on Spark' : 'Analyze on Spark'}
+            {m.isAnalyzed ? 'Re-analyze on Spark' : 'Analyze on Spark'}
           </button>
         )}
         {inDetail && advancedVideoTools && (
@@ -538,7 +550,7 @@ export default function MatchHub({
               setAnnotatorOpen(true);
             }}
           >
-            🎯 Annotate / Fix Rallies
+            Annotate / Fix Rallies
           </button>
         )}
         {recordedVideos[m.sessionId] && (
@@ -548,7 +560,7 @@ export default function MatchHub({
             className="mh-menu-item"
             onClick={() => setMenuOpenKey(null)}
           >
-            ⬇ Download MP4
+            Download MP4
           </a>
         )}
         {m.hostPath && (
@@ -560,7 +572,7 @@ export default function MatchHub({
               onCopyScp(m.hostPath!);
             }}
           >
-            📋 Copy Spark Path
+            Copy Spark Path
           </button>
         )}
         <div className="mh-menu-sep" />
@@ -570,7 +582,7 @@ export default function MatchHub({
             className="mh-menu-item is-danger"
             onClick={() => setConfirmDeleteKey(m.key)}
           >
-            🗑 Delete Match
+            <IconTrash size={14} /> Delete Match
           </button>
         ) : (
           <div className="mh-menu-confirm">
@@ -853,7 +865,7 @@ export default function MatchHub({
                 aria-label={m.isStarred ? 'Unstar match' : 'Star match'}
                 onClick={() => onUpdateArchive(m.archive!, { starred: !m.isStarred })}
               >
-                {m.isStarred ? '⭐' : '☆'}
+                <IconStar size={16} filled={m.isStarred} />
               </button>
             )}
             <button
@@ -862,7 +874,7 @@ export default function MatchHub({
               aria-label="Share match summary"
               onClick={() => void shareSummary(m)}
             >
-              📋
+              <IconShare size={15} />
             </button>
             {onOpenChat && (
               <button
@@ -871,7 +883,7 @@ export default function MatchHub({
                 aria-label="Ask AI Coach"
                 onClick={onOpenChat}
               >
-                💬
+                <IconCoach size={15} />
               </button>
             )}
             <div className="mh-menu-anchor">
@@ -884,7 +896,7 @@ export default function MatchHub({
                   setMenuOpenKey(menuOpenKey === m.key ? null : m.key);
                 }}
               >
-                ⋯
+                <IconMoreHorizontal size={16} />
               </button>
               {renderOverflowMenu(m, true)}
             </div>
@@ -897,10 +909,10 @@ export default function MatchHub({
         <nav className="mh-tabs" role="tablist" aria-label="Match views">
           {(
             [
-              ['video', '🎬 Video'],
-              ['stats', '📊 Stats'],
-              ['court', '🗺 Court'],
-              ['calls', `⚖️ Calls${allCalls.length ? ` (${allCalls.length})` : ''}`],
+              ['video', 'Video'],
+              ['stats', 'Stats'],
+              ['court', 'Court'],
+              ['calls', `Calls${allCalls.length ? ` (${allCalls.length})` : ''}`],
             ] as Array<[DetailTab, string]>
           ).map(([id, label]) => (
             <button
@@ -923,10 +935,10 @@ export default function MatchHub({
             <div className="mh-segmented" role="group" aria-label="Replay mode">
               {(
                 [
-                  ['full', '🎬 Full'],
-                  ['rallies', '⚡ Rallies'],
-                  ['highlights', '✨ Highlights'],
-                ] as Array<[ReplayMode, string]>
+                  ['full', <><IconPlay size={13} /> Full</>],
+                  ['rallies', <><IconBolt size={13} /> Rallies</>],
+                  ['highlights', <><IconSparkles size={13} /> Highlights</>],
+                ] as Array<[ReplayMode, React.ReactNode]>
               ).map(([mode, label]) => (
                 <button
                   key={mode}
@@ -941,7 +953,7 @@ export default function MatchHub({
 
             {cachedModeEntry?.mode === 'rallies' && (cachedModeEntry.trimmedPct || 0) > 0 && (
               <div className="mh-rallies-banner">
-                ⚡ Dead time removed — skipped <strong>{Math.round(cachedModeEntry.trimmedPct || 0)}%</strong>
+                Dead time removed — skipped <strong>{Math.round(cachedModeEntry.trimmedPct || 0)}%</strong>
                 {cachedModeEntry.segmentsCount ? ` across ${cachedModeEntry.segmentsCount} rallies` : ''}
               </div>
             )}
@@ -992,10 +1004,10 @@ export default function MatchHub({
                         }
                       >
                         {videoMode === 'rallies'
-                          ? '⚡ Generate Rallies Only'
+                          ? 'Generate Rallies Only'
                           : videoMode === 'highlights'
-                            ? '✨ Cut Highlight Reel'
-                            : '▶ Load Match Video'}
+                            ? 'Cut Highlight Reel'
+                            : 'Load Match Video'}
                       </button>
                     ) : (
                       <div className="mh-loading-pill">
@@ -1027,7 +1039,7 @@ export default function MatchHub({
                       else v.pause();
                     }}
                   >
-                    {playing ? '⏸ Pause' : '▶ Play'}
+                    {playing ? <><IconPause size={13} /> Pause</> : <><IconPlay size={13} /> Play</>}
                   </button>
                   <button type="button" className="mh-ctrl-btn" onClick={() => stepFrame(1 / 30)}>
                     +1f ▶
@@ -1696,7 +1708,10 @@ export default function MatchHub({
             aria-label="Search matches"
             onClick={() => setSearchOpen((v) => !v)}
           >
-            🔍
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="20" y1="20" x2="16.2" y2="16.2" />
+            </svg>
           </button>
           <button
             type="button"
@@ -1704,7 +1719,7 @@ export default function MatchHub({
             onClick={() => setStorageOpen((v) => !v)}
             title="Storage & Device Cache"
           >
-            💾 {fmtBytes(totalBytes)}
+            {fmtBytes(totalBytes)}
           </button>
           <button
             type="button"
@@ -1713,7 +1728,7 @@ export default function MatchHub({
             disabled={loadingArchives}
             onClick={onRefreshArchives}
           >
-            {loadingArchives ? '…' : '↻'}
+            <IconRefresh size={15} className={loadingArchives ? 'is-spinning' : ''} />
           </button>
         </div>
       </header>
@@ -1812,9 +1827,9 @@ export default function MatchHub({
         {(
           [
             ['all', 'All'],
-            ['starred', '⭐ Starred'],
-            ['analyzed', '✅ Analyzed'],
-            ['needs_analysis', '⏳ Needs Analysis'],
+            ['starred', 'Starred'],
+            ['analyzed', 'Analyzed'],
+            ['needs_analysis', 'Unanalyzed'],
           ] as Array<[MasterFilter, string]>
         ).map(([k, lbl]) => (
           <button
@@ -1896,7 +1911,7 @@ export default function MatchHub({
             Record on <strong>Live Court</strong> or attach a shared camera link — your videos, rallies, highlights, and AI coaching reports will appear here.
           </p>
           <button type="button" className="mh-btn-lime" onClick={onGoToLiveCourt}>
-            ● Go to Live Court
+            <span className="rec-start-dot" aria-hidden="true" /> Open Live Court
           </button>
         </div>
       ) : filteredMatches.length === 0 ? (
@@ -1940,10 +1955,10 @@ export default function MatchHub({
                     ) : (
                       <span className="mh-badge-dark">
                         {m.sourceKind === 'live_camera'
-                          ? '📷 Live'
+                          ? 'Live'
                           : m.sourceKind === 'remote_stream'
-                            ? '🔗 Link'
-                            : '📊 Report'}
+                            ? 'Stream'
+                            : 'Report'}
                         {m.courtMode ? ` · ${m.courtMode === 'singles' ? 'Singles' : 'Doubles'}` : ''}
                       </span>
                     )}
@@ -1973,7 +1988,7 @@ export default function MatchHub({
                           onUpdateArchive(m.archive!, { starred: !m.isStarred });
                         }}
                       >
-                        {m.isStarred ? '⭐' : '☆'}
+                        <IconStar size={15} filled={m.isStarred} />
                       </button>
                     )}
                   </div>

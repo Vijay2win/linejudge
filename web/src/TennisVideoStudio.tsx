@@ -1,4 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  IconClose,
+  IconMessage,
+  IconPause,
+  IconPlay,
+  IconRotateCw,
+  IconVolumeOff,
+  IconVolumeOn,
+} from './Icons';
 import type { MatchTurnState } from './matchTurnTracker';
 import type { CourtCalibration, DistanceMetricsSnapshot } from './onDeviceJudge';
 import type {
@@ -401,106 +410,95 @@ function CourtMap2D({
 
   return (
     <div className="studio-companion-box is-2d-court-box">
-      <div className="studio-2d-header">
-        <div className="studio-window-badge">
-          <span>
-            {windowLabel || `${bounces.length} bounce${bounces.length === 1 ? '' : 's'}`}
-          </span>
-          <span className="studio-legend-dots">
-            <em className="dot-in">● IN ({inCnt})</em>
-            <em className="dot-out">● OUT ({outCnt})</em>
-            <em className="dot-fault">● FAULT ({faultCnt})</em>
-            {netCnt > 0 && <em style={{ color: '#facc15' }}>● NET ({netCnt})</em>}
-          </span>
-        </div>
-
-        <div className="studio-2d-orient-controls">
-          {onToggleMapScope && (
-            <button
-              type="button"
-              className={`studio-orient-btn ${mapScope === 'rally' ? 'is-active-scope' : ''}`}
-              onClick={onToggleMapScope}
-              title={
-                mapScope === 'rally'
-                  ? 'Auto-clears when each new rally starts — tap to show all bounces'
-                  : 'Showing all recent bounces — tap to auto-clear per rally'
-              }
-            >
-              {mapScope === 'rally' ? 'This Rally' : 'All'}
-            </button>
-          )}
-          {onClearMap && bounces.length > 0 && (
-            <button
-              type="button"
-              className="studio-orient-btn"
-              onClick={onClearMap}
-              title="Clear 2D court map"
-            >
-              Clear
-            </button>
-          )}
-          {!isAutoOriented && onResetAutoOrientation && (
-            <button
-              type="button"
-              className="studio-orient-btn"
-              onClick={onResetAutoOrientation}
-              title="Auto-align 2D court to camera position"
-            >
-              Auto
-            </button>
-          )}
-          <button
-            type="button"
-            className="studio-orient-btn"
-            onClick={onCycleOrientation}
-            title="Rotate 2D court 90° to match camera position"
-          >
-            ↻ {ORIENTATION_LABELS[orientation]}
-          </button>
-        </div>
-      </div>
-
-      {matchTurnState && (
-        <div className={`studio-turn-strip is-${matchTurnState.phase}`}>
-          <span className="studio-turn-pt">Pt #{matchTurnState.pointNumber}</span>
-          <span className="studio-turn-status">{matchTurnState.statusLine}</span>
-          {onToggleServerSide && (
-            <button
-              type="button"
-              className="studio-turn-srv-btn"
-              onClick={onToggleServerSide}
-              title="Switch which side of the court is serving"
-            >
-              🎾 {matchTurnState.serverSide === 'near' ? 'Near' : 'Far'}
-            </button>
-          )}
-        </div>
-      )}
-
-      {distanceMetrics &&
-        (distanceMetrics.players.length > 0 ||
-          distanceMetrics.lastShotDistFt > 0 ||
-          distanceMetrics.lastBounceMarginLabel) && (
-          <div className="studio-distance-strip" aria-label="Live court distance measurements">
-            {distanceMetrics.lastShotDistFt > 0 && (
-              <span>Shot {distanceMetrics.lastShotDistFt} ft</span>
-            )}
-            {distanceMetrics.ballHeightFt > 0.4 && (
-              <span>Ball H {distanceMetrics.ballHeightFt.toFixed(1)} ft</span>
-            )}
-            {distanceMetrics.lastBounceMarginLabel && (
-              <span className="is-margin">{distanceMetrics.lastBounceMarginLabel}</span>
-            )}
-            {distanceMetrics.players.length > 0 && (
-              <span>
-                Players {distanceMetrics.players.length}
-                {distanceMetrics.totalPlayerMovementFt > 0
-                  ? ` • ${distanceMetrics.totalPlayerMovementFt} ft`
-                  : ''}
+      <div className="court2d-header">
+        <div className="court2d-top">
+          <div className="court2d-status-group">
+            {matchTurnState ? (
+              <button
+                type="button"
+                className="court2d-turn-pill"
+                onClick={onToggleServerSide}
+                title="Switch serving side"
+              >
+                <span className="serve-indicator-dot" aria-hidden="true" />
+                <span>
+                  Pt {matchTurnState.pointNumber} · {matchTurnState.serverSide === 'near' ? 'Near' : 'Far'}
+                  {matchTurnState.phase === 'in_rally'
+                    ? ` · Rally (${matchTurnState.rallyShots})`
+                    : matchTurnState.phase === 'point_over'
+                      ? ' · Point Over'
+                      : ` · ${matchTurnState.serveNumber === 1 ? '1st' : '2nd'} Serve`}
+                </span>
+              </button>
+            ) : (
+              <span className="court2d-window-lbl">
+                {windowLabel || `${bounces.length} bounce${bounces.length === 1 ? '' : 's'}`}
               </span>
             )}
           </div>
-        )}
+
+          <div className="studio-2d-orient-controls">
+            {onToggleMapScope && (
+              <button
+                type="button"
+                className={`studio-orient-btn ${mapScope === 'rally' ? 'is-active-scope' : ''}`}
+                onClick={onToggleMapScope}
+                title={
+                  mapScope === 'rally'
+                    ? 'Auto-clears when each new rally starts — tap to show all bounces'
+                    : 'Showing all recent bounces — tap to auto-clear per rally'
+                }
+              >
+                {mapScope === 'rally' ? 'Rally' : 'All'}
+              </button>
+            )}
+            {onClearMap && bounces.length > 0 && (
+              <button
+                type="button"
+                className="studio-orient-btn"
+                onClick={onClearMap}
+                title="Clear 2D court map"
+              >
+                Clear
+              </button>
+            )}
+            {!isAutoOriented && onResetAutoOrientation && (
+              <button
+                type="button"
+                className="studio-orient-btn"
+                onClick={onResetAutoOrientation}
+                title="Auto-align 2D court to camera position"
+              >
+                Auto
+              </button>
+            )}
+            <button
+              type="button"
+              className="studio-orient-btn is-icon-only"
+              onClick={onCycleOrientation}
+              aria-label={`Rotate 2D court (${ORIENTATION_LABELS[orientation]})`}
+              title={`Rotate 2D court (${ORIENTATION_LABELS[orientation]})`}
+            >
+              <IconRotateCw size={13} />
+            </button>
+          </div>
+        </div>
+
+        <div className="court2d-stats">
+          <span className="studio-legend-dots">
+            <em className="dot-in">● IN {inCnt}</em>
+            <em className="dot-out">● OUT {outCnt}</em>
+            <em className="dot-fault">● FLT {faultCnt}</em>
+            {netCnt > 0 && <em className="dot-net">● NET {netCnt}</em>}
+          </span>
+          <span className="court2d-metric-readout">
+            {distanceMetrics?.lastBounceMarginLabel ||
+              (distanceMetrics && distanceMetrics.players.length > 0
+                ? `${distanceMetrics.players.length} players`
+                : '')}
+          </span>
+        </div>
+      </div>
 
       <div
         className={`studio-court-canvas-wrap ${isVertical ? 'is-vertical-2d' : 'is-horizontal-2d'}`}
@@ -652,7 +650,7 @@ function CourtMap2D({
             const isNearSrv = matchTurnState.serverSide === 'near';
             const isDeuce = matchTurnState.serveBox === 'deuce';
             const srvU = isNearSrv ? (isDeuce ? 68 : 32) : isDeuce ? 32 : 68;
-            const srvV = isNearSrv ? 105 : -5;
+            const srvV = isNearSrv ? 103.5 : -3.5;
             const [sx, sy] = toXY(srvU, srvV);
             const isServingNow = matchTurnState.phase === 'serving' || matchTurnState.phase === 'ready_to_serve';
             return (
@@ -660,19 +658,19 @@ function CourtMap2D({
                 <circle
                   cx={sx}
                   cy={sy}
-                  r="6"
-                  fill={isServingNow ? '#eaff2a' : 'rgba(234,255,42,0.45)'}
+                  r="5.5"
+                  fill={isServingNow ? '#d9f93b' : 'rgba(217,249,59,0.45)'}
                   stroke="#0f172a"
-                  strokeWidth="1.4"
+                  strokeWidth="1.2"
                 />
                 <text
                   x={sx}
-                  y={sy + 2.8}
+                  y={sy + 2.5}
                   textAnchor="middle"
                   fill="#0f172a"
-                  fontSize="7.5"
-                  fontWeight="900"
-                  fontFamily="system-ui, -apple-system, sans-serif"
+                  fontSize="6.8"
+                  fontWeight="800"
+                  fontFamily="-apple-system, system-ui, sans-serif"
                 >
                   S{matchTurnState.serveNumber}
                 </text>
@@ -683,13 +681,16 @@ function CourtMap2D({
           {/* Live moving player markers & subtle footwork trails (human-scale court positioning!) */}
           {distanceMetrics &&
             distanceMetrics.players.map((pl) => {
-              const [px, py] = toXY(pl.u, pl.v);
+              const clampedV = Math.max(-6, Math.min(101.5, pl.v));
+              const [px, py] = toXY(pl.u, clampedV);
               const col = pl.side === 'near' ? '#38bdf8' : '#fb923c';
               return (
                 <g key={pl.id} aria-label={`Player ${pl.label} at ${pl.distToNetFt}ft from net`}>
                   {pl.trail.length >= 2 && (
                     <polyline
-                      points={pl.trail.map((pt) => toXY(pt.u, pt.v).join(',')).join(' ')}
+                      points={pl.trail
+                        .map((pt) => toXY(pt.u, Math.max(-6, Math.min(101.5, pt.v))).join(','))
+                        .join(' ')}
                       fill="none"
                       stroke={col}
                       strokeWidth="1.6"
@@ -714,27 +715,17 @@ function CourtMap2D({
               );
             })}
 
-          {/* Camera vantage indicator pill along the camera-side edge */}
+          {/* Camera vantage indicator along bottom edge (subtle, never collides with S1 marker) */}
           <g aria-label="Camera position">
-            <rect
-              x={camBadgeX - 42}
-              y={camBadgeY - 10}
-              width="84"
-              height="16"
-              rx="8"
-              fill="rgba(15, 23, 42, 0.82)"
-              stroke="rgba(234, 255, 42, 0.45)"
-              strokeWidth="1"
-            />
             <text
               x={camBadgeX}
-              y={camBadgeY + 1}
+              y={vbH - 12}
               textAnchor="middle"
-              fill="#eaff2a"
-              fontSize="8.5"
-              fontWeight="800"
-              letterSpacing="0.06em"
-              fontFamily="system-ui, -apple-system, sans-serif"
+              fill="rgba(245, 245, 247, 0.45)"
+              fontSize="7.5"
+              fontWeight="700"
+              letterSpacing="0.1em"
+              fontFamily="-apple-system, system-ui, sans-serif"
             >
               ▲ {camCornerLabel}
             </text>
@@ -1534,44 +1525,50 @@ export default function TennisVideoStudio({
       {!pipMode && fullScreenLive && (
         <div className="live-fs-topbar">
           <div className="live-fs-hud-left">{liveHudLeft}</div>
-          <div className="live-fs-view-seg" role="tablist" aria-label="2D Court view">
+          <div className="live-fs-center-group">
+            <div className="live-fs-view-seg" role="tablist" aria-label="2D Court view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'ball_path'}
+                className={`live-fs-seg-btn ${tab === 'ball_path' ? 'is-active' : ''}`}
+                onClick={() => setTab('ball_path')}
+              >
+                Court
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'bounces'}
+                className={`live-fs-seg-btn ${tab === 'bounces' ? 'is-active' : ''}`}
+                onClick={() => setTab('bounces')}
+              >
+                Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'timeline'}
+                className={`live-fs-seg-btn ${tab === 'timeline' ? 'is-active' : ''}`}
+                onClick={() => setTab('timeline')}
+              >
+                Timeline
+              </button>
+            </div>
             <button
               type="button"
-              role="tab"
-              aria-selected={tab === 'ball_path'}
-              className={`live-fs-seg-btn ${tab === 'ball_path' ? 'is-active' : ''}`}
-              onClick={() => setTab('ball_path')}
-            >
-              2D Live
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'bounces'}
-              className={`live-fs-seg-btn ${tab === 'bounces' ? 'is-active' : ''}`}
-              onClick={() => setTab('bounces')}
-            >
-              Bounces{totalBounceCount > 0 ? ` (${totalBounceCount})` : ''}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'timeline'}
-              className={`live-fs-seg-btn ${tab === 'timeline' ? 'is-active' : ''}`}
-              onClick={() => setTab('timeline')}
-            >
-              Timeline{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
-            </button>
-            <button
-              type="button"
-              className={`live-fs-seg-btn ${floatingLogOpen ? 'is-active' : ''}`}
+              className={`live-hud-icon-btn ${floatingLogOpen ? 'is-active' : ''}`}
               onClick={() => setFloatingLogOpen((v) => !v)}
+              aria-label="Toggle floating commentary window"
               title="Toggle floating commentary window"
             >
-              💬 Log{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
+              <IconMessage size={15} />
+              {timelineEvents.length > 0 && (
+                <span className="live-icon-badge">{timelineEvents.length}</span>
+              )}
             </button>
-            </div>
-            <div className="live-fs-hud-right">{liveHudRight}</div>
+          </div>
+          <div className="live-fs-hud-right">{liveHudRight}</div>
         </div>
       )}
 
@@ -1618,7 +1615,7 @@ export default function TennisVideoStudio({
                 onClick={() => setFloatingLogOpen((v) => !v)}
                 title="Toggle floating commentary window"
               >
-                💬 Commentary{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
+                <IconMessage size={14} /> Commentary{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
               </button>
               {onChangeVideoPreviewMode && active && (
                 <button
@@ -1635,15 +1632,15 @@ export default function TennisVideoStudio({
                   }}
                 >
                   {videoPreviewMode === 'thumbnail'
-                    ? '⤢ Expand Cam'
+                    ? 'Expand Cam'
                     : videoPreviewMode === 'full'
-                      ? '🙈 Hide Cam'
-                      : `📹 ${previewLabel || 'Mini Cam'}`}
+                      ? 'Hide Cam'
+                      : previewLabel || 'Mini Cam'}
                 </button>
               )}
               {mode === 'replay' && onTogglePlayPause ? (
                 <button type="button" className="studio-play-btn" onClick={onTogglePlayPause}>
-                  {playing ? '⏸ Pause' : '▶ Play'}
+                  {playing ? <><IconPause size={13} /> Pause</> : <><IconPlay size={13} /> Play</>}
                 </button>
               ) : (
                 <span className={`studio-live-status ${active ? 'is-live' : ''}`}>
@@ -1791,15 +1788,6 @@ export default function TennisVideoStudio({
               />
             )}
 
-            {tab === 'ball_path' && fullScreenLive && (
-              <RallyTimeSeries
-                events={timelineEvents}
-                compact
-                onSeekTo={onSeekTo}
-                onClear={onClearTimeline}
-              />
-            )}
-
             {tab === 'timeline' && (
               <RallyTimeSeries
                 events={timelineEvents}
@@ -1832,7 +1820,7 @@ export default function TennisVideoStudio({
         <div className="live-playback-bar">{livePlaybackBar}</div>
       )}
 
-      {!pipMode && fullScreenLive && !livePlaybackBar && (
+      {!pipMode && fullScreenLive && !livePlaybackBar && liveHudBottomLeft && (
         <div className="live-fs-bottom-left">{liveHudBottomLeft}</div>
       )}
 
@@ -1932,7 +1920,7 @@ export default function TennisVideoStudio({
               onToggleVoice();
             }}
           >
-            {voiceEnabled ? '🔊' : '🔇'}
+            {voiceEnabled ? <IconVolumeOn size={14} /> : <IconVolumeOff size={14} />}
           </button>
         </div>
       </div>
@@ -2066,7 +2054,7 @@ export default function TennisVideoStudio({
             onPointerCancel={onFloatPointerUp}
           >
             <span className="studio-floating-log-title">
-              💬 Commentary ({timelineEvents.length})
+              <IconMessage size={14} /> Commentary{timelineEvents.length > 0 ? ` (${timelineEvents.length})` : ''}
             </span>
             <div className="studio-ts-actions">
               {onClearTimeline && timelineEvents.length > 0 && (
@@ -2081,11 +2069,11 @@ export default function TennisVideoStudio({
               )}
               <button
                 type="button"
-                className="studio-orient-btn"
+                className="studio-orient-btn is-icon-only"
                 onClick={() => setFloatingLogOpen(false)}
                 aria-label="Close floating commentary"
               >
-                ✕
+                <IconClose size={13} />
               </button>
             </div>
           </div>

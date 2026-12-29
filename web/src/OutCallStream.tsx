@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { IconPause, IconPlay, IconVolumeOff, IconVolumeOn } from './Icons';
 import type { OutSequenceFrame, TennisLineCall } from './types';
 import {
   announceUmpireCall,
@@ -179,7 +180,7 @@ function DisputeReviewModal({
         <div className="out-lightbox-head">
           <div className="out-stream-badges">
             <span className={`out-verdict-pill ${stopLabel === 'FAULT' || stopLabel === 'NET' ? 'is-fault' : ''}`}>
-              {stopLabel === 'FAULT' ? '⚠️ FAULT' : stopLabel === 'NET' ? '🥅 NET LET' : '🚨 OUT'} #{callNumber}
+              {stopLabel === 'FAULT' ? 'FAULT' : stopLabel === 'NET' ? 'NET' : 'OUT'} #{callNumber}
             </span>
             {call.court_side && call.court_side !== 'unknown' && (
               <span className="out-meta-pill">{call.court_side.toUpperCase()}</span>
@@ -208,7 +209,7 @@ function DisputeReviewModal({
                 });
               }}
             >
-              🔊 Call "{stopLabel}!" Loudly
+              <IconVolumeOn size={14} /> Call &ldquo;{stopLabel}&rdquo;
             </button>
             <button type="button" className="tennis-mini-ctrl" onClick={onClose}>
               ✕ Close
@@ -233,7 +234,7 @@ function DisputeReviewModal({
           )}
           <div className="out-stream-stage-tag">
             {showZoom
-              ? `🔍 Zoomed Line Close-Up (${stopLabel} Box = Ball)`
+              ? `Zoomed close-up (${stopLabel} box = ball)`
               : currentFrame
                 ? `Frame ${activeIdx + 1}/${frames.length} • ${currentFrame.label}${currentFrame.is_bounce ? ` • ${stopLabel} KEY FRAME` : ''}`
                 : `${stopLabel} Key Frame`}
@@ -247,7 +248,7 @@ function DisputeReviewModal({
               className={`tennis-mini-ctrl ${viewMode === 'keyframe' ? 'is-active-loop' : ''}`}
               onClick={() => setViewMode('keyframe')}
             >
-              📷 Key Frame
+              Key Frame
             </button>
             {call.zoom_crop_data_url && (
               <button
@@ -258,7 +259,7 @@ function DisputeReviewModal({
                   setViewMode('zoom');
                 }}
               >
-                🔍 Zoom Line Close-Up
+                Zoom Close-Up
               </button>
             )}
             {frames.length > 1 && (
@@ -271,7 +272,7 @@ function DisputeReviewModal({
                     setLooping((v) => !v);
                   }}
                 >
-                  {looping ? '⏸ Pause Loop' : '▶ Slow-Mo Loop'}
+                  {looping ? <><IconPause size={13} /> Pause</> : <><IconPlay size={13} /> Loop</>}
                 </button>
                 <button
                   type="button"
@@ -393,7 +394,7 @@ function OutCallCard({
       <div className="out-stream-card-head">
         <div className="out-stream-badges">
           <span className={`out-verdict-pill ${stopLabel === 'FAULT' || stopLabel === 'NET' ? 'is-fault' : ''}`}>
-            {stopLabel === 'FAULT' ? '⚠️ FAULT' : stopLabel === 'NET' ? '🥅 NET LET' : '🚨 OUT'} #{callNumber}
+            {stopLabel === 'FAULT' ? 'FAULT' : stopLabel === 'NET' ? 'NET' : 'OUT'} #{callNumber}
           </span>
           {call.court_side && call.court_side !== 'unknown' && (
             <span className="out-meta-pill">{call.court_side.toUpperCase()}</span>
@@ -424,7 +425,7 @@ function OutCallCard({
               });
             }}
           >
-            🔊 Call
+            <IconVolumeOn size={13} /> Call
           </button>
           {frames.length > 1 && (
             <button
@@ -435,7 +436,7 @@ function OutCallCard({
                 setPlaying((p) => !p);
               }}
             >
-              {playing ? '⏸ Pause' : '▶ Loop'}
+              {playing ? <><IconPause size={13} /> Pause</> : <><IconPlay size={13} /> Loop</>}
             </button>
           )}
           {call.zoom_crop_data_url && (
@@ -447,7 +448,7 @@ function OutCallCard({
                 setViewMode((m) => (m === 'zoom' ? 'sequence' : 'zoom'));
               }}
             >
-              {viewMode === 'zoom' ? '📷 Key Frame' : '🔍 Zoom'}
+              {viewMode === 'zoom' ? 'Key Frame' : 'Zoom'}
             </button>
           )}
           <button
@@ -534,7 +535,7 @@ export default function OutCallStream({
   liveRecording = false,
   voiceEnabled = true,
   onToggleVoice,
-  title = '🚨 Fault & Out Review Feed',
+  title = 'Fault & Out Review',
   sectionId = 'fault-review-feed',
 }: OutCallStreamProps) {
   const [filter, setFilter] = useState<FeedFilter>('all');
@@ -594,7 +595,7 @@ export default function OutCallStream({
                 onToggleVoice();
               }}
             >
-              {voiceEnabled ? '🔊 Loud Calls: ON' : '🔇 Loud Calls: OFF'}
+              {voiceEnabled ? <><IconVolumeOn size={13} /> Alerts ON</> : <><IconVolumeOff size={13} /> Muted</>}
             </button>
           )}
           <button
@@ -611,7 +612,7 @@ export default function OutCallStream({
               });
             }}
           >
-            📢 Test "FAULT!"
+            Test Fault
           </button>
           {liveRecording && (
             <span className="out-stream-live-pill">

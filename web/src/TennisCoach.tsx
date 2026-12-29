@@ -21,7 +21,25 @@ import {
 } from './nativeBridge';
 import ChallengeReplay, { type ReplayFrame } from './ChallengeReplay';
 import CourtHeatmap from './CourtHeatmap';
-import { IconCamera, IconChevronRight, IconStream, IconUpload } from './Icons';
+import {
+  IconCamera,
+  IconCheck,
+  IconChevronRight,
+  IconCorners,
+  IconMoreHorizontal,
+  IconPause,
+  IconPlay,
+  IconRotateCw,
+  IconSkipBack,
+  IconSkipForward,
+  IconStop,
+  IconStream,
+  IconSwap,
+  IconUndo,
+  IconUpload,
+  IconVolumeOff,
+  IconVolumeOn,
+} from './Icons';
 import LiveVideoBallOverlay from './LiveVideoBallOverlay';
 import { DEFAULT_CONFIRM_DELAY_MS, MatchTurnTracker, type MatchTurnState } from './matchTurnTracker';
 import type { PointEvent } from './pointEngine';
@@ -382,6 +400,7 @@ export default function TennisCoach({
   const [uploadMuted, setUploadMuted] = useState(true);
   const [splitWatchLive, setSplitWatchLive] = useState(false);
   const [uploadAdvMenuOpen, setUploadAdvMenuOpen] = useState(false);
+  const [liveMoreMenuOpen, setLiveMoreMenuOpen] = useState(false);
   const [uploadAnnotatorOpen, setUploadAnnotatorOpen] = useState(false);
   const [uploadAnnotationEpoch, setUploadAnnotationEpoch] = useState(0);
   const uploadedFileUrlRef = useRef<string | null>(null);
@@ -3431,7 +3450,7 @@ export default function TennisCoach({
       setSimpleCourtScreen(false);
       await acquireWakeLock();
       setRecording(true);
-      onNotify('success', `Tracking "${uploadedFile.name}" live — watch ball overlay & court path side-by-side!`);
+      onNotify('success', `Tracking "${uploadedFile.name}" locally.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Could not start uploaded video.');
     }
@@ -4271,12 +4290,8 @@ export default function TennisCoach({
               onSeekTo={isUploadedPlayback ? seekUploadedVideo : undefined}
               liveHudLeft={
                 <>
-                  <span className="tennis-rec-chip">
-                    <span className="rec-dot-pulse" />
-                    {formatDuration(elapsedSec)}
-                  </span>
                   <span
-                    className={`live-hud-pill is-static ${
+                    className={`tennis-rec-chip ${
                       checkingLine || autoChecking
                         ? 'is-checking'
                         : ballLiveActive
@@ -4284,50 +4299,28 @@ export default function TennisCoach({
                           : ''
                     }`}
                     title={
-                      trackerBackend === 'loading'
-                        ? 'Loading TrackNet model…'
-                        : `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}×${onDeviceFps ? ` • ${onDeviceFps}fps` : ''}`
+                      checkingLine || autoChecking
+                        ? 'Checking call on Spark…'
+                        : trackerBackend === 'loading'
+                          ? 'Loading TrackNet model…'
+                          : `TrackNet (${trackerBackend === 'webgpu' ? 'GPU' : 'WASM'}) • RTF ${onDeviceRtf.toFixed(2)}×${onDeviceFps ? ` • ${onDeviceFps}fps` : ''}${activeArchive ? ' • Saving MP4' : ''}`
                     }
                   >
-                    {checkingLine || autoChecking
-                      ? 'Checking Call…'
-                      : trackerBackend === 'loading'
-                        ? 'Starting…'
-                        : ballLiveActive
-                          ? 'Tracking'
-                          : activeStreamMeta && corsBlockedRef.current
-                            ? 'Spark Stream'
-                            : 'Ready'}
+                    <span className="rec-dot-pulse" />
+                    <span>
+                      {checkingLine || autoChecking
+                        ? 'Checking…'
+                        : formatDuration(elapsedSec)}
+                    </span>
                   </span>
                   <button
                     type="button"
-                    className="live-hud-pill"
-                    onClick={() => {
-                      const nextMode = matchScore.courtMode === 'doubles' ? 'singles' : 'doubles';
-                      turnTrackerRef.current.setCourtMode(nextMode);
-                      updateMatchScore((prev) => ({ ...prev, courtMode: nextMode }));
-                      onUpdateTennisSettings?.({ courtMode: nextMode });
-                    }}
-                    title="Tap to switch Singles / Doubles sidelines"
-                  >
-                    {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'}
-                  </button>
-                  <button
-                    type="button"
-                    className="live-hud-pill"
+                    className="live-hud-pill is-tabular"
                     onClick={() => setSubView('score')}
                     title="Open Scoreboard"
                   >
-                    {matchScore.gamesMe}-{matchScore.gamesOpp} ({ptsDisplay.me}-{ptsDisplay.opp})
+                    {matchScore.gamesMe}–{matchScore.gamesOpp} · {ptsDisplay.me}–{ptsDisplay.opp}
                   </button>
-                  {activeArchive && (
-                    <span
-                      className="live-hud-pill is-static is-tracking"
-                      title={`Saving full MP4 to ${activeArchive.host_path}`}
-                    >
-                      Saving Video
-                    </span>
-                  )}
                   {outCount > 0 && (
                     <button
                       type="button"
@@ -4345,76 +4338,204 @@ export default function TennisCoach({
               }
               liveHudRight={
                 <>
-                  <button
-                    type="button"
-                    className={`live-hud-pill ${editingCorners || hasManualCorners ? 'is-tracking' : ''}`}
-                    onClick={() => setEditingCorners((v) => !v)}
-                    title="Drag the 4 court corners (FL, FR, NR, NL) onto the painted white doubles lines"
-                  >
-                    {editingCorners ? 'Done Corners' : hasManualCorners ? 'Corners ✓' : 'Corners'}
-                  </button>
-                  {hasManualCorners && (
+                  {bridgeOnline && (
                     <button
                       type="button"
-                      className="live-hud-pill"
-                      onClick={() => {
-                        const nextCal = onDeviceJudgeRef.current?.setManualQuad(null);
-                        setHasManualCorners(false);
-                        setEditingCorners(false);
-                        lastRoiSigRef.current = '';
-                        if (nextCal) setCourtCalib(nextCal);
-                        if (!isUploadedPlayback) {
-                          const sourceKey = activeStreamMeta?.source_url || 'live_camera';
-                          try {
-                            const rawMap = window.localStorage.getItem('linejudge_manual_quad_v1');
-                            const parsed = rawMap ? (JSON.parse(rawMap) as Record<string, CourtQuad>) : {};
-                            delete parsed[sourceKey];
-                            window.localStorage.setItem('linejudge_manual_quad_v1', JSON.stringify(parsed));
-                          } catch {
-                            // ignore
-                          }
-                        }
-                      }}
-                      title="Reset court corners back to automatic detection"
+                      className="live-hud-pill is-primary"
+                      disabled={checkingLine}
+                      onClick={() => void triggerManualLineCall()}
                     >
-                      Auto Quad
+                      {checkingLine ? 'Checking…' : 'Call'}
                     </button>
                   )}
                   <button
                     type="button"
-                    className={`live-hud-pill ${splitWatchLive ? 'is-on' : ''}`}
-                    onClick={() => setSplitWatchLive((v) => !v)}
-                    title={splitWatchLive ? 'Switch to Full-Screen Court' : 'Watch Video + Ball Tracker Side-by-Side'}
-                  >
-                    {splitWatchLive ? 'Split Watch' : 'Watch Video'}
-                  </button>
-                  <button
-                    type="button"
-                    className="live-hud-pill is-primary"
-                    disabled={checkingLine || !bridgeOnline}
-                    onClick={() => void triggerManualLineCall()}
-                  >
-                    {checkingLine ? 'Checking…' : 'Call'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`live-hud-pill ${voiceEnabled ? 'is-on' : ''}`}
+                    className={`live-hud-icon-btn ${voiceEnabled ? 'is-on' : ''}`}
                     onClick={() => {
                       unlockUmpireAudio();
                       const next = !voiceEnabled;
                       setVoiceEnabled(next);
                       onUpdateTennisSettings?.({ voiceEnabled: next });
                     }}
-                    title="Toggle loud OUT / FAULT / NET shouts (silent on IN)"
+                    aria-label={voiceEnabled ? 'Mute voice alerts' : 'Unmute voice alerts'}
+                    title={voiceEnabled ? 'Alerts ON (silent on IN)' : 'Alerts muted'}
                   >
-                    {voiceEnabled ? 'Alerts ON' : 'Muted'}
+                    {voiceEnabled ? <IconVolumeOn size={15} /> : <IconVolumeOff size={15} />}
                   </button>
+                  <div className="live-more-anchor">
+                    <button
+                      type="button"
+                      className={`live-hud-icon-btn ${liveMoreMenuOpen || editingCorners ? 'is-active' : ''}`}
+                      aria-label="More live controls"
+                      title="More controls"
+                      onClick={() => setLiveMoreMenuOpen((v) => !v)}
+                    >
+                      <IconMoreHorizontal size={16} />
+                    </button>
+                    {liveMoreMenuOpen && (
+                      <>
+                        <div
+                          className="live-popover-backdrop"
+                          onClick={() => setLiveMoreMenuOpen(false)}
+                        />
+                        <div className="live-more-popover" role="menu">
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => {
+                              setLiveMoreMenuOpen(false);
+                              setSplitWatchLive((v) => !v);
+                            }}
+                          >
+                            <span>Split Video View</span>
+                            {splitWatchLive && <IconCheck size={14} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => {
+                              const nextMode = matchScore.courtMode === 'doubles' ? 'singles' : 'doubles';
+                              turnTrackerRef.current.setCourtMode(nextMode);
+                              updateMatchScore((prev) => ({ ...prev, courtMode: nextMode }));
+                              onUpdateTennisSettings?.({ courtMode: nextMode });
+                            }}
+                          >
+                            <span>Court Mode</span>
+                            <span className="live-more-meta">
+                              {matchScore.courtMode === 'doubles' ? 'Doubles' : 'Singles'}
+                            </span>
+                          </button>
+                          <div className="live-more-sep" />
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => {
+                              setLiveMoreMenuOpen(false);
+                              setEditingCorners((v) => !v);
+                            }}
+                          >
+                            <span className="live-more-lbl">
+                              <IconCorners size={14} /> {editingCorners ? 'Done Adjusting Corners' : 'Adjust Court Corners'}
+                            </span>
+                            {hasManualCorners && !editingCorners && <IconCheck size={14} />}
+                          </button>
+                          {hasManualCorners && (
+                            <button
+                              type="button"
+                              className="live-more-item"
+                              onClick={() => {
+                                setLiveMoreMenuOpen(false);
+                                const nextCal = onDeviceJudgeRef.current?.setManualQuad(null);
+                                setHasManualCorners(false);
+                                setEditingCorners(false);
+                                lastRoiSigRef.current = '';
+                                if (nextCal) setCourtCalib(nextCal);
+                                if (!isUploadedPlayback) {
+                                  const sourceKey = activeStreamMeta?.source_url || 'live_camera';
+                                  try {
+                                    const rawMap = window.localStorage.getItem('linejudge_manual_quad_v1');
+                                    const parsed = rawMap ? (JSON.parse(rawMap) as Record<string, CourtQuad>) : {};
+                                    delete parsed[sourceKey];
+                                    window.localStorage.setItem('linejudge_manual_quad_v1', JSON.stringify(parsed));
+                                  } catch {
+                                    // ignore
+                                  }
+                                }
+                              }}
+                            >
+                              <span>Reset Auto Corners</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => setBallTrailEnabled((v) => !v)}
+                          >
+                            <span>Ball Trail</span>
+                            {ballTrailEnabled ? <IconCheck size={14} /> : <span className="live-more-meta">Off</span>}
+                          </button>
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => setShowBoxes((v) => !v)}
+                          >
+                            <span>Ball Box</span>
+                            {showBoxes ? <IconCheck size={14} /> : <span className="live-more-meta">Off</span>}
+                          </button>
+                          <div className="live-more-sep" />
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => {
+                              setLiveMoreMenuOpen(false);
+                              openChallengeReplay();
+                            }}
+                          >
+                            <span>Challenge Replay</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="live-more-item"
+                            onClick={() => {
+                              setLiveMoreMenuOpen(false);
+                              setHubDetailTab('calls');
+                              setSubView('sessions');
+                            }}
+                          >
+                            <span>Faults &amp; Outs</span>
+                            {outCount > 0 && <span className="live-more-meta">{outCount}</span>}
+                          </button>
+                          {isUploadedPlayback && (tennisSettings?.advancedVideoTools ?? true) && (() => {
+                            const uploadKey = `upload:${uploadedFile?.name || 'local'}`;
+                            const uploadAnns = loadRallyAnnotations(uploadKey);
+                            void uploadAnnotationEpoch;
+                            return (
+                              <>
+                                <div className="live-more-sep" />
+                                <button
+                                  type="button"
+                                  className="live-more-item"
+                                  onClick={() => {
+                                    setLiveMoreMenuOpen(false);
+                                    videoRef.current?.pause();
+                                    setUploadPlaying(false);
+                                    setUploadAnnotatorOpen(true);
+                                  }}
+                                >
+                                  <span>Annotate / Fix Rallies</span>
+                                  {uploadAnns.length > 0 && (
+                                    <span className="live-more-meta">{uploadAnns.length}</span>
+                                  )}
+                                </button>
+                                {uploadAnns.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="live-more-item"
+                                    onClick={() => {
+                                      setLiveMoreMenuOpen(false);
+                                      downloadAnnotationsJson(
+                                        uploadedFile?.name || 'match.mp4',
+                                        uploadAnns
+                                      );
+                                    }}
+                                  >
+                                    <span>Export Annotations JSON</span>
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="live-hud-pill is-stop"
                     onClick={() => void stopRecording(true)}
                   >
-                    Stop
+                    <IconStop size={11} />
+                    <span>Stop</span>
                   </button>
                 </>
               }
@@ -4424,26 +4545,29 @@ export default function TennisCoach({
                     <div className="live-playback-controls">
                       <button
                         type="button"
-                        className="live-hud-pill"
+                        className="live-hud-icon-btn"
                         onClick={() => seekUploadedVideo(uploadCurrentSec - 10)}
-                        title="Back 10 seconds"
+                        aria-label="Back 10 seconds"
+                        title="Back 10s"
                       >
-                        -10s
+                        <IconSkipBack size={16} />
                       </button>
                       <button
                         type="button"
-                        className="live-hud-pill is-primary"
+                        className="live-hud-icon-btn is-play-primary"
                         onClick={toggleUploadPlayPause}
+                        aria-label={uploadPlaying ? 'Pause' : 'Play'}
                       >
-                        {uploadPlaying ? 'Pause' : 'Play'}
+                        {uploadPlaying ? <IconPause size={15} /> : <IconPlay size={15} />}
                       </button>
                       <button
                         type="button"
-                        className="live-hud-pill"
+                        className="live-hud-icon-btn"
                         onClick={() => seekUploadedVideo(uploadCurrentSec + 10)}
-                        title="Forward 10 seconds"
+                        aria-label="Forward 10 seconds"
+                        title="Forward 10s"
                       >
-                        +10s
+                        <IconSkipForward size={16} />
                       </button>
                     </div>
 
@@ -4487,182 +4611,39 @@ export default function TennisCoach({
                     <div className="live-playback-controls">
                       <button
                         type="button"
-                        className="live-hud-pill"
+                        className="live-hud-pill is-tabular"
                         onClick={() => {
                           const order: Array<0.25 | 0.5 | 1 | 1.5> = [0.25, 0.5, 1, 1.5];
                           const next = order[(order.indexOf(uploadRate) + 1) % order.length];
                           changeUploadRate(next);
                         }}
-                        title="Change playback speed"
+                        title="Playback speed"
                       >
                         {uploadRate}×
                       </button>
                       <button
                         type="button"
-                        className={`live-hud-pill ${ballTrailEnabled ? 'is-tracking' : ''}`}
-                        onClick={() => setBallTrailEnabled((v) => !v)}
-                        title="Toggle ball path trail"
-                      >
-                        {ballTrailEnabled ? 'Trail ON' : 'Trail OFF'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`live-hud-pill ${showBoxes ? 'is-on' : ''}`}
-                        onClick={() => setShowBoxes((v) => !v)}
-                        title="Toggle ball bounding box overlay"
-                      >
-                        {showBoxes ? 'Box ON' : 'Box OFF'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`live-hud-pill ${editingCorners || hasManualCorners ? 'is-tracking' : ''}`}
-                        onClick={() => setEditingCorners((v) => !v)}
-                        title="Drag the 4 court corners (FL, FR, NR, NL) onto the painted white doubles lines"
-                      >
-                        {editingCorners ? 'Done Corners' : hasManualCorners ? 'Corners ✓' : 'Corners'}
-                      </button>
-                      {hasManualCorners && (
-                        <button
-                          type="button"
-                          className="live-hud-pill"
-                          onClick={() => {
-                            const nextCal = onDeviceJudgeRef.current?.setManualQuad(null);
-                            setHasManualCorners(false);
-                            setEditingCorners(false);
-                            lastRoiSigRef.current = '';
-                            if (nextCal) setCourtCalib(nextCal);
-                          }}
-                          title="Reset court corners back to automatic detection"
-                        >
-                          Auto Quad
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="live-hud-pill"
+                        className={`live-hud-icon-btn ${!uploadMuted ? 'is-on' : ''}`}
                         onClick={toggleUploadMute}
-                        title="Toggle video audio"
+                        aria-label={uploadMuted ? 'Unmute video audio' : 'Mute video audio'}
+                        title={uploadMuted ? 'Video muted' : 'Video audio ON'}
                       >
-                        {uploadMuted ? 'Video Muted' : 'Video Audio'}
+                        {uploadMuted ? <IconVolumeOff size={15} /> : <IconVolumeOn size={15} />}
                       </button>
-                      {(tennisSettings?.advancedVideoTools ?? true) && (() => {
-                        const uploadKey = `upload:${uploadedFile?.name || 'local'}`;
-                        const uploadAnns = loadRallyAnnotations(uploadKey);
-                        void uploadAnnotationEpoch;
-                        return (
-                          <div className="live-adv-anchor">
-                            <button
-                              type="button"
-                              className={`live-hud-pill ${uploadAdvMenuOpen || uploadAnns.length > 0 ? 'is-tracking' : ''}`}
-                              onClick={() => setUploadAdvMenuOpen((v) => !v)}
-                              title="Advanced video tools & human rally corrections"
-                            >
-                              Advanced{uploadAnns.length > 0 ? ` (${uploadAnns.length})` : ''} ▾
-                            </button>
-                            {uploadAdvMenuOpen && (
-                              <div className="live-adv-popover">
-                                <button
-                                  type="button"
-                                  className="live-adv-item"
-                                  onClick={() => {
-                                    setUploadAdvMenuOpen(false);
-                                    videoRef.current?.pause();
-                                    setUploadPlaying(false);
-                                    setUploadAnnotatorOpen(true);
-                                  }}
-                                >
-                                  <span>🎯 Annotate / Fix Rallies</span>
-                                  {uploadAnns.length > 0 && (
-                                    <span className="live-adv-count">{uploadAnns.length}</span>
-                                  )}
-                                </button>
-                                {uploadAnns.length > 0 && (
-                                  <button
-                                    type="button"
-                                    className="live-adv-item"
-                                    onClick={() => {
-                                      setUploadAdvMenuOpen(false);
-                                      downloadAnnotationsJson(
-                                        uploadedFile?.name || 'match.mp4',
-                                        uploadAnns
-                                      );
-                                    }}
-                                  >
-                                    <span>⬇ Export Annotations JSON</span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
                     </div>
                   </>
                 ) : null
               }
               liveHudBottomLeft={
-                <>
+                livePreviewMode === 'hidden' ? (
                   <button
                     type="button"
                     className="live-hud-pill"
-                    onClick={openChallengeReplay}
+                    onClick={() => setLivePreviewMode('thumbnail')}
                   >
-                    Replay
+                    Show Cam
                   </button>
-                  <button
-                    type="button"
-                    className="live-hud-pill"
-                    onClick={() => {
-                      setHubDetailTab('calls');
-                      setSubView('sessions');
-                    }}
-                  >
-                    Faults ({outCount})
-                  </button>
-                  <button
-                    type="button"
-                    className="live-hud-pill"
-                    onClick={() => {
-                      unlockUmpireAudio();
-                      announceUmpireCall({
-                        label: 'OUT',
-                        lineName: 'baseline',
-                        courtSide: 'far',
-                        enabled: true,
-                        includeStopPlayRepeat: true,
-                      });
-                    }}
-                    title="Test loud OUT call"
-                  >
-                    Test OUT
-                  </button>
-                  <button
-                    type="button"
-                    className="live-hud-pill"
-                    onClick={() => {
-                      unlockUmpireAudio();
-                      announceUmpireCall({
-                        label: 'NET',
-                        lineName: 'net',
-                        courtSide: 'net',
-                        enabled: true,
-                        includeStopPlayRepeat: true,
-                      });
-                    }}
-                    title="Test loud NET serve call"
-                  >
-                    Test NET
-                  </button>
-                  {livePreviewMode === 'hidden' && (
-                    <button
-                      type="button"
-                      className="live-hud-pill"
-                      onClick={() => setLivePreviewMode('thumbnail')}
-                    >
-                      Show Cam
-                    </button>
-                  )}
-                </>
+                ) : null
               }
               liveAlertBanner={
                 lastVerdict &&
@@ -4843,10 +4824,10 @@ export default function TennisCoach({
                         <h1 className="tennis-idle-title">Line Judge</h1>
                         <p className="idle-hero-sub">
                           {videoSource === 'camera'
-                            ? 'Full-screen court ball path with live video preview. Silent on IN — calls OUT (both sides), serve FAULT & NET loudly.'
+                            ? 'Automatic line calls and 2D court tracking.'
                             : videoSource === 'upload_video'
-                              ? 'Upload any match video (.mp4, .mov) to watch the game side-by-side with the real-time ball tracker, court map & live RTF.'
-                              : 'Connect a single-court webcam link (SCVCC, IPCamLive, or .m3u8).'}
+                              ? 'Play any match video with real-time ball tracking.'
+                              : 'Connect a live single-court camera stream.'}
                         </p>
                       </div>
 
@@ -5080,7 +5061,7 @@ export default function TennisCoach({
             </div>
           )}
 
-          {!simpleCourtScreen && (
+          {!simpleCourtScreen && liveLineCalls.length > 0 && (
             <OutCallStream
               calls={liveLineCalls}
               liveRecording={recording}
@@ -5148,10 +5129,10 @@ export default function TennisCoach({
             </div>
             <div className="score-stage-tools">
               <button type="button" className="tennis-mini-ctrl" onClick={handleSwapSides}>
-                ⇄ Ends
+                <IconSwap size={14} /> Ends
               </button>
               <button type="button" className="tennis-mini-ctrl" onClick={handleToggleServer}>
-                🎾 Serve
+                <span className="serve-indicator-dot" aria-hidden="true" /> Serve
               </button>
               <button
                 type="button"
@@ -5159,14 +5140,14 @@ export default function TennisCoach({
                 disabled={scoreUndoStack.length === 0}
                 onClick={handleUndoScore}
               >
-                ↩ Undo
+                <IconUndo size={14} /> Undo
               </button>
               <button
                 type="button"
                 className="tennis-mini-ctrl is-reset"
                 onClick={() => setShowResetSheet(true)}
               >
-                ↻ Reset
+                <IconRotateCw size={13} /> Reset
               </button>
             </div>
           </div>
@@ -5179,7 +5160,7 @@ export default function TennisCoach({
             >
               <div className="score-pad-top">
                 <span className="score-pad-name">
-                  {matchScore.server === leftSide ? '🎾 ' : ''}
+                  {matchScore.server === leftSide && <span className="serve-indicator-dot" aria-hidden="true" />}
                   {leftSide === 'me' ? matchScore.meName : matchScore.oppName}
                 </span>
                 <span className="score-pad-sets">
@@ -5196,7 +5177,7 @@ export default function TennisCoach({
                   <strong>{leftSide === 'me' ? ptsDisplay.me : ptsDisplay.opp}</strong>
                 </div>
               </div>
-              <div className="score-pad-cta">+ Tap for Point</div>
+              <div className="score-pad-cta">+ Point</div>
             </button>
 
             <button
@@ -5206,7 +5187,7 @@ export default function TennisCoach({
             >
               <div className="score-pad-top">
                 <span className="score-pad-name">
-                  {matchScore.server === rightSide ? '🎾 ' : ''}
+                  {matchScore.server === rightSide && <span className="serve-indicator-dot" aria-hidden="true" />}
                   {rightSide === 'me' ? matchScore.meName : matchScore.oppName}
                 </span>
                 <span className="score-pad-sets">
@@ -5223,39 +5204,39 @@ export default function TennisCoach({
                   <strong>{rightSide === 'me' ? ptsDisplay.me : ptsDisplay.opp}</strong>
                 </div>
               </div>
-              <div className="score-pad-cta">+ Tap for Point</div>
+              <div className="score-pad-cta">+ Point</div>
             </button>
           </div>
 
           <div className="score-quick-grid">
             <button type="button" className="score-action-tile" onClick={handleAce}>
-              <strong>⚡ Ace</strong>
-              <span>Award server</span>
+              <strong>Ace</strong>
+              <span>Server</span>
             </button>
             <button type="button" className="score-action-tile is-warn" onClick={handleServeFault}>
-              <strong>{matchScore.serveNumber === 1 ? '⚠️ 1st Fault' : '⚠️ Double Fault'}</strong>
-              <span>Calls FAULT! loudly &amp; logs key frame</span>
+              <strong>{matchScore.serveNumber === 1 ? '1st Fault' : 'Double Fault'}</strong>
+              <span>Serve fault</span>
             </button>
             <button
               type="button"
               className="score-action-tile"
               onClick={() => handlePoint('me', 'winner')}
             >
-              <strong>🏆 Winner</strong>
-              <span>{matchScore.meName} point</span>
+              <strong>Winner</strong>
+              <span>{matchScore.meName}</span>
             </button>
             <button
               type="button"
               className="score-action-tile"
               onClick={() => handlePoint('opp', 'error')}
             >
-              <strong>✖ My Error</strong>
-              <span>{matchScore.oppName} point</span>
+              <strong>My Error</strong>
+              <span>{matchScore.oppName}</span>
             </button>
           </div>
 
           <div className="tennis-drills-card">
-            <div className="section-label">📊 Live Match Stats</div>
+            <div className="section-label">Match Stats</div>
             <div className="tennis-metrics-row">
               <div className="tennis-metric-box">
                 <span>1st Serve %</span>
@@ -5305,7 +5286,7 @@ export default function TennisCoach({
             aria-label="Reset Tennis Score or Match"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="tennis-reset-title">↻ Reset Score or Redo Match</div>
+            <div className="tennis-reset-title">Reset Score or Match</div>
             <p className="muted">
               Camera stays recording continuously — pick what you want to reset:
             </p>
