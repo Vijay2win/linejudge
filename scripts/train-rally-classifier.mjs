@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { generateSyntheticRallyExamples } from './synth-tennis-data.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,7 +33,8 @@ const EVAL_CACHE_PATH =
   '/Users/vijay.parthasarathy/.gemini/antigravity-cli/brain/cb87124c-f20e-4345-b760-218dcbece823/scratch/tracknet_eval_cache.json';
 
 const CLASSES = ['rally_out', 'rally_net', 'winner'];
-const REG_GRID = [0.1, 0.15, 0.3, 0.6];
+const REG_GRID = [0.3, 0.6, 1.0, 1.5];
+const SYNTH_WEIGHT_GRID = [0.0, 0.05, 0.12, 0.25];
 
 function mapGtClass(outcome) {
   if (outcome === 'rally_out_long' || outcome === 'rally_out_wide') return 'rally_out';
@@ -50,6 +52,7 @@ function buildBundle() {
         export * from './onDeviceJudge.ts';
         export * from './matchTurnTracker.ts';
         export * from './rallyOutcomeModel.ts';
+        export * as physics from './physics.ts';
       `,
       resolveDir: path.join(REPO_ROOT, 'web', 'src'),
     },
@@ -72,7 +75,12 @@ function fitSoftmaxBalanced(train, D, K, reg) {
     std[j] = Math.sqrt(variance) || 1;
   }
   const classCounts = Array(K).fill(0);
-  for (const ex of train) classCounts[ex.y] += 1;
+  let wSum = 0;
+  for (const ex of train) {
+    const sw = ex.sampleWeight ?? 1;
+    classCounts[ex.y] += sw;
+    wSum += sw;
+  }
 
   const norm = (f) => f.map((v, j) => (v - mean[j]) / std[j]);
   const weights = Array.from({ length: K }, () => Array(D).fill(0));
@@ -84,7 +92,8 @@ function fitSoftmaxBalanced(train, D, K, reg) {
     const gW = Array.from({ length: K }, () => Array(D).fill(0));
     const gB = Array(K).fill(0);
     for (const ex of train) {
-      const cw = train.length / (K * (classCounts[ex.y] || 1));
+      const sw = ex.sampleWeight ?? 1;
+      const cw = sw * (wSum / (K * (classCounts[ex.y] || 1)));
       const x = norm(ex.feats);
       const logits = weights.map((w, k) => bias[k] + w.reduce((s, wj, j) => s + wj * x[j], 0));
       const mx = Math.max(...logits);
@@ -92,9 +101,9 @@ function fitSoftmaxBalanced(train, D, K, reg) {
       const sum = exps.reduce((a, b) => a + b, 0) || 1;
       for (let k = 0; k < K; k += 1) {
         const err = cw * (exps[k] / sum - (k === ex.y ? 1 : 0));
-        gB[k] += err / train.length;
+        gB[k] += err / wSum;
         for (let j = 0; j < D; j += 1) {
-          gW[k][j] += (err * x[j]) / train.length;
+          gW[k][j] += (err * x[j]) / wSum;
         }
       }
     }
@@ -128,6 +137,7 @@ async function main() {
       projectFrameToCourt,
       RallyFeatureCollector,
       RALLY_FEATURE_NAMES,
+      physics,
     } = await import(`file://${bundlePath}`);
 
     const ann = JSON.parse(fs.readFileSync(ANNOTATIONS_PATH, 'utf8'));
@@ -275,36 +285,50 @@ async function main() {
       dataset.push({ id: r.id, label, y: CLASSES.indexOf(label), feats });
     }
 
+    const synthRaw = generateSyntheticRallyExamples({ RallyFeatureCollector, physics, countPerClass: 140 });
+    console.log(`Synthetic (train-only): ${synthRaw.length} episodes (140/class via 3D physics)`);
+
     const D = RALLY_FEATURE_NAMES.length;
     const K = CLASSES.length;
     let bestReg = REG_GRID[0];
+    let bestSynthW = 0.0;
     let bestAcc = -1;
+    let bestMacroRec = -1;
     let bestCm = null;
     let bestCorrect = 0;
 
-    console.log(`\nTraining 3-class in-rally outcome classifier on ${dataset.length} verified rallies (${D} features, LOOCV)...`);
-    for (const reg of REG_GRID) {
-      let correct = 0;
-      const cm = Array.from({ length: K }, () => Array(K).fill(0));
-      for (let i = 0; i < dataset.length; i += 1) {
-        const test = dataset[i];
-        const train = dataset.filter((_, idx) => idx !== i);
-        const model = fitSoftmaxBalanced(train, D, K, reg);
-        const pred = predictOne(model, test.feats);
-        if (pred === test.y) correct += 1;
-        cm[test.y][pred] += 1;
-      }
-      const acc = correct / dataset.length;
-      console.log(`  reg=${reg.toFixed(2)} -> LOOCV: ${correct}/${dataset.length} (${(acc * 100).toFixed(1)}%)`);
-      if (acc > bestAcc) {
-        bestAcc = acc;
-        bestReg = reg;
-        bestCorrect = correct;
-        bestCm = cm;
+    console.log(`\nTraining 3-class in-rally outcome classifier on ${dataset.length} REAL verified rallies (${D} features, real-only LOOCV)...`);
+    for (const synthW of SYNTH_WEIGHT_GRID) {
+      const synthWeighted = synthW > 0 ? synthRaw.map((sx) => ({ ...sx, sampleWeight: synthW })) : [];
+      for (const reg of REG_GRID) {
+        let correct = 0;
+        const cm = Array.from({ length: K }, () => Array(K).fill(0));
+        for (let i = 0; i < dataset.length; i += 1) {
+          const test = dataset[i];
+          const train = [...dataset.filter((_, idx) => idx !== i), ...synthWeighted];
+          const model = fitSoftmaxBalanced(train, D, K, reg);
+          const pred = predictOne(model, test.feats);
+          if (pred === test.y) correct += 1;
+          cm[test.y][pred] += 1;
+        }
+        const acc = correct / dataset.length;
+        const macroRec = CLASSES.reduce((s, _, k) => {
+          const tot = cm[k].reduce((a, b) => a + b, 0) || 1;
+          return s + cm[k][k] / tot;
+        }, 0) / K;
+        console.log(`  synthW=${synthW.toFixed(2)} reg=${reg.toFixed(2)} -> LOOCV: ${correct}/${dataset.length} (${(acc * 100).toFixed(1)}%) | macroRec=${(macroRec * 100).toFixed(1)}%`);
+        if (acc > bestAcc || (acc === bestAcc && macroRec > bestMacroRec)) {
+          bestAcc = acc;
+          bestMacroRec = macroRec;
+          bestReg = reg;
+          bestSynthW = synthW;
+          bestCorrect = correct;
+          bestCm = cm;
+        }
       }
     }
 
-    console.log(`\nBest reg=${bestReg.toFixed(2)}: ${bestCorrect}/${dataset.length} (${(bestAcc * 100).toFixed(1)}%)`);
+    console.log(`\nBest synthW=${bestSynthW.toFixed(2)} reg=${bestReg.toFixed(2)}: ${bestCorrect}/${dataset.length} (${(bestAcc * 100).toFixed(1)}%) macroRec=${(bestMacroRec * 100).toFixed(1)}%`);
     console.log('Confusion matrix (rows=GT, cols=Pred):', CLASSES);
     CLASSES.forEach((cls, i) => {
       const row = bestCm[i];
@@ -312,7 +336,10 @@ async function main() {
       console.log(`  ${cls.padEnd(12)} ${JSON.stringify(row).padEnd(14)} recall=${((row[i] / tot) * 100).toFixed(0)}%`);
     });
 
-    const finalModel = fitSoftmaxBalanced(dataset, D, K, bestReg);
+    const finalTrain = bestSynthW > 0
+      ? [...dataset, ...synthRaw.map((sx) => ({ ...sx, sampleWeight: bestSynthW }))]
+      : dataset;
+    const finalModel = fitSoftmaxBalanced(finalTrain, D, K, bestReg);
     const src = fs.readFileSync(MODEL_TS_PATH, 'utf8');
     const block = [
       '// BEGIN_TRAINED_MODEL_WEIGHTS',

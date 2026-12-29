@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { generateSyntheticWorldExamples } from './synth-tennis-data.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,6 +34,7 @@ function buildBundle() {
       contents: `
         export * from './onDeviceJudge.ts';
         export * from './courtWorldModel.ts';
+        export * as physics from './physics.ts';
       `,
       resolveDir: path.join(REPO_ROOT, 'web', 'src'),
     },
@@ -84,9 +86,14 @@ function trainMlp(train, val, D, H = 16, K = 3, reg = 0.008) {
     std[j] = Math.sqrt(v) || 1;
   }
   const counts = Array(K).fill(0);
-  for (const ex of train) counts[ex.y] += 1;
+  let wTotal = 0;
+  for (const ex of train) {
+    const sw = ex.sampleWeight ?? 1;
+    counts[ex.y] += sw;
+    wTotal += sw;
+  }
   // Mild class balancing preserves probability calibration (avoids 4.8x pre_serve over-prediction)
-  const classW = counts.map((c) => Math.pow(train.length / (K * Math.max(1, c)), 0.35));
+  const classW = counts.map((c) => Math.pow(wTotal / (K * Math.max(1, c)), 0.35));
 
   const rand = seededRand(42);
   const s1 = Math.sqrt(2 / D);
@@ -103,7 +110,7 @@ function trainMlp(train, val, D, H = 16, K = 3, reg = 0.008) {
   const mB2 = Array(K).fill(0), vB2 = Array(K).fill(0);
 
   const normX = (feats) => feats.map((v, j) => Math.max(-6, Math.min(6, (v - mean[j]) / std[j])));
-  const tx = train.map((ex) => ({ x: normX(ex.feats), y: ex.y, cw: classW[ex.y] }));
+  const tx = train.map((ex) => ({ x: normX(ex.feats), y: ex.y, cw: (ex.sampleWeight ?? 1) * classW[ex.y] }));
   const vx = val ? val.map((ex) => ({ x: normX(ex.feats), y: ex.y, cw: classW[ex.y] })) : [];
 
   const forward = (x) => {
@@ -241,6 +248,7 @@ async function main() {
       isPointInActiveCourtVolume,
       CourtWorldModel,
       WORLD_FEATURE_NAMES,
+      physics,
     } = await import(`file://${bundlePath}`);
 
     const ann = JSON.parse(fs.readFileSync(ANNOTATIONS_PATH, 'utf8'));
@@ -352,50 +360,60 @@ async function main() {
     for (const ex of examples) counts[ex.y] += 1;
     console.log(`Dataset: ${examples.length} examples (dead=${counts[0]}, pre_serve=${counts[1]}, in_play=${counts[2]})`);
 
-    // 5-fold chronological block CV with regularization sweep (zero temporal leakage!)
+    const synthRaw = generateSyntheticWorldExamples({ CourtWorldModel, physics, countPerClass: 65 });
+    const synthCounts = [0, 0, 0];
+    for (const sx of synthRaw) synthCounts[sx.y] += 1;
+    console.log(`Synthetic (train-only): ${synthRaw.length} examples (dead=${synthCounts[0]}, pre_serve=${synthCounts[1]}, in_play=${synthCounts[2]})`);
+
+    // 5-fold chronological block CV strictly on REAL examples (zero temporal/synthetic leakage!)
     const D = WORLD_FEATURE_NAMES.length;
     const FOLD_COUNT = 5;
     const names = ['dead', 'pre_serve', 'in_play'];
-    let bestReg = 0.015;
+    let bestReg = 0.005;
+    let bestSynthW = 0.0;
     let bestScore = -1;
     let bestStats = null;
 
-    for (const reg of [0.005, 0.015, 0.04]) {
-      const conf = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-      const binLabels = [];
-      const binScores = [];
-      let correct = 0;
+    for (const synthW of [0.0, 0.12, 0.25, 0.45]) {
+      const synthWeighted = synthW > 0 ? synthRaw.map((sx) => ({ ...sx, sampleWeight: synthW })) : [];
+      for (const reg of [0.005, 0.015, 0.04]) {
+        const conf = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+        const binLabels = [];
+        const binScores = [];
+        let correct = 0;
 
-      for (let f = 0; f < FOLD_COUNT; f += 1) {
-        const i0 = Math.floor((f * examples.length) / FOLD_COUNT);
-        const i1 = Math.floor(((f + 1) * examples.length) / FOLD_COUNT);
-        const val = examples.slice(i0, i1);
-        const train = [...examples.slice(0, i0), ...examples.slice(i1)];
-        const m = trainMlp(train, val, D, 16, 3, reg);
-        for (const ex of val) {
-          const probs = predictProbs(m, ex.feats);
-          const py = probs.indexOf(Math.max(...probs));
-          conf[ex.y][py] += 1;
-          if (py === ex.y) correct += 1;
-          binLabels.push(ex.y === 2 ? 1 : 0);
-          binScores.push(probs[2]);
+        for (let f = 0; f < FOLD_COUNT; f += 1) {
+          const i0 = Math.floor((f * examples.length) / FOLD_COUNT);
+          const i1 = Math.floor(((f + 1) * examples.length) / FOLD_COUNT);
+          const val = examples.slice(i0, i1);
+          const train = [...examples.slice(0, i0), ...examples.slice(i1), ...synthWeighted];
+          const m = trainMlp(train, val, D, 16, 3, reg);
+          for (const ex of val) {
+            const probs = predictProbs(m, ex.feats);
+            const py = probs.indexOf(Math.max(...probs));
+            conf[ex.y][py] += 1;
+            if (py === ex.y) correct += 1;
+            binLabels.push(ex.y === 2 ? 1 : 0);
+            binScores.push(probs[2]);
+          }
         }
-      }
 
-      const cvAcc = correct / Math.max(1, examples.length);
-      const cvAuc = computeAuc(binLabels, binScores);
-      const binCorrect = binLabels.reduce((s, y, i) => s + ((binScores[i] >= 0.5 ? 1 : 0) === y ? 1 : 0), 0);
-      const binAcc = binCorrect / Math.max(1, binLabels.length);
-      console.log(`  reg=${reg.toFixed(3)} -> 3cls=${(cvAcc * 100).toFixed(1)}% | bin=${(binAcc * 100).toFixed(1)}% | AUC=${cvAuc.toFixed(4)}`);
-      if (binAcc + cvAuc > bestScore) {
-        bestScore = binAcc + cvAuc;
-        bestReg = reg;
-        bestStats = { correct, cvAcc, binAcc, cvAuc, conf };
+        const cvAcc = correct / Math.max(1, examples.length);
+        const cvAuc = computeAuc(binLabels, binScores);
+        const binCorrect = binLabels.reduce((s, y, i) => s + ((binScores[i] >= 0.5 ? 1 : 0) === y ? 1 : 0), 0);
+        const binAcc = binCorrect / Math.max(1, binLabels.length);
+        console.log(`  synthW=${synthW.toFixed(2)} reg=${reg.toFixed(3)} -> 3cls=${(cvAcc * 100).toFixed(1)}% | bin=${(binAcc * 100).toFixed(1)}% | AUC=${cvAuc.toFixed(4)}`);
+        if (binAcc + cvAuc > bestScore) {
+          bestScore = binAcc + cvAuc;
+          bestReg = reg;
+          bestSynthW = synthW;
+          bestStats = { correct, cvAcc, binAcc, cvAuc, conf };
+        }
       }
     }
 
     const { correct, cvAcc, binAcc, cvAuc, conf } = bestStats;
-    console.log(`\nBest 5-Fold Chronological Block CV (reg=${bestReg.toFixed(3)}):`);
+    console.log(`\nBest 5-Fold Chronological Block CV (synthW=${bestSynthW.toFixed(2)}, reg=${bestReg.toFixed(3)}):`);
     console.log(`  3-class accuracy : ${correct}/${examples.length} (${(cvAcc * 100).toFixed(1)}%)`);
     console.log(`  IN_PLAY vs DEAD/PRE_SERVE acc : ${(binAcc * 100).toFixed(1)}%  |  ROC-AUC : ${cvAuc.toFixed(4)}`);
     console.log('  Confusion matrix (rows=GT, cols=Pred):', names);
@@ -405,8 +423,11 @@ async function main() {
       console.log(`    ${names[k].padEnd(10)} ${JSON.stringify(conf[k]).padEnd(20)} recall=${rec}%`);
     }
 
-    // Train final full model with winning regularization
-    const finalModel = trainMlp(examples, [], D, 16, 3, bestReg);
+    // Train final full model with winning (synthW, reg)
+    const finalTrain = bestSynthW > 0
+      ? [...examples, ...synthRaw.map((sx) => ({ ...sx, sampleWeight: bestSynthW }))]
+      : examples;
+    const finalModel = trainMlp(finalTrain, [], D, 16, 3, bestReg);
     const weightsObj = {
       mean: finalModel.mean.map(r5),
       std: finalModel.std.map(r5),
@@ -414,7 +435,7 @@ async function main() {
       b1: finalModel.b1.map(r5),
       w2: finalModel.w2.map((r) => r.map(r5)),
       b2: finalModel.b2.map(r5),
-      trainedOn: `56_rallies_15_deadgaps_N${examples.length}`,
+      trainedOn: `56_rallies_15_deadgaps_N${examples.length}_synthW${bestSynthW}`,
       cvAcc: Number(binAcc.toFixed(4)),
       cvAuc: Number(cvAuc.toFixed(4)),
     };
