@@ -114,6 +114,7 @@ import type {
   ArchiveStorageStats,
   RallyTimelineEvent,
   ResolvedStreamResult,
+  StoragePolicy,
   StreamArchiveItem,
   TennisHighlightItem,
   TennisLineCall,
@@ -352,7 +353,12 @@ export default function TennisCoach({
   const [rallyTimelineEvents, setRallyTimelineEvents] = useState<RallyTimelineEvent[]>([]);
   const [rallyStartWallMs, setRallyStartWallMs] = useState<number>(0);
   const rallyStartWallMsRef = useRef<number>(0);
+  const rallyStartVideoSecRef = useRef<number>(0);
   const lastPointEndWallMsRef = useRef<number>(0);
+  const longestRallySecRef = useRef<number>(0);
+  const longestRallyShotsRef = useRef<number>(0);
+  const longestRallyStartSecRef = useRef<number>(0);
+  const fastestShotMphRef = useRef<number>(0);
   const lastTurnPhaseRef = useRef<MatchTurnState['phase']>('ready_to_serve');
   const lastRacketLogAtRef = useRef<number>(0);
   const timelineSeqRef = useRef<number>(0);
@@ -1301,6 +1307,7 @@ export default function TennisCoach({
         if (e.type === 'serve_started') {
           const startMs = Math.max(lastPointEndWallMsRef.current, (e.ts || wallNow) - 400);
           rallyStartWallMsRef.current = startMs;
+          rallyStartVideoSecRef.current = evTimestampSec;
           setRallyStartWallMs(startMs);
           appendTimelineEvent({
             timestampSec: evTimestampSec,
@@ -1327,6 +1334,7 @@ export default function TennisCoach({
           if (prevPhase === 'ready_to_serve' || prevPhase === 'point_over') {
             const startMs = Math.max(lastPointEndWallMsRef.current + 1, wallNow - 7000);
             rallyStartWallMsRef.current = startMs;
+            rallyStartVideoSecRef.current = Math.max(0, evTimestampSec - 3.5);
             setRallyStartWallMs(startMs);
           }
           appendTimelineEvent({
@@ -1398,6 +1406,15 @@ export default function TennisCoach({
           });
         } else if (e.type === 'point_end') {
           lastPointEndWallMsRef.current = wallNow;
+          const rStart = rallyStartWallMsRef.current;
+          const rDurSec = rStart > 0 && wallNow > rStart ? Math.min(180, (wallNow - rStart) / 1000) : 0;
+          if (rDurSec > longestRallySecRef.current) {
+            longestRallySecRef.current = Number(rDurSec.toFixed(1));
+            longestRallyStartSecRef.current = Number(Math.max(0, rallyStartVideoSecRef.current).toFixed(1));
+          }
+          if ((nextTurn.rallyShots || 0) > longestRallyShotsRef.current) {
+            longestRallyShotsRef.current = nextTurn.rallyShots;
+          }
           const endedPtNum = Math.max(1, nextTurn.pointNumber - 1);
           const winText = nextTurn.lastPointWinnerSide
             ? ` Point to ${sideName(nextTurn.lastPointWinnerSide)}.`
@@ -1579,6 +1596,11 @@ export default function TennisCoach({
 
       if (res.bounceEvent) {
         const ev = res.bounceEvent;
+        if (typeof ev.est_speed_mph === 'number' && ev.est_speed_mph >= 20 && ev.est_speed_mph <= 165) {
+          if (ev.est_speed_mph > fastestShotMphRef.current) {
+            fastestShotMphRef.current = Math.round(ev.est_speed_mph);
+          }
+        }
         lastBounceDetectedAtRef.current = wallNow;
         lastActiveBallWallMsRef.current = wallNow;
 
@@ -2767,6 +2789,10 @@ export default function TennisCoach({
           recording_id: arch.recording_id,
           session_id: sid || arch.session_id,
           line_calls: slimCalls,
+          longest_rally_sec: longestRallySecRef.current,
+          longest_rally_shots: longestRallyShotsRef.current,
+          longest_rally_start_sec: longestRallyStartSecRef.current,
+          fastest_shot_mph: fastestShotMphRef.current,
           status: 'pending',
           requested_by: userEmail,
           created_at: serverTimestamp(),
@@ -2800,6 +2826,234 @@ export default function TennisCoach({
     },
     [userEmail, onNotify, refreshSparkArchives]
   );
+
+  const updateSparkStoragePolicy = useCallback(
+    async (patch: Partial<StoragePolicy>) => {
+      if (!bridgeOnline) {
+        onNotify('info', 'Connect DGX Spark to update storage policy.');
+        return;
+      }
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'update_storage_policy',
+          ...patch,
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => { unsub(); resolve(); }, 30_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | { status?: string; result?: { ok?: boolean; storage?: ArchiveStorageStats; freed_bytes?: number } }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.storage) {
+              setArchiveStorage(d.result.storage);
+              const freed = d.result.freed_bytes || 0;
+              onNotify(
+                'success',
+                freed > 0
+                  ? `Storage policy saved · freed ${(freed / (1024 * 1024)).toFixed(1)} MB`
+                  : 'Storage policy saved'
+              );
+            }
+            resolve();
+          });
+        });
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Could not update storage policy');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify]
+  );
+
+  const enforceSparkStorageCap = useCallback(async () => {
+    if (!bridgeOnline) {
+      onNotify('info', 'Connect DGX Spark to enforce storage cap.');
+      return;
+    }
+    try {
+      const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+        kind: 'enforce_storage_cap',
+        status: 'pending',
+        requested_by: userEmail,
+        created_at: serverTimestamp(),
+      });
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => { unsub(); resolve(); }, 30_000);
+        const unsub = onSnapshot(reqRef, (snap) => {
+          const d = snap.data() as
+            | {
+                status?: string;
+                result?: { ok?: boolean; storage?: ArchiveStorageStats; freed_bytes?: number; evicted_items?: unknown[] };
+              }
+            | undefined;
+          if (!d || d.status === 'pending' || d.status === 'processing') return;
+          window.clearTimeout(timer);
+          unsub();
+          if (d.status === 'done' && d.result?.storage) {
+            setArchiveStorage(d.result.storage);
+            const cnt = d.result.evicted_items?.length || 0;
+            const freed = ((d.result.freed_bytes || 0) / (1024 * 1024)).toFixed(1);
+            onNotify(
+              'success',
+              cnt > 0 ? `Cap enforced · evicted ${cnt} item${cnt === 1 ? '' : 's'} (${freed} MB freed)` : 'Within storage cap — nothing evicted'
+            );
+            void refreshSparkArchives();
+          }
+          resolve();
+        });
+      });
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Cap enforcement failed');
+    }
+  }, [bridgeOnline, userEmail, onNotify, refreshSparkArchives]);
+
+  const transcodeArchiveProxy = useCallback(
+    async (opts: { recordingId?: string; allMissing?: boolean }) => {
+      if (!bridgeOnline) {
+        onNotify('info', 'Connect DGX Spark to build model/replay proxies.');
+        return;
+      }
+      onNotify('info', opts.allMissing ? 'Building missing 720p proxies on Spark…' : 'Building 720p proxy on Spark…');
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'transcode_archive_proxy',
+          recording_id: opts.recordingId || '',
+          all_missing: Boolean(opts.allMissing),
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => { unsub(); resolve(); }, 180_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | { status?: string; result?: { ok?: boolean; created?: number; proxy_size_bytes?: number; storage?: ArchiveStorageStats; error?: string } }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok) {
+              if (d.result.storage) setArchiveStorage(d.result.storage);
+              if (opts.allMissing) {
+                onNotify('success', `Built ${d.result.created || 0} replay/model prox${(d.result.created || 0) === 1 ? 'y' : 'ies'} (HQ masters untouched)`);
+              } else {
+                const mb = ((d.result.proxy_size_bytes || 0) / (1024 * 1024)).toFixed(1);
+                onNotify('success', `720p proxy ready (${mb} MB) — HQ master untouched`);
+              }
+              void refreshSparkArchives();
+            } else {
+              onNotify('error', d.result?.error || 'Proxy generation failed');
+            }
+            resolve();
+          });
+        });
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Proxy generation failed');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify, refreshSparkArchives]
+  );
+
+  const harvestTrainingData = useCallback(
+    async (opts: { recordingId?: string; all?: boolean }) => {
+      if (!bridgeOnline) {
+        onNotify('info', 'Connect DGX Spark to harvest training data.');
+        return;
+      }
+      onNotify('info', opts.all ? 'Harvesting training clips & labels from all matches…' : 'Harvesting training data from match…');
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind: 'harvest_training_data',
+          recording_id: opts.recordingId || '',
+          all: Boolean(opts.all),
+          status: 'pending',
+          requested_by: userEmail,
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => { unsub(); resolve(); }, 180_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | {
+                  status?: string;
+                  result?: {
+                    ok?: boolean;
+                    processed?: number;
+                    clip_count?: number;
+                    frame_count?: number;
+                    storage?: ArchiveStorageStats;
+                    error?: string;
+                  };
+                }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result?.ok) {
+              if (d.result.storage) setArchiveStorage(d.result.storage);
+              onNotify(
+                'success',
+                opts.all
+                  ? `Harvested ${d.result.processed || 0} matches into training dataset`
+                  : `Harvested ${d.result.clip_count || 0} clips & ${d.result.frame_count || 0} keyframes`
+              );
+              void refreshSparkArchives();
+            } else {
+              onNotify('error', d.result?.error || 'Training harvest failed');
+            }
+            resolve();
+          });
+        });
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Training harvest failed');
+      }
+    },
+    [bridgeOnline, userEmail, onNotify, refreshSparkArchives]
+  );
+
+  const exportTrainingManifest = useCallback(async () => {
+    if (!bridgeOnline) {
+      onNotify('info', 'Connect DGX Spark to export the training manifest.');
+      return;
+    }
+    try {
+      const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+        kind: 'export_training_manifest',
+        status: 'pending',
+        requested_by: userEmail,
+        created_at: serverTimestamp(),
+      });
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => { unsub(); resolve(); }, 25_000);
+        const unsub = onSnapshot(reqRef, (snap) => {
+          const d = snap.data() as { status?: string; result?: Record<string, unknown> } | undefined;
+          if (!d || d.status === 'pending' || d.status === 'processing') return;
+          window.clearTimeout(timer);
+          unsub();
+          if (d.status === 'done' && d.result?.ok) {
+            const blob = new Blob([JSON.stringify(d.result, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `linejudge_training_manifest_${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            onNotify('success', 'Exported training dataset manifest JSON');
+          } else {
+            onNotify('error', 'Could not export training manifest');
+          }
+          resolve();
+        });
+      });
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Manifest export failed');
+    }
+  }, [bridgeOnline, userEmail, onNotify]);
 
   useEffect(() => {
     if (subView === 'sessions' && bridgeOnline) {
@@ -3100,6 +3354,10 @@ export default function TennisCoach({
           recording_id: rid,
           session_id: targetSid,
           line_calls: slimCalls,
+          longest_rally_sec: longestRallySecRef.current,
+          longest_rally_shots: longestRallyShotsRef.current,
+          longest_rally_start_sec: longestRallyStartSecRef.current,
+          fastest_shot_mph: fastestShotMphRef.current,
           status: 'pending',
           requested_by: userEmail,
           created_at: serverTimestamp(),
@@ -3216,7 +3474,12 @@ export default function TennisCoach({
     setLiveDetectedBounces([]);
     setRallyTimelineEvents([]);
     rallyStartWallMsRef.current = 0;
+    rallyStartVideoSecRef.current = 0;
     lastPointEndWallMsRef.current = 0;
+    longestRallySecRef.current = 0;
+    longestRallyShotsRef.current = 0;
+    longestRallyStartSecRef.current = 0;
+    fastestShotMphRef.current = 0;
     setRallyStartWallMs(0);
     lastTurnPhaseRef.current = 'ready_to_serve';
     sessionIdRef.current = `tennis_${Date.now()}`;
@@ -3399,9 +3662,11 @@ export default function TennisCoach({
         activeArchiveRef.current = info;
         setActiveArchive(info);
       }
+      const targetBps =
+        (tennisSettings?.recordingQuality ?? 'high') === 'balanced' ? 4_000_000 : 8_000_000;
       const mr = mimeType
-        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 })
-        : new MediaRecorder(stream, { videoBitsPerSecond: 4_000_000 });
+        ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: targetBps })
+        : new MediaRecorder(stream, { videoBitsPerSecond: targetBps });
       mr.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           recordedChunksRef.current.push(ev.data);
@@ -3824,7 +4089,12 @@ export default function TennisCoach({
     setLiveDetectedBounces([]);
     setRallyTimelineEvents([]);
     rallyStartWallMsRef.current = 0;
+    rallyStartVideoSecRef.current = 0;
     lastPointEndWallMsRef.current = 0;
+    longestRallySecRef.current = 0;
+    longestRallyShotsRef.current = 0;
+    longestRallyStartSecRef.current = 0;
+    fastestShotMphRef.current = 0;
     setRallyStartWallMs(0);
     lastTurnPhaseRef.current = 'ready_to_serve';
     sessionFramesRef.current = [];
@@ -5481,6 +5751,11 @@ export default function TennisCoach({
             });
           }}
           onUpdateArchive={(arch, patch) => void updateSparkArchive(arch, patch)}
+          onUpdateStoragePolicy={(patch) => void updateSparkStoragePolicy(patch)}
+          onEnforceStorageCap={() => void enforceSparkStorageCap()}
+          onTranscodeProxy={(opts) => void transcodeArchiveProxy(opts)}
+          onHarvestTraining={(opts) => void harvestTrainingData(opts)}
+          onExportTrainingManifest={() => void exportTrainingManifest()}
           advancedVideoTools={tennisSettings?.advancedVideoTools ?? true}
           onDeleteArchive={(arch, delSess) => void deleteSparkArchive(arch, delSess)}
           onDeleteSession={(sess, delArch) => void deleteMatchSession(sess, delArch)}

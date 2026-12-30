@@ -503,3 +503,42 @@ export function IconGoogle({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+export function IconDatabase({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <ellipse cx="12" cy="5.5" rx="7.5" ry="2.8" />
+      <path d="M4.5 5.5v6.5c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8V5.5" />
+      <path d="M4.5 12v6.5c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8V12" />
+    </svg>
+  );
+}
+
+export function IconHardDrive({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M4 14h16l-1.8-8.2A2 2 0 0 0 16.24 4H7.76a2 2 0 0 0-1.96 1.8L4 14Z" />
+      <rect x="4" y="14" width="16" height="5.5" rx="1.8" />
+      <circle cx="8" cy="16.8" r="0.8" fill="currentColor" stroke="none" />
+      <line x1="12" y1="16.8" x2="16.5" y2="16.8" />
+    </svg>
+  );
+}
+
+export function IconFlame({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <path d="M12.2 2.8c.5 3.1-1.9 4.7-2 7.2 1-.6 1.9-1.6 2.2-2.7 2.5 2 3.8 4.4 3.8 7.1a4.2 4.2 0 0 1-8.4 0c0-2.6 1.4-4.7 2.4-6.4.8-1.4 1.6-3.1 2-5.2Z" />
+    </svg>
+  );
+}
+
+export function IconCpu({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size, className)}>
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="1" />
+      <path d="M9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3" />
+    </svg>
+  );
+}

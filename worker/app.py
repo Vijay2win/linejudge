@@ -75,6 +75,7 @@ class LineJudgeWorker:
             host_recordings_dir=os.environ.get(
                 "HOST_RECORDINGS_DIR", "/home/vijay/linejudge-worker/data/recordings"
             ),
+            training_dir=Path(os.environ.get("TENNIS_TRAINING_DIR", str(self.data_dir / "training_harvest"))),
         )
         self.coach = SparkTennisCoach(
             base_url=self.spark_vlm_url,
@@ -127,6 +128,7 @@ class LineJudgeWorker:
                 model = await asyncio.wait_for(self.coach.resolve_model(self._session), timeout=2.5)
             except Exception:
                 pass
+        st = self.archives.storage_stats()
         return web.json_response(
             {
                 "ok": True,
@@ -136,6 +138,8 @@ class LineJudgeWorker:
                 "recent_sessions": len(self.store.list_recent(limit=50, kind="session")),
                 "active_archives": self.archives.active_count,
                 "recordings_dir": self.archives.host_recordings_dir,
+                "storage_cap_gb": st.get("policy", {}).get("max_storage_gb", 200.0),
+                "storage_used_bytes": st.get("total_bytes", 0),
             }
         )
 
@@ -448,6 +452,10 @@ class LineJudgeWorker:
             recording_id=recording_id,
             session_id=session_id,
             line_calls=line_calls,
+            longest_rally_sec=body.get("longest_rally_sec"),
+            longest_rally_shots=body.get("longest_rally_shots"),
+            longest_rally_start_sec=body.get("longest_rally_start_sec"),
+            fastest_shot_mph=body.get("fastest_shot_mph"),
         )
         return web.json_response(res, status=200 if res.get("ok") else 404)
 
@@ -484,6 +492,10 @@ class LineJudgeWorker:
             rally_annotations=body.get("rally_annotations") if isinstance(body.get("rally_annotations"), list) else None,
             analyzed=bool(body["analyzed"]) if "analyzed" in body and body["analyzed"] is not None else None,
             overall_grade=body.get("overall_grade") if "overall_grade" in body else None,
+            longest_rally_sec=body.get("longest_rally_sec") if "longest_rally_sec" in body else None,
+            longest_rally_shots=body.get("longest_rally_shots") if "longest_rally_shots" in body else None,
+            longest_rally_start_sec=body.get("longest_rally_start_sec") if "longest_rally_start_sec" in body else None,
+            fastest_shot_mph=body.get("fastest_shot_mph") if "fastest_shot_mph" in body else None,
         )
         return web.json_response(res, status=200 if res.get("ok") else 404)
 
@@ -579,8 +591,64 @@ class LineJudgeWorker:
             recording_id=str(body.get("recording_id") or "").strip(),
             session_id=str(body.get("session_id") or "").strip(),
             line_calls=line_calls,
+            longest_rally_sec=body.get("longest_rally_sec"),
+            longest_rally_shots=body.get("longest_rally_shots"),
+            longest_rally_start_sec=body.get("longest_rally_start_sec"),
+            fastest_shot_mph=body.get("fastest_shot_mph"),
         )
         return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_storage_status(self, _req: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "storage": self.archives.storage_stats()})
+
+    async def _handle_storage_policy(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        policy = self.archives.update_storage_policy(
+            max_storage_gb=body.get("max_storage_gb") if "max_storage_gb" in body else None,
+            max_training_gb=body.get("max_training_gb") if "max_training_gb" in body else None,
+            auto_transcode_proxy=body.get("auto_transcode_proxy") if "auto_transcode_proxy" in body else None,
+            auto_harvest_training=body.get("auto_harvest_training") if "auto_harvest_training" in body else None,
+            protect_starred=body.get("protect_starred") if "protect_starred" in body else None,
+        )
+        enforced = self.archives.enforce_storage_cap()
+        return web.json_response(
+            {
+                "ok": True,
+                "policy": policy,
+                "evicted_items": enforced.get("evicted_items", []),
+                "freed_bytes": enforced.get("freed_bytes", 0),
+                "storage": enforced.get("storage", self.archives.storage_stats()),
+            }
+        )
+
+    async def _handle_storage_enforce(self, _req: web.Request) -> web.Response:
+        return web.json_response(self.archives.enforce_storage_cap())
+
+    async def _handle_archive_transcode_proxy(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        if bool(body.get("all_missing", False)):
+            res = await self.archives.transcode_missing_proxies()
+            return web.json_response(res)
+        res = await self.archives.transcode_proxy(
+            recording_id=str(body.get("recording_id") or "").strip(),
+            session_id=str(body.get("session_id") or "").strip(),
+            force=bool(body.get("force", False)),
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_training_harvest(self, req: web.Request) -> web.Response:
+        body = await req.json()
+        if bool(body.get("all", False)):
+            res = await self.archives.harvest_all_training_data()
+            return web.json_response(res)
+        res = await self.archives.harvest_training_data(
+            recording_id=str(body.get("recording_id") or "").strip(),
+            session_id=str(body.get("session_id") or "").strip(),
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 404)
+
+    async def _handle_training_manifest(self, _req: web.Request) -> web.Response:
+        return web.json_response(self.archives.get_training_manifest())
 
     async def _handle_archive_prepare_replay(self, req: web.Request) -> web.Response:
         body = await req.json()
@@ -778,6 +846,12 @@ class LineJudgeWorker:
         app.router.add_post("/tennis/archive/update", self._handle_archive_update)
         app.router.add_post("/tennis/archive/analyze", self._handle_archive_analyze)
         app.router.add_get("/tennis/archive/list", self._handle_archive_list)
+        app.router.add_get("/tennis/storage/status", self._handle_storage_status)
+        app.router.add_post("/tennis/storage/policy", self._handle_storage_policy)
+        app.router.add_post("/tennis/storage/enforce", self._handle_storage_enforce)
+        app.router.add_post("/tennis/archive/transcode-proxy", self._handle_archive_transcode_proxy)
+        app.router.add_post("/tennis/training/harvest", self._handle_training_harvest)
+        app.router.add_get("/tennis/training/manifest", self._handle_training_manifest)
         app.router.add_post("/tennis/line-call", self._handle_line_call)
         app.router.add_post("/tennis/analyze-session", self._handle_analyze_session)
         app.router.add_get("/tennis/history", self._handle_history)

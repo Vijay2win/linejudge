@@ -69,12 +69,47 @@ export interface ResolvedStreamResult {
   single_court_note?: string;
 }
 
+export interface StoragePolicy {
+  max_storage_gb: number;
+  max_training_gb: number;
+  auto_transcode_proxy: boolean;
+  auto_harvest_training: boolean;
+  protect_starred: boolean;
+  hard_max_cap_gb: number;
+  updated_at?: string;
+}
+
+export interface TrainingHarvestSummary {
+  harvested_matches: number;
+  total_rallies: number;
+  verified_rallies: number;
+  total_clips: number;
+  total_frames: number;
+  total_line_calls: number;
+  training_bytes: number;
+  longest_rally_sec: number;
+  longest_rally_shots: number;
+  fastest_shot_mph: number;
+  updated_at?: string;
+}
+
 export interface ArchiveStorageStats {
   total_files: number;
   total_bytes: number;
+  masters_bytes?: number;
+  proxies_bytes?: number;
+  training_bytes?: number;
+  other_bytes?: number;
+  cap_bytes?: number;
+  training_cap_bytes?: number;
+  hard_max_cap_gb?: number;
+  used_pct?: number;
+  remaining_bytes?: number;
   disk_free_bytes: number;
   disk_total_bytes: number;
   active_count: number;
+  policy?: StoragePolicy;
+  training_summary?: TrainingHarvestSummary;
 }
 
 export type RallyOutcome =
@@ -157,6 +192,7 @@ export interface StreamArchiveItem {
   ended_at?: string;
   line_call_count?: number;
   starred?: boolean;
+  protected?: boolean;
   notes?: string;
   tags?: string[];
   analyzed?: boolean;
@@ -165,6 +201,18 @@ export interface StreamArchiveItem {
   lowlight_count?: number;
   rally_annotations?: RallyAnnotation[];
   rally_annotation_count?: number;
+  has_proxy?: boolean;
+  proxy_size_bytes?: number;
+  proxy_status?: string;
+  harvested?: boolean;
+  harvest_clip_count?: number;
+  harvest_frame_count?: number;
+  harvest_bytes?: number;
+  harvested_at?: string;
+  longest_rally_sec?: number;
+  longest_rally_shots?: number;
+  longest_rally_start_sec?: number;
+  fastest_shot_mph?: number;
   thumbnail_data_url?: string;
 }
 

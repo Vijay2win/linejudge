@@ -28,6 +28,35 @@ from stream_resolver import validate_public_http_url
 logger = logging.getLogger("linejudge.video_stream")
 
 MAX_VIDEO_CLIP_BYTES = 1_400_000  # ~1.4 MB raw (~1.85 MB b64) safely fast for loopback Qwen4
+HARD_MAX_STORAGE_CAP_GB = 200.0
+DEFAULT_STORAGE_CAP_GB = 200.0
+DEFAULT_TRAINING_CAP_GB = 40.0
+MIN_STORAGE_CAP_GB = 10.0
+MIN_TRAINING_CAP_GB = 2.0
+PROTECTED_RECORDING_IDS = frozenset(
+    {
+        "20261224_164722_tennis_1798130841553",
+        "20261224_165114_tennis_1798131074116",
+        "20261224_193909_tennis_1798141149062",
+    }
+)
+_GIB = 1024 * 1024 * 1024
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    if not path.exists():
+        return 0
+    try:
+        for p in path.rglob("*"):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
 
 
 def has_ffmpeg() -> bool:
@@ -483,8 +512,10 @@ class StreamArchiveManager:
         host_recordings_dir: str = "/home/vijay/linejudge-worker/data/recordings",
         default_max_duration_sec: int = 7200,
         max_concurrent: int = 2,
+        training_dir: Optional[Path] = None,
     ) -> None:
         self.recordings_dir = Path(recordings_dir)
+        self.training_dir = Path(training_dir) if training_dir is not None else self.recordings_dir.parent / "training_harvest"
         self.host_recordings_dir = str(host_recordings_dir).rstrip("/")
         self.default_max_duration_sec = int(default_max_duration_sec)
         self.max_concurrent = max(1, int(max_concurrent))
@@ -492,6 +523,213 @@ class StreamArchiveManager:
         self._upload_active: set[str] = set()
         self._replays: dict[str, dict[str, Any]] = {}
         self._replay_dir = Path(tempfile.gettempdir()) / "linejudge_replays"
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._pipeline_active: set[str] = set()
+        self._policy_path = self.recordings_dir / ".storage_policy.json"
+
+    def get_storage_policy(self) -> dict[str, Any]:
+        defaults = {
+            "max_storage_gb": DEFAULT_STORAGE_CAP_GB,
+            "max_training_gb": DEFAULT_TRAINING_CAP_GB,
+            "auto_transcode_proxy": True,
+            "auto_harvest_training": True,
+            "protect_starred": True,
+            "hard_max_cap_gb": HARD_MAX_STORAGE_CAP_GB,
+        }
+        try:
+            if self._policy_path.exists():
+                raw = json.loads(self._policy_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cap_gb = max(
+                        MIN_STORAGE_CAP_GB,
+                        min(HARD_MAX_STORAGE_CAP_GB, float(raw.get("max_storage_gb", DEFAULT_STORAGE_CAP_GB))),
+                    )
+                    max_tr_allowed = min(100.0, cap_gb * 0.5)
+                    tr_gb = max(
+                        MIN_TRAINING_CAP_GB,
+                        min(max_tr_allowed, float(raw.get("max_training_gb", DEFAULT_TRAINING_CAP_GB))),
+                    )
+                    return {
+                        "max_storage_gb": round(cap_gb, 1),
+                        "max_training_gb": round(tr_gb, 1),
+                        "auto_transcode_proxy": bool(raw.get("auto_transcode_proxy", True)),
+                        "auto_harvest_training": bool(raw.get("auto_harvest_training", True)),
+                        "protect_starred": bool(raw.get("protect_starred", True)),
+                        "hard_max_cap_gb": HARD_MAX_STORAGE_CAP_GB,
+                    }
+        except Exception as exc:
+            logger.debug("Using default storage policy: %s", exc)
+        return defaults
+
+    def update_storage_policy(
+        self,
+        *,
+        max_storage_gb: Optional[float] = None,
+        max_training_gb: Optional[float] = None,
+        auto_transcode_proxy: Optional[bool] = None,
+        auto_harvest_training: Optional[bool] = None,
+        protect_starred: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        cur = self.get_storage_policy()
+        cap_gb = (
+            float(max_storage_gb) if max_storage_gb is not None else float(cur["max_storage_gb"])
+        )
+        cap_gb = max(MIN_STORAGE_CAP_GB, min(HARD_MAX_STORAGE_CAP_GB, cap_gb))
+        max_tr_allowed = min(100.0, cap_gb * 0.5)
+        tr_gb = (
+            float(max_training_gb) if max_training_gb is not None else float(cur["max_training_gb"])
+        )
+        tr_gb = max(MIN_TRAINING_CAP_GB, min(max_tr_allowed, tr_gb))
+        updated = {
+            "max_storage_gb": round(cap_gb, 1),
+            "max_training_gb": round(tr_gb, 1),
+            "auto_transcode_proxy": (
+                bool(auto_transcode_proxy)
+                if auto_transcode_proxy is not None
+                else bool(cur["auto_transcode_proxy"])
+            ),
+            "auto_harvest_training": (
+                bool(auto_harvest_training)
+                if auto_harvest_training is not None
+                else bool(cur["auto_harvest_training"])
+            ),
+            "protect_starred": (
+                bool(protect_starred)
+                if protect_starred is not None
+                else bool(cur["protect_starred"])
+            ),
+            "hard_max_cap_gb": HARD_MAX_STORAGE_CAP_GB,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            self.recordings_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self._policy_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            tmp.replace(self._policy_path)
+        except Exception as exc:
+            logger.warning("Failed persisting storage policy: %s", exc)
+        return updated
+
+    def _schedule_post_save_pipeline(self, recording_id: str, *, include_proxy: bool = True) -> None:
+        rid = _safe_slug(recording_id)
+        if not rid or rid in self._pipeline_active:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        policy = self.get_storage_policy()
+        want_proxy = include_proxy and bool(policy.get("auto_transcode_proxy", True))
+        want_harvest = bool(policy.get("auto_harvest_training", True))
+        if not want_proxy and not want_harvest:
+            return
+
+        async def _runner() -> None:
+            self._pipeline_active.add(rid)
+            try:
+                if want_proxy:
+                    await self.transcode_proxy(recording_id=rid)
+                if want_harvest:
+                    await self.harvest_training_data(recording_id=rid)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Post-save pipeline failed for %s: %s", rid, exc)
+            finally:
+                self._pipeline_active.discard(rid)
+
+        task = loop.create_task(_runner(), name=f"lj_pipeline_{rid[:20]}")
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    @staticmethod
+    def _compute_superlatives(meta: dict[str, Any]) -> dict[str, Any]:
+        longest_rally_sec = float(meta.get("longest_rally_sec", 0.0) or 0.0)
+        longest_rally_shots = int(meta.get("longest_rally_shots", 0) or 0)
+        longest_rally_start_sec = float(meta.get("longest_rally_start_sec", 0.0) or 0.0)
+        fastest_shot_mph = int(round(float(meta.get("fastest_shot_mph", 0) or 0)))
+
+        for r in meta.get("rally_annotations") or []:
+            if not isinstance(r, dict):
+                continue
+            try:
+                s0 = float(r.get("start_sec", 0.0) or 0.0)
+                s1 = float(r.get("end_sec", 0.0) or 0.0)
+                dur = round(max(0.0, s1 - s0), 1)
+                if dur > longest_rally_sec:
+                    longest_rally_sec = dur
+                    longest_rally_start_sec = round(max(0.0, s0), 1)
+                b_cnt = len(r.get("bounces") or [])
+                if b_cnt > longest_rally_shots:
+                    longest_rally_shots = b_cnt
+            except (TypeError, ValueError):
+                continue
+
+        for grp_key in ("line_calls", "highlights"):
+            for item in meta.get(grp_key) or []:
+                if not isinstance(item, dict):
+                    continue
+                spd = item.get("est_speed_mph") if grp_key == "line_calls" else item.get("speed_mph")
+                try:
+                    si = int(round(float(spd or 0)))
+                    if 20 <= si <= 165 and si > fastest_shot_mph:
+                        fastest_shot_mph = si
+                except (TypeError, ValueError):
+                    continue
+
+        return {
+            "longest_rally_sec": round(longest_rally_sec, 1),
+            "longest_rally_shots": int(longest_rally_shots),
+            "longest_rally_start_sec": round(longest_rally_start_sec, 1),
+            "fastest_shot_mph": int(fastest_shot_mph),
+        }
+
+    def _source_video_for_processing(self, rid: str, mp4_path: Path) -> Path:
+        proxy_path = self.recordings_dir / f"{rid}.proxy.mp4"
+        try:
+            if proxy_path.exists() and proxy_path.stat().st_size > 0:
+                return proxy_path
+        except OSError:
+            pass
+        return mp4_path
+
+    def _apply_superlatives_patch(
+        self,
+        meta: dict[str, Any],
+        *,
+        longest_rally_sec: Optional[float] = None,
+        longest_rally_shots: Optional[int] = None,
+        longest_rally_start_sec: Optional[float] = None,
+        fastest_shot_mph: Optional[int] = None,
+    ) -> None:
+        if longest_rally_sec is not None:
+            try:
+                val = round(max(0.0, float(longest_rally_sec)), 1)
+                if val > float(meta.get("longest_rally_sec", 0.0) or 0.0):
+                    meta["longest_rally_sec"] = val
+                    if longest_rally_start_sec is not None:
+                        meta["longest_rally_start_sec"] = round(max(0.0, float(longest_rally_start_sec)), 1)
+            except (TypeError, ValueError):
+                pass
+        elif longest_rally_start_sec is not None and not meta.get("longest_rally_start_sec"):
+            try:
+                meta["longest_rally_start_sec"] = round(max(0.0, float(longest_rally_start_sec)), 1)
+            except (TypeError, ValueError):
+                pass
+        if longest_rally_shots is not None:
+            try:
+                val_i = max(0, int(longest_rally_shots))
+                if val_i > int(meta.get("longest_rally_shots", 0) or 0):
+                    meta["longest_rally_shots"] = val_i
+            except (TypeError, ValueError):
+                pass
+        if fastest_shot_mph is not None:
+            try:
+                val_s = max(0, min(165, int(round(float(fastest_shot_mph)))))
+                if val_s > int(meta.get("fastest_shot_mph", 0) or 0):
+                    meta["fastest_shot_mph"] = val_s
+            except (TypeError, ValueError):
+                pass
 
     @property
     def active_count(self) -> int:
@@ -671,6 +909,10 @@ class StreamArchiveManager:
         recording_id: str = "",
         session_id: str = "",
         line_calls: Optional[list[dict[str, Any]]] = None,
+        longest_rally_sec: Optional[float] = None,
+        longest_rally_shots: Optional[int] = None,
+        longest_rally_start_sec: Optional[float] = None,
+        fastest_shot_mph: Optional[int] = None,
     ) -> dict[str, Any]:
         target_rid = (recording_id or "").strip()
         target_sid = (session_id or "").strip()
@@ -729,6 +971,15 @@ class StreamArchiveManager:
             slim_calls = _summarize_line_calls_for_meta(line_calls)
             meta["line_calls"] = slim_calls
             meta["line_call_count"] = len(slim_calls)
+        self._apply_superlatives_patch(
+            meta,
+            longest_rally_sec=longest_rally_sec,
+            longest_rally_shots=longest_rally_shots,
+            longest_rally_start_sec=longest_rally_start_sec,
+            fastest_shot_mph=fastest_shot_mph,
+        )
+        sup = self._compute_superlatives(meta)
+        meta.update(sup)
         size_bytes = mp4_path.stat().st_size if mp4_path.exists() else int(meta.get("size_bytes", 0) or 0)
         meta["size_bytes"] = size_bytes
         if not meta.get("ended_at"):
@@ -737,10 +988,14 @@ class StreamArchiveManager:
             meta["status"] = "saved" if size_bytes > 0 else "error"
         self._write_meta(meta_path, meta)
 
+        rec_id_out = str(meta.get("recording_id") or target_rid)
+        if size_bytes > 0:
+            self._schedule_post_save_pipeline(rec_id_out, include_proxy=True)
+
         filename = str(meta.get("filename") or mp4_path.name)
         return {
             "ok": True,
-            "recording_id": str(meta.get("recording_id") or target_rid),
+            "recording_id": rec_id_out,
             "session_id": str(meta.get("session_id") or target_sid),
             "filename": filename,
             "host_path": str(meta.get("host_path") or self._host_path(filename)),
@@ -748,9 +1003,14 @@ class StreamArchiveManager:
             "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
             "status": str(meta.get("status") or ("saved" if size_bytes > 0 else "error")),
             "line_call_count": int(meta.get("line_call_count", 0) or 0),
+            **sup,
         }
 
     async def stop_all(self) -> None:
+        for t in list(self._bg_tasks):
+            t.cancel()
+        if self._bg_tasks:
+            await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
         for rid in list(self._active.keys()):
             try:
                 await self.stop(recording_id=rid)
@@ -855,7 +1115,7 @@ class StreamArchiveManager:
         items: list[dict[str, Any]] = []
         thumb_count = 0
         for mp4_path in mp4_files[: max(1, min(200, int(limit)))]:
-            if ".raw." in mp4_path.name:
+            if ".raw." in mp4_path.name or mp4_path.name.endswith(".proxy.mp4"):
                 continue
             stem = mp4_path.stem
             meta_path = self.recordings_dir / f"{stem}.meta.json"
@@ -865,6 +1125,16 @@ class StreamArchiveManager:
             except OSError:
                 size_bytes = int(meta.get("size_bytes", 0) or 0)
             rec_id = str(meta.get("recording_id") or stem)
+            proxy_path = self.recordings_dir / f"{stem}.proxy.mp4"
+            has_proxy = False
+            proxy_size_bytes = 0
+            try:
+                if proxy_path.exists() and proxy_path.stat().st_size > 0:
+                    has_proxy = True
+                    proxy_size_bytes = int(proxy_path.stat().st_size)
+            except OSError:
+                pass
+            sup = self._compute_superlatives(meta)
             is_active = rec_id in self._active or rec_id in self._upload_active
             entry: dict[str, Any] = {
                 "recording_id": rec_id,
@@ -882,6 +1152,7 @@ class StreamArchiveManager:
                 "ended_at": str(meta.get("ended_at") or ""),
                 "line_call_count": int(meta.get("line_call_count", len(meta.get("line_calls") or [])) or 0),
                 "starred": bool(meta.get("starred", False)),
+                "protected": rec_id in PROTECTED_RECORDING_IDS,
                 "notes": str(meta.get("notes") or ""),
                 "tags": list(meta.get("tags") or []) if isinstance(meta.get("tags"), list) else [],
                 "analyzed": bool(meta.get("analyzed", False)),
@@ -890,6 +1161,15 @@ class StreamArchiveManager:
                 "lowlight_count": int(meta.get("lowlight_count", len(meta.get("lowlights") or [])) or 0),
                 "rally_annotations": list(meta.get("rally_annotations") or []) if isinstance(meta.get("rally_annotations"), list) else [],
                 "rally_annotation_count": int(meta.get("rally_annotation_count", len(meta.get("rally_annotations") or [])) or 0),
+                "has_proxy": has_proxy,
+                "proxy_size_bytes": proxy_size_bytes,
+                "proxy_status": "ready" if has_proxy else str(meta.get("proxy_status") or "none"),
+                "harvested": bool(meta.get("harvested", False)) and (self.training_dir / rec_id / "manifest.json").exists(),
+                "harvest_clip_count": int(meta.get("harvest_clip_count", 0) or 0),
+                "harvest_frame_count": int(meta.get("harvest_frame_count", 0) or 0),
+                "harvest_bytes": int(meta.get("harvest_bytes", 0) or 0),
+                "harvested_at": str(meta.get("harvested_at") or ""),
+                **sup,
             }
             if not is_active and thumb_count < 16:
                 thumb_bytes = self._ensure_thumbnail_bytes(mp4_path)
@@ -900,19 +1180,145 @@ class StreamArchiveManager:
             items.append(entry)
         return items
 
+    def _read_training_summary(self) -> dict[str, Any]:
+        summary_path = self.training_dir / "summary.json"
+        if summary_path.exists():
+            try:
+                data = json.loads(summary_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {
+            "harvested_matches": 0,
+            "total_rallies": 0,
+            "verified_rallies": 0,
+            "total_clips": 0,
+            "total_frames": 0,
+            "total_line_calls": 0,
+            "training_bytes": _dir_size_bytes(self.training_dir),
+            "longest_rally_sec": 0.0,
+            "longest_rally_shots": 0,
+            "fastest_shot_mph": 0,
+            "updated_at": "",
+        }
+
+    def _rebuild_training_index(self) -> dict[str, Any]:
+        self.training_dir.mkdir(parents=True, exist_ok=True)
+        manifests: list[dict[str, Any]] = []
+        for mf in sorted(self.training_dir.glob("*/manifest.json")):
+            try:
+                data = json.loads(mf.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    manifests.append(data)
+            except Exception:
+                continue
+
+        index_path = self.training_dir / "dataset_index.jsonl"
+        tmp_idx = index_path.with_suffix(".jsonl.tmp")
+        lines = [json.dumps(m, ensure_ascii=False) for m in manifests]
+        tmp_idx.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        tmp_idx.replace(index_path)
+
+        total_rallies = 0
+        verified_rallies = 0
+        total_clips = 0
+        total_frames = 0
+        total_calls = 0
+        longest_rally_sec = 0.0
+        longest_rally_shots = 0
+        fastest_shot_mph = 0
+        for m in manifests:
+            rallies = m.get("rally_annotations") or []
+            total_rallies += len(rallies)
+            verified_rallies += sum(1 for r in rallies if isinstance(r, dict) and r.get("verified"))
+            total_clips += len(m.get("clips") or [])
+            total_frames += len(m.get("frames") or [])
+            total_calls += len(m.get("line_calls") or [])
+            sup = m.get("superlatives") or {}
+            longest_rally_sec = max(longest_rally_sec, float(sup.get("longest_rally_sec", 0.0) or 0.0))
+            longest_rally_shots = max(longest_rally_shots, int(sup.get("longest_rally_shots", 0) or 0))
+            fastest_shot_mph = max(fastest_shot_mph, int(sup.get("fastest_shot_mph", 0) or 0))
+
+        summary = {
+            "harvested_matches": len(manifests),
+            "total_rallies": total_rallies,
+            "verified_rallies": verified_rallies,
+            "total_clips": total_clips,
+            "total_frames": total_frames,
+            "total_line_calls": total_calls,
+            "training_bytes": _dir_size_bytes(self.training_dir),
+            "longest_rally_sec": round(longest_rally_sec, 1),
+            "longest_rally_shots": longest_rally_shots,
+            "fastest_shot_mph": fastest_shot_mph,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        tmp_sum = (self.training_dir / "summary.json").with_suffix(".json.tmp")
+        tmp_sum.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        tmp_sum.replace(self.training_dir / "summary.json")
+        return summary
+
+    def get_training_manifest(self) -> dict[str, Any]:
+        summary = self._rebuild_training_index()
+        items: list[dict[str, Any]] = []
+        if self.training_dir.exists():
+            for mf in sorted(self.training_dir.glob("*/manifest.json"), reverse=True):
+                try:
+                    data = json.loads(mf.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        items.append(
+                            {
+                                "recording_id": data.get("recording_id", ""),
+                                "session_id": data.get("session_id", ""),
+                                "title": data.get("title", ""),
+                                "court_mode": data.get("court_mode", ""),
+                                "source_kind": data.get("source_kind", ""),
+                                "duration_sec": data.get("duration_sec", 0),
+                                "harvested_at": data.get("harvested_at", ""),
+                                "superlatives": data.get("superlatives", {}),
+                                "rally_count": len(data.get("rally_annotations") or []),
+                                "line_call_count": len(data.get("line_calls") or []),
+                                "clip_count": len(data.get("clips") or []),
+                                "frame_count": len(data.get("frames") or []),
+                                "harvest_bytes": data.get("harvest_bytes", 0),
+                            }
+                        )
+                except Exception:
+                    continue
+        return {
+            "ok": True,
+            "training_dir": str(self.training_dir),
+            "summary": summary,
+            "items": items[:100],
+        }
+
     def storage_stats(self) -> dict[str, Any]:
-        """Compute total archive count, bytes used on Spark, and host filesystem free space."""
+        """Compute unified 200 GB capped storage stats across masters, proxies, and training data."""
         self.recordings_dir.mkdir(parents=True, exist_ok=True)
+        policy = self.get_storage_policy()
         total_files = 0
-        total_bytes = 0
-        for p in self.recordings_dir.glob("*.mp4"):
-            if ".raw." in p.name:
+        masters_bytes = 0
+        proxies_bytes = 0
+        other_bytes = 0
+        for p in self.recordings_dir.iterdir():
+            if not p.is_file() or p.name.startswith("."):
                 continue
             try:
-                total_bytes += p.stat().st_size
-                total_files += 1
+                sz = p.stat().st_size
             except OSError:
                 continue
+            if p.name.endswith(".proxy.mp4"):
+                proxies_bytes += sz
+            elif p.name.endswith(".mp4") and ".raw." not in p.name:
+                masters_bytes += sz
+                total_files += 1
+            else:
+                other_bytes += sz
+        training_bytes = _dir_size_bytes(self.training_dir)
+        total_bytes = masters_bytes + proxies_bytes + training_bytes + other_bytes
+        cap_bytes = int(round(float(policy["max_storage_gb"]) * _GIB))
+        training_cap_bytes = int(round(float(policy["max_training_gb"]) * _GIB))
+        used_pct = round(min(100.0, (total_bytes / cap_bytes) * 100.0), 2) if cap_bytes > 0 else 0.0
         disk_free = 0
         disk_total = 0
         try:
@@ -924,9 +1330,449 @@ class StreamArchiveManager:
         return {
             "total_files": total_files,
             "total_bytes": total_bytes,
+            "masters_bytes": masters_bytes,
+            "proxies_bytes": proxies_bytes,
+            "training_bytes": training_bytes,
+            "other_bytes": other_bytes,
+            "cap_bytes": cap_bytes,
+            "training_cap_bytes": training_cap_bytes,
+            "hard_max_cap_gb": HARD_MAX_STORAGE_CAP_GB,
+            "used_pct": used_pct,
+            "remaining_bytes": max(0, cap_bytes - total_bytes),
             "disk_free_bytes": disk_free,
             "disk_total_bytes": disk_total,
             "active_count": self.active_count,
+            "policy": policy,
+            "training_summary": self._read_training_summary(),
+        }
+
+    def enforce_storage_cap(self) -> dict[str, Any]:
+        """Enforce the unified <=200 GB storage cap with least-destructive LRU eviction."""
+        self._cleanup_expired_replays()
+        policy = self.get_storage_policy()
+        cap_bytes = int(round(float(policy["max_storage_gb"]) * _GIB))
+        training_cap_bytes = int(round(float(policy["max_training_gb"]) * _GIB))
+        protect_starred = bool(policy.get("protect_starred", True))
+        stats = self.storage_stats()
+        evicted: list[dict[str, Any]] = []
+        freed_bytes = 0
+
+        # Priority 1: trim oldest harvested training folders if over training cap OR total cap
+        if self.training_dir.exists() and (
+            stats["training_bytes"] > training_cap_bytes or stats["total_bytes"] > cap_bytes
+        ):
+            folders = [
+                d
+                for d in self.training_dir.iterdir()
+                if d.is_dir() and d.name not in self._pipeline_active
+            ]
+            folders.sort(key=lambda d: d.stat().st_mtime if d.exists() else 0.0)
+            for folder in folders:
+                if stats["training_bytes"] <= training_cap_bytes and stats["total_bytes"] <= cap_bytes:
+                    break
+                sz = _dir_size_bytes(folder)
+                try:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    freed_bytes += sz
+                    stats["training_bytes"] = max(0, stats["training_bytes"] - sz)
+                    stats["total_bytes"] = max(0, stats["total_bytes"] - sz)
+                    meta_p = self.recordings_dir / f"{folder.name}.meta.json"
+                    if meta_p.exists():
+                        meta = self._read_meta(meta_p)
+                        meta["harvested"] = False
+                        meta["harvest_bytes"] = 0
+                        meta["harvest_clip_count"] = 0
+                        meta["harvest_frame_count"] = 0
+                        self._write_meta(meta_p, meta)
+                    evicted.append({"kind": "training_harvest", "recording_id": folder.name, "freed_bytes": sz})
+                except OSError:
+                    continue
+            self._rebuild_training_index()
+
+        # Priority 2: remove oldest non-starred lower-quality proxies if still over total cap
+        if stats["total_bytes"] > cap_bytes:
+            proxies = sorted(
+                self.recordings_dir.glob("*.proxy.mp4"),
+                key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+            )
+            for pp in proxies:
+                if stats["total_bytes"] <= cap_bytes:
+                    break
+                rid = pp.name[: -len(".proxy.mp4")]
+                if rid in self._active or rid in self._upload_active or rid in self._pipeline_active:
+                    continue
+                meta_p = self.recordings_dir / f"{rid}.meta.json"
+                meta = self._read_meta(meta_p)
+                if protect_starred and bool(meta.get("starred", False)):
+                    continue
+                try:
+                    sz = pp.stat().st_size
+                    pp.unlink()
+                    freed_bytes += sz
+                    stats["total_bytes"] = max(0, stats["total_bytes"] - sz)
+                    if meta_p.exists():
+                        meta["proxy_status"] = "evicted"
+                        meta["proxy_size_bytes"] = 0
+                        self._write_meta(meta_p, meta)
+                    evicted.append({"kind": "proxy", "recording_id": rid, "freed_bytes": sz})
+                except OSError:
+                    continue
+
+        # Priority 3: evict oldest non-active, non-starred, non-protected master recordings
+        if stats["total_bytes"] > cap_bytes:
+            masters = [
+                p
+                for p in self.recordings_dir.glob("*.mp4")
+                if ".raw." not in p.name and not p.name.endswith(".proxy.mp4")
+            ]
+            masters.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0)
+            for mp in masters:
+                if stats["total_bytes"] <= cap_bytes:
+                    break
+                rid = mp.stem
+                if (
+                    rid in PROTECTED_RECORDING_IDS
+                    or rid in self._active
+                    or rid in self._upload_active
+                    or rid in self._pipeline_active
+                ):
+                    continue
+                meta_p = self.recordings_dir / f"{rid}.meta.json"
+                meta = self._read_meta(meta_p)
+                if protect_starred and bool(meta.get("starred", False)):
+                    continue
+                sz = 0
+                for target in (mp, mp.with_suffix(".thumb.jpg"), self.recordings_dir / f"{rid}.proxy.mp4", meta_p):
+                    try:
+                        if target.exists():
+                            sz += target.stat().st_size
+                            target.unlink()
+                    except OSError:
+                        continue
+                tr_dir = self.training_dir / rid
+                if tr_dir.exists():
+                    sz += _dir_size_bytes(tr_dir)
+                    shutil.rmtree(tr_dir, ignore_errors=True)
+                freed_bytes += sz
+                stats["total_bytes"] = max(0, stats["total_bytes"] - sz)
+                evicted.append({"kind": "master", "recording_id": rid, "freed_bytes": sz})
+
+        final_stats = self.storage_stats()
+        return {
+            "ok": True,
+            "evicted_items": evicted,
+            "freed_bytes": freed_bytes,
+            "storage": final_stats,
+        }
+
+    async def transcode_proxy(
+        self, *, recording_id: str = "", session_id: str = "", force: bool = False
+    ) -> dict[str, Any]:
+        """Generate a lightweight 720p CRF 25 faststart proxy MP4 for replay & ML models while keeping HQ master."""
+        rid, mp4_p, meta_p, meta = self._resolve_meta_and_mp4(recording_id, session_id)
+        if not rid or mp4_p is None or not mp4_p.exists() or mp4_p.stat().st_size == 0:
+            return {"ok": False, "error": "Master MP4 not found"}
+        if not has_ffmpeg():
+            return {"ok": False, "error": "ffmpeg is unavailable"}
+        proxy_path = self.recordings_dir / f"{rid}.proxy.mp4"
+        if proxy_path.exists() and proxy_path.stat().st_size > 0 and not force:
+            return {
+                "ok": True,
+                "recording_id": rid,
+                "proxy_filename": proxy_path.name,
+                "proxy_size_bytes": proxy_path.stat().st_size,
+                "status": "ready",
+                "skipped": True,
+            }
+        tmp_path = self.recordings_dir / f"{rid}.proxy.mp4.tmp"
+        rc, err = await _run_ffmpeg(
+            [
+                "-y",
+                "-i",
+                str(mp4_p),
+                "-vf",
+                "scale='min(1280,iw)':-2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "25",
+                "-maxrate",
+                "1800k",
+                "-bufsize",
+                "3600k",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-an",
+                str(tmp_path),
+            ],
+            timeout_sec=240.0,
+        )
+        if rc != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if meta_p is not None:
+                meta["proxy_status"] = "error"
+                self._write_meta(meta_p, meta)
+            return {
+                "ok": False,
+                "recording_id": rid,
+                "error": (err or b"").decode("utf-8", "ignore")[-200:] or "Proxy transcode failed",
+            }
+        tmp_path.replace(proxy_path)
+        psz = int(proxy_path.stat().st_size)
+        if meta_p is not None:
+            meta["proxy_filename"] = proxy_path.name
+            meta["proxy_size_bytes"] = psz
+            meta["proxy_status"] = "ready"
+            meta["proxy_created_at"] = datetime.now(timezone.utc).isoformat()
+            self._write_meta(meta_p, meta)
+        self.enforce_storage_cap()
+        return {
+            "ok": True,
+            "recording_id": rid,
+            "proxy_filename": proxy_path.name,
+            "proxy_size_bytes": psz,
+            "status": "ready",
+            "storage": self.storage_stats(),
+        }
+
+    async def transcode_missing_proxies(self) -> dict[str, Any]:
+        results: list[dict[str, Any]] = []
+        created = 0
+        for item in self.list_archives(limit=100):
+            if item.get("active") or item.get("has_proxy"):
+                continue
+            r = await self.transcode_proxy(recording_id=str(item["recording_id"]))
+            results.append({"recording_id": item["recording_id"], "ok": bool(r.get("ok"))})
+            if r.get("ok") and not r.get("skipped"):
+                created += 1
+        return {
+            "ok": True,
+            "created": created,
+            "processed": len(results),
+            "results": results,
+            "storage": self.storage_stats(),
+        }
+
+    async def harvest_training_data(
+        self, *, recording_id: str = "", session_id: str = ""
+    ) -> dict[str, Any]:
+        """Extract reusable training manifest, compact rally clips, and bounce keyframes for a match."""
+        rid, mp4_p, meta_p, meta = self._resolve_meta_and_mp4(recording_id, session_id)
+        if not rid or meta_p is None:
+            return {"ok": False, "error": "Recording not found"}
+
+        out_dir = self.training_dir / rid
+        clips_dir = out_dir / "clips"
+        frames_dir = out_dir / "frames"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        frames_dir.mkdir(parents=True, exist_ok=True)
+
+        sup = self._compute_superlatives(meta)
+        meta.update(sup)
+        rallies = list(meta.get("rally_annotations") or []) if isinstance(meta.get("rally_annotations"), list) else []
+        line_calls = list(meta.get("line_calls") or []) if isinstance(meta.get("line_calls"), list) else []
+        highlights = list(meta.get("highlights") or []) if isinstance(meta.get("highlights"), list) else []
+        src_video = self._source_video_for_processing(rid, mp4_p) if mp4_p is not None else None
+
+        clip_records: list[dict[str, Any]] = []
+        frame_records: list[dict[str, Any]] = []
+
+        if src_video is not None and src_video.exists() and src_video.stat().st_size > 0 and has_ffmpeg():
+            # Build clip windows from annotated rallies first, else line calls / highlights
+            windows: list[tuple[float, float, str]] = []
+            for r in rallies[:16]:
+                if isinstance(r, dict):
+                    s0 = max(0.0, float(r.get("start_sec", 0.0) or 0.0))
+                    s1 = float(r.get("end_sec", 0.0) or 0.0)
+                    if s1 > s0 + 0.5:
+                        windows.append((s0, min(s1, s0 + 30.0), str(r.get("outcome") or "rally")))
+            if not windows:
+                seen_ts: list[float] = []
+                for item in (line_calls + highlights)[:40]:
+                    if not isinstance(item, dict):
+                        continue
+                    t = item.get("timestamp_sec")
+                    if not isinstance(t, (int, float)) or t < 0:
+                        continue
+                    tv = float(t)
+                    if any(abs(tv - prev) < 4.0 for prev in seen_ts):
+                        continue
+                    seen_ts.append(tv)
+                    lbl = str(item.get("call_label") or item.get("verdict") or item.get("shot_type") or "event").lower()
+                    windows.append((max(0.0, tv - 3.5), tv + 3.5, lbl))
+                    if len(windows) >= 12:
+                        break
+
+            for idx, (s0, s1, lbl) in enumerate(windows[:16]):
+                cname = f"clip_{idx:02d}_{_safe_slug(lbl)[:16]}.mp4"
+                cpath = clips_dir / cname
+                dur = max(0.8, s1 - s0)
+                rc, _err = await _run_ffmpeg(
+                    [
+                        "-y",
+                        "-ss",
+                        f"{s0:.2f}",
+                        "-i",
+                        str(src_video),
+                        "-t",
+                        f"{dur:.2f}",
+                        "-vf",
+                        "scale='min(1280,iw)':-2",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "24",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                        "-an",
+                        str(cpath),
+                    ],
+                    timeout_sec=45.0,
+                )
+                if rc == 0 and cpath.exists() and cpath.stat().st_size > 500:
+                    clip_records.append(
+                        {
+                            "file": f"clips/{cname}",
+                            "start_sec": round(s0, 1),
+                            "end_sec": round(s1, 1),
+                            "label": lbl,
+                            "size_bytes": int(cpath.stat().st_size),
+                        }
+                    )
+
+            # Extract up to 24 keyframes from line calls and rally bounce timestamps
+            frame_pts: list[tuple[float, str]] = []
+            for c in line_calls[:24]:
+                if isinstance(c, dict) and isinstance(c.get("timestamp_sec"), (int, float)):
+                    tv = max(0.0, float(c["timestamp_sec"]))
+                    if all(abs(tv - p[0]) >= 0.4 for p in frame_pts):
+                        lbl = str(c.get("call_label") or c.get("verdict") or "call").upper()
+                        frame_pts.append((tv, lbl))
+            for r in rallies[:24]:
+                if isinstance(r, dict):
+                    for b in (r.get("bounces") or [])[:4]:
+                        if isinstance(b, dict) and isinstance(b.get("ts_sec"), (int, float)):
+                            tv = max(0.0, float(b["ts_sec"]))
+                            if all(abs(tv - p[0]) >= 0.4 for p in frame_pts):
+                                frame_pts.append((tv, str(b.get("call") or "IN").upper()))
+                        if len(frame_pts) >= 24:
+                            break
+                if len(frame_pts) >= 24:
+                    break
+
+            for idx, (tv, lbl) in enumerate(sorted(frame_pts)[:24]):
+                fname = f"frame_{idx:02d}_{_safe_slug(lbl)[:10]}.jpg"
+                fpath = frames_dir / fname
+                rc, _err = await _run_ffmpeg(
+                    [
+                        "-y",
+                        "-ss",
+                        f"{tv:.2f}",
+                        "-i",
+                        str(src_video),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale='min(860,iw)':-2",
+                        "-q:v",
+                        "4",
+                        str(fpath),
+                    ],
+                    timeout_sec=15.0,
+                )
+                if rc == 0 and fpath.exists() and fpath.stat().st_size > 200:
+                    frame_records.append(
+                        {
+                            "file": f"frames/{fname}",
+                            "timestamp_sec": round(tv, 1),
+                            "label": lbl,
+                            "size_bytes": int(fpath.stat().st_size),
+                        }
+                    )
+
+        harvested_at = datetime.now(timezone.utc).isoformat()
+        manifest = {
+            "recording_id": rid,
+            "session_id": str(meta.get("session_id") or rid),
+            "title": str(meta.get("title") or ""),
+            "court_mode": str(meta.get("court_mode") or "doubles"),
+            "source_kind": str(meta.get("source_kind") or "remote_stream"),
+            "duration_sec": float(meta.get("duration_sec", 0.0) or 0.0),
+            "master_path": str(meta.get("host_path") or (self._host_path(mp4_p.name) if mp4_p else "")),
+            "proxy_path": (
+                self._host_path(f"{rid}.proxy.mp4")
+                if (self.recordings_dir / f"{rid}.proxy.mp4").exists()
+                else ""
+            ),
+            "superlatives": sup,
+            "rally_annotations": rallies,
+            "line_calls": line_calls,
+            "clips": clip_records,
+            "frames": frame_records,
+            "harvested_at": harvested_at,
+        }
+        manifest_path = out_dir / "manifest.json"
+        tmp_mf = manifest_path.with_suffix(".json.tmp")
+        tmp_mf.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_mf.replace(manifest_path)
+
+        harvest_bytes = _dir_size_bytes(out_dir)
+        manifest["harvest_bytes"] = harvest_bytes
+        tmp_mf.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_mf.replace(manifest_path)
+
+        meta["harvested"] = True
+        meta["harvest_clip_count"] = len(clip_records)
+        meta["harvest_frame_count"] = len(frame_records)
+        meta["harvest_bytes"] = harvest_bytes
+        meta["harvested_at"] = harvested_at
+        self._write_meta(meta_p, meta)
+
+        summary = self._rebuild_training_index()
+        self.enforce_storage_cap()
+        return {
+            "ok": True,
+            "recording_id": rid,
+            "clip_count": len(clip_records),
+            "frame_count": len(frame_records),
+            "harvest_bytes": harvest_bytes,
+            "superlatives": sup,
+            "summary": summary,
+            "storage": self.storage_stats(),
+        }
+
+    async def harvest_all_training_data(self) -> dict[str, Any]:
+        results: list[dict[str, Any]] = []
+        for item in self.list_archives(limit=100):
+            if item.get("active"):
+                continue
+            r = await self.harvest_training_data(recording_id=str(item["recording_id"]))
+            results.append(
+                {
+                    "recording_id": item["recording_id"],
+                    "ok": bool(r.get("ok")),
+                    "clip_count": int(r.get("clip_count", 0) or 0),
+                    "frame_count": int(r.get("frame_count", 0) or 0),
+                }
+            )
+        summary = self._rebuild_training_index()
+        return {
+            "ok": True,
+            "processed": len(results),
+            "results": results,
+            "summary": summary,
+            "storage": self.storage_stats(),
         }
 
     def _resolve_meta_and_mp4(
@@ -1067,8 +1913,12 @@ class StreamArchiveManager:
         rally_annotations: Optional[list[dict[str, Any]]] = None,
         analyzed: Optional[bool] = None,
         overall_grade: Optional[str] = None,
+        longest_rally_sec: Optional[float] = None,
+        longest_rally_shots: Optional[int] = None,
+        longest_rally_start_sec: Optional[float] = None,
+        fastest_shot_mph: Optional[int] = None,
     ) -> dict[str, Any]:
-        """Update archive metadata sidecar (rename, star, notes, tags, highlights, analysis state)."""
+        """Update archive metadata sidecar (rename, star, notes, tags, highlights, superlatives, analysis state)."""
         rid, mp4_p, meta_p, meta = self._resolve_meta_and_mp4(recording_id, session_id)
         if not rid or meta_p is None:
             return {"ok": False, "error": "Recording not found"}
@@ -1099,12 +1949,23 @@ class StreamArchiveManager:
             meta["analyzed"] = bool(analyzed)
         if overall_grade is not None:
             meta["overall_grade"] = str(overall_grade).strip()[:8]
+        self._apply_superlatives_patch(
+            meta,
+            longest_rally_sec=longest_rally_sec,
+            longest_rally_shots=longest_rally_shots,
+            longest_rally_start_sec=longest_rally_start_sec,
+            fastest_shot_mph=fastest_shot_mph,
+        )
+        meta.update(self._compute_superlatives(meta))
 
         meta.setdefault("recording_id", rid)
         if mp4_p is not None:
-            meta.setdefault("filename", mp4_p.name)
+            meta.setdefault("filename", mp4_path.name if (mp4_path := mp4_p) else "")
             meta.setdefault("host_path", self._host_path(mp4_p.name))
         self._write_meta(meta_p, meta)
+
+        if rally_annotations is not None:
+            self._schedule_post_save_pipeline(rid, include_proxy=False)
 
         updated = next((a for a in self.list_archives(limit=100) if a["recording_id"] == rid), None)
         return {"ok": True, "recording_id": rid, "archive": updated or meta}
@@ -1136,6 +1997,7 @@ class StreamArchiveManager:
         if mp4_p is not None:
             targets.append(mp4_p)
             targets.append(mp4_p.with_suffix(".thumb.jpg"))
+            targets.append(self.recordings_dir / f"{rid}.proxy.mp4")
         if meta_p is not None:
             targets.append(meta_p)
         if self.recordings_dir.exists():
@@ -1147,6 +2009,15 @@ class StreamArchiveManager:
                     p.unlink()
             except OSError as exc:
                 logger.warning("Failed deleting %s: %s", p, exc)
+
+        tr_dir = self.training_dir / rid
+        if tr_dir.exists():
+            try:
+                freed_bytes += _dir_size_bytes(tr_dir)
+                shutil.rmtree(tr_dir, ignore_errors=True)
+                self._rebuild_training_index()
+            except OSError:
+                pass
 
         # Clean up any prepared replay temp files referencing this recording
         for tid, entry in list(self._replays.items()):
@@ -1176,6 +2047,7 @@ class StreamArchiveManager:
             raise ValueError("Saved MP4 archive not found on Spark")
         if not has_ffmpeg():
             raise RuntimeError("ffmpeg is not installed in linejudge-worker container")
+        mp4_p = self._source_video_for_processing(rid, mp4_p)
 
         dur = float(meta.get("duration_sec", 0.0) or 0.0)
         if shutil.which("ffprobe"):
@@ -1341,6 +2213,10 @@ class StreamArchiveManager:
         recording_id: str = "",
         session_id: str = "",
         line_calls: Optional[list[dict[str, Any]]] = None,
+        longest_rally_sec: Optional[float] = None,
+        longest_rally_shots: Optional[int] = None,
+        longest_rally_start_sec: Optional[float] = None,
+        fastest_shot_mph: Optional[int] = None,
     ) -> dict[str, Any]:
         """Finalize a chunked live camera upload into a playable faststart MP4 + training sidecar."""
         rid = _safe_slug(recording_id) if (recording_id or "").strip() else ""
@@ -1381,6 +2257,7 @@ class StreamArchiveManager:
                     shutil.copy2(raw_path, mp4_path)
             else:
                 if has_ffmpeg():
+                    # Keep HQ archival master (CRF 18 + audio); lower-quality proxy is built separately for replay/models.
                     rc, err = await _run_ffmpeg(
                         [
                             "-y",
@@ -1391,16 +2268,40 @@ class StreamArchiveManager:
                             "-preset",
                             "veryfast",
                             "-crf",
-                            "21",
+                            "18",
                             "-pix_fmt",
                             "yuv420p",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "128k",
                             "-movflags",
                             "+faststart",
-                            "-an",
                             str(mp4_path),
                         ],
                         timeout_sec=180.0,
                     )
+                    if rc != 0 or not mp4_path.exists() or mp4_path.stat().st_size == 0:
+                        rc, err = await _run_ffmpeg(
+                            [
+                                "-y",
+                                "-i",
+                                str(raw_path),
+                                "-c:v",
+                                "libx264",
+                                "-preset",
+                                "veryfast",
+                                "-crf",
+                                "18",
+                                "-pix_fmt",
+                                "yuv420p",
+                                "-movflags",
+                                "+faststart",
+                                "-an",
+                                str(mp4_path),
+                            ],
+                            timeout_sec=180.0,
+                        )
                     if rc != 0 or not mp4_path.exists() or mp4_path.stat().st_size == 0:
                         logger.warning(
                             "WebM->MP4 finalize failed for %s (rc=%d): %s",
@@ -1453,6 +2354,15 @@ class StreamArchiveManager:
             slim_calls = _summarize_line_calls_for_meta(line_calls)
             meta["line_calls"] = slim_calls
             meta["line_call_count"] = len(slim_calls)
+        self._apply_superlatives_patch(
+            meta,
+            longest_rally_sec=longest_rally_sec,
+            longest_rally_shots=longest_rally_shots,
+            longest_rally_start_sec=longest_rally_start_sec,
+            fastest_shot_mph=fastest_shot_mph,
+        )
+        sup = self._compute_superlatives(meta)
+        meta.update(sup)
         meta["recording_id"] = rid
         meta["filename"] = mp4_path.name
         meta["host_path"] = self._host_path(mp4_path.name)
@@ -1464,6 +2374,9 @@ class StreamArchiveManager:
         self._write_meta(meta_path, meta)
         self._upload_active.discard(rid)
 
+        if size_bytes > 0:
+            self._schedule_post_save_pipeline(rid, include_proxy=True)
+
         return {
             "ok": True,
             "recording_id": rid,
@@ -1474,6 +2387,7 @@ class StreamArchiveManager:
             "duration_sec": duration_sec,
             "status": meta["status"],
             "line_call_count": int(meta.get("line_call_count", 0) or 0),
+            **sup,
         }
 
     def _cleanup_expired_replays(self, ttl_sec: float = 1800.0) -> None:
@@ -1519,6 +2433,11 @@ class StreamArchiveManager:
                     meta = self._read_meta(self.recordings_dir / f"{cand_mp4.stem}.meta.json")
         if mp4_path is None or not mp4_path.exists() or mp4_path.stat().st_size == 0:
             return {"ok": False, "error": "Saved MP4 archive not found on Spark"}
+
+        # Prefer lower-quality proxy MP4 for replay & highlight cutting (leaves HQ master untouched)
+        master_name = mp4_path.name
+        master_stem = mp4_path.stem
+        mp4_path = self._source_video_for_processing(rid or master_stem, mp4_path)
 
         self._replay_dir.mkdir(parents=True, exist_ok=True)
         transfer_id = f"rp_{int(time.time() * 1000)}_{_safe_slug(rid)[:24]}"
@@ -1868,9 +2787,9 @@ class StreamArchiveManager:
             "session_id": sid,
             "mode": effective_mode,
             "filename": (
-                mp4_path.name
+                master_name
                 if effective_mode == "full"
-                else f"{mp4_path.stem}_{effective_mode}.mp4"
+                else f"{master_stem}_{effective_mode}.mp4"
             ),
             "total_bytes": total_bytes,
             "chunk_size": chunk_size,

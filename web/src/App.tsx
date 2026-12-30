@@ -10,6 +10,8 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  addDoc,
+  collection,
   doc,
   getDocFromServer,
   onSnapshot,
@@ -43,7 +45,8 @@ import {
   saveTennisPrefs,
   type TennisPreferences,
 } from './settingsStore';
-import type { BridgeStatus } from './types';
+import { getLocalVideoStorageStats } from './videoStore';
+import type { ArchiveStorageStats, BridgeStatus, StoragePolicy } from './types';
 
 const STALE_THRESHOLD_MS = 120_000;
 
@@ -98,6 +101,8 @@ export default function App() {
   const [posture, setPosture] = useState<DuoPosture>(() => detectDuoPosture());
   const [prefs, setPrefs] = useState<TennisPreferences>(() => loadTennisPrefs());
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | null>(null);
+  const [storageStats, setStorageStats] = useState<ArchiveStorageStats | null>(null);
+  const [deviceCacheBytes, setDeviceCacheBytes] = useState(0);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -303,6 +308,59 @@ export default function App() {
       setSigningIn(false);
     }
   };
+
+  const runSparkStorageReq = useCallback(
+    async (kind: string, payload: Record<string, unknown> = {}, notifyOnDone?: string) => {
+      if (!user || bridgeHealth.state === 'offline') return;
+      try {
+        const reqRef = await addDoc(collection(db, 'tennis_requests'), {
+          kind,
+          ...payload,
+          status: 'pending',
+          requested_by: user.email || '',
+          created_at: serverTimestamp(),
+        });
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(() => { unsub(); resolve(); }, 180_000);
+          const unsub = onSnapshot(reqRef, (snap) => {
+            const d = snap.data() as
+              | { status?: string; result?: { ok?: boolean; storage?: ArchiveStorageStats; [k: string]: unknown } }
+              | undefined;
+            if (!d || d.status === 'pending' || d.status === 'processing') return;
+            window.clearTimeout(timer);
+            unsub();
+            if (d.status === 'done' && d.result) {
+              if (d.result.storage) setStorageStats(d.result.storage);
+              if (kind === 'export_training_manifest' && d.result.ok) {
+                const blob = new Blob([JSON.stringify(d.result, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `linejudge_training_manifest_${new Date().toISOString().slice(0, 10)}.json`;
+                a.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast('success', 'Exported training dataset manifest JSON');
+              } else if (notifyOnDone) {
+                showToast('success', notifyOnDone);
+              }
+            }
+            resolve();
+          });
+        });
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Storage request failed');
+      }
+    },
+    [user, bridgeHealth.state, showToast]
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'settings') return;
+    void getLocalVideoStorageStats().then((st) => setDeviceCacheBytes(st.totalBytes));
+    if (user && bridgeHealth.state !== 'offline') {
+      void runSparkStorageReq('get_storage_status');
+    }
+  }, [activeTab, user, bridgeHealth.state, refreshEpoch, runSparkStorageReq]);
 
   if (!isFirebaseConfigured) {
     return (
@@ -541,6 +599,23 @@ export default function App() {
           bridgeOnline={bridgeHealth.state !== 'offline'}
           bridgeLabel={bridgeHealth.label}
           bridgeLastSeenLabel={formatAgo(bridgeStatus?.last_seen, nowMs)}
+          storageStats={storageStats}
+          deviceCacheBytes={deviceCacheBytes}
+          onUpdateStoragePolicy={(patch: Partial<StoragePolicy>) =>
+            void runSparkStorageReq('update_storage_policy', patch, 'Storage policy saved')
+          }
+          onEnforceStorageCap={() =>
+            void runSparkStorageReq('enforce_storage_cap', {}, 'Storage cap enforced')
+          }
+          onBuildProxies={() => {
+            showToast('info', 'Building missing 720p proxies on Spark…');
+            void runSparkStorageReq('transcode_archive_proxy', { all_missing: true }, 'Model/replay proxies updated');
+          }}
+          onHarvestTraining={() => {
+            showToast('info', 'Harvesting training dataset on Spark…');
+            void runSparkStorageReq('harvest_training_data', { all: true }, 'Training dataset harvested');
+          }}
+          onExportManifest={() => void runSparkStorageReq('export_training_manifest')}
           userEmail={user.email || ''}
           refreshing={refreshing}
           onForceSync={() => void refreshFromServer(true)}

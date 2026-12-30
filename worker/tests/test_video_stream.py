@@ -226,7 +226,8 @@ def test_stream_archive_update_storage_and_delete():
         )
         stats = mgr.storage_stats()
         assert stats["total_files"] == 1
-        assert stats["total_bytes"] == 4096
+        assert stats["masters_bytes"] == 4096
+        assert stats["total_bytes"] >= 4096
         assert stats["disk_free_bytes"] > 0
 
         upd = mgr.update_archive(
@@ -309,3 +310,159 @@ def test_stream_archive_thumbnail_data_url_and_cleanup():
         dele = asyncio.run(mgr.delete_archive(recording_id="20261224_150000_thumb"))
         assert dele["ok"] is True
         assert not thumb.exists()
+
+
+def test_storage_policy_clamps_hard_200gb_cap():
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td) / "recs"
+        tr_dir = Path(td) / "train"
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs", training_dir=tr_dir)
+
+        default_pol = mgr.get_storage_policy()
+        assert default_pol["max_storage_gb"] == 200.0
+        assert default_pol["hard_max_cap_gb"] == 200.0
+        assert default_pol["auto_transcode_proxy"] is True
+        assert default_pol["auto_harvest_training"] is True
+
+        # Trying to exceed 200 GB MUST clamp strictly to 200.0 GB
+        upd = mgr.update_storage_policy(
+            max_storage_gb=500.0,
+            max_training_gb=250.0,
+            auto_transcode_proxy=False,
+            auto_harvest_training=True,
+            protect_starred=True,
+        )
+        assert upd["max_storage_gb"] == 200.0
+        assert upd["max_training_gb"] <= 100.0
+        assert upd["auto_transcode_proxy"] is False
+
+        # Reload from disk
+        mgr2 = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs", training_dir=tr_dir)
+        assert mgr2.get_storage_policy()["max_storage_gb"] == 200.0
+        assert mgr2.get_storage_policy()["auto_transcode_proxy"] is False
+
+
+def test_enforce_storage_cap_eviction_order_and_protections():
+    import os
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td) / "recs"
+        tr_dir = Path(td) / "train"
+        rec_dir.mkdir(parents=True)
+        tr_dir.mkdir(parents=True)
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs", training_dir=tr_dir)
+        # Set tight cap for unit test via policy file directly (< 10 GB normally clamped, test with monkeypatch)
+        mgr.update_storage_policy(max_storage_gb=10.0, max_training_gb=2.0, protect_starred=True)
+
+        # Create 3 fake recordings: old unstarred, starred, and protected
+        def mk_rec(rid: str, size: int, mtime: int, starred: bool = False):
+            mp4 = rec_dir / f"{rid}.mp4"
+            mp4.write_bytes(b"M" * size)
+            os.utime(mp4, (mtime, mtime))
+            px = rec_dir / f"{rid}.proxy.mp4"
+            px.write_bytes(b"P" * (size // 2))
+            os.utime(px, (mtime, mtime))
+            (rec_dir / f"{rid}.meta.json").write_text(
+                json.dumps({"recording_id": rid, "session_id": rid, "starred": starred, "status": "saved"}),
+                encoding="utf-8",
+            )
+            tr = tr_dir / rid
+            tr.mkdir(parents=True, exist_ok=True)
+            (tr / "manifest.json").write_text(json.dumps({"recording_id": rid}), encoding="utf-8")
+            (tr / "blob.bin").write_bytes(b"T" * size)
+            os.utime(tr, (mtime, mtime))
+
+        mk_rec("20261201_000001_old_unstarred", 4096, 1000, starred=False)
+        mk_rec("20261202_000001_starred", 4096, 2000, starred=True)
+        mk_rec("20261224_164722_tennis_1798130841553", 4096, 500, starred=False)
+
+        # Temporarily force cap_bytes tiny via monkeypatching _GIB on module to verify eviction order
+        import video_stream as vs
+        orig_gib = vs._GIB
+        try:
+            vs._GIB = 1000  # 10 GB -> 10000 bytes, 2 GB -> 2000 bytes
+            res = mgr.enforce_storage_cap()
+            assert res["ok"] is True
+            assert res["freed_bytes"] > 0
+            kinds = [e["kind"] for e in res["evicted_items"]]
+            # Training harvest evicted first, then proxies, then unstarred master
+            assert kinds[0] == "training_harvest"
+            # Protected & starred masters MUST survive
+            assert (rec_dir / "20261224_164722_tennis_1798130841553.mp4").exists()
+            assert (rec_dir / "20261202_000001_starred.mp4").exists()
+            # Unstarred old master or its proxy evicted
+            assert not (rec_dir / "20261201_000001_old_unstarred.proxy.mp4").exists()
+        finally:
+            vs._GIB = orig_gib
+
+
+def test_harvest_training_data_and_superlatives():
+    with tempfile.TemporaryDirectory() as td:
+        rec_dir = Path(td) / "recs"
+        tr_dir = Path(td) / "train"
+        rec_dir.mkdir(parents=True)
+        mgr = StreamArchiveManager(rec_dir, host_recordings_dir="/host/recs", training_dir=tr_dir)
+
+        rid = "20261229_120000_harvest_test"
+        mp4 = rec_dir / f"{rid}.mp4"
+        mp4.write_bytes(b"V" * 2048)
+        (rec_dir / f"{rid}.meta.json").write_text(
+            json.dumps(
+                {
+                    "recording_id": rid,
+                    "session_id": "harvest_sess",
+                    "title": "Evening Singles",
+                    "court_mode": "singles",
+                    "source_kind": "live_camera",
+                    "status": "saved",
+                    "duration_sec": 300.0,
+                    "line_calls": [
+                        {"verdict": "OUT", "timestamp_sec": 22.5, "est_speed_mph": 106},
+                        {"verdict": "IN", "timestamp_sec": 45.0, "est_speed_mph": 74},
+                    ],
+                    "rally_annotations": [
+                        {
+                            "id": "r1",
+                            "start_sec": 10.0,
+                            "end_sec": 24.5,
+                            "outcome": "winner",
+                            "verified": True,
+                            "bounces": [
+                                {"ts_sec": 12.0, "side": "far", "call": "IN"},
+                                {"ts_sec": 14.0, "side": "near", "call": "IN"},
+                                {"ts_sec": 16.0, "side": "far", "call": "IN"},
+                            ],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Call harvest (no ffmpeg needed for manifest/index/superlatives on Mac host)
+        res = asyncio.run(mgr.harvest_training_data(recording_id=rid))
+        assert res["ok"] is True
+        sup = res["superlatives"]
+        assert sup["longest_rally_sec"] == 14.5
+        assert sup["longest_rally_shots"] == 3
+        assert sup["longest_rally_start_sec"] == 10.0
+        assert sup["fastest_shot_mph"] == 106
+
+        # Global manifest & index JSONL built
+        assert (tr_dir / rid / "manifest.json").exists()
+        assert (tr_dir / "dataset_index.jsonl").exists()
+        assert (tr_dir / "summary.json").exists()
+
+        mf = mgr.get_training_manifest()
+        assert mf["ok"] is True
+        assert mf["summary"]["harvested_matches"] == 1
+        assert mf["summary"]["total_rallies"] == 1
+        assert mf["summary"]["verified_rallies"] == 1
+        assert mf["summary"]["longest_rally_sec"] == 14.5
+        assert mf["summary"]["fastest_shot_mph"] == 106
+
+        # Check storage breakdown reports training + master bytes under 200 GB cap
+        st = mgr.storage_stats()
+        assert st["masters_bytes"] == 2048
+        assert st["training_bytes"] > 0
+        assert st["cap_bytes"] == 200 * 1024 * 1024 * 1024
+        assert st["total_bytes"] >= st["masters_bytes"] + st["training_bytes"]

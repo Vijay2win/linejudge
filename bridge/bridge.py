@@ -344,13 +344,17 @@ class LineJudgeFirestoreBridge:
                     )
                 elif kind == "stop_stream_archive":
                     sid = str(claimed.get("session_id") or "").strip()
+                    stop_payload: dict[str, Any] = {
+                        "recording_id": str(claimed.get("recording_id") or "").strip(),
+                        "session_id": sid,
+                        "line_calls": claimed.get("line_calls") if isinstance(claimed.get("line_calls"), list) else None,
+                    }
+                    for sk in ("longest_rally_sec", "longest_rally_shots", "longest_rally_start_sec", "fastest_shot_mph"):
+                        if sk in claimed and claimed[sk] is not None:
+                            stop_payload[sk] = claimed[sk]
                     res = await self._worker_post(
                         "/tennis/archive/stop",
-                        {
-                            "recording_id": str(claimed.get("recording_id") or "").strip(),
-                            "session_id": sid,
-                            "line_calls": claimed.get("line_calls") if isinstance(claimed.get("line_calls"), list) else None,
-                        },
+                        stop_payload,
                         timeout_s=25.0,
                     )
                     ms = int((time.monotonic() - t0) * 1000)
@@ -414,13 +418,17 @@ class LineJudgeFirestoreBridge:
                     )
                 elif kind == "finalize_live_archive":
                     sid = str(claimed.get("session_id") or "").strip()
+                    fin_payload: dict[str, Any] = {
+                        "recording_id": str(claimed.get("recording_id") or "").strip(),
+                        "session_id": sid,
+                        "line_calls": claimed.get("line_calls") if isinstance(claimed.get("line_calls"), list) else None,
+                    }
+                    for sk in ("longest_rally_sec", "longest_rally_shots", "longest_rally_start_sec", "fastest_shot_mph"):
+                        if sk in claimed and claimed[sk] is not None:
+                            fin_payload[sk] = claimed[sk]
                     res = await self._worker_post(
                         "/tennis/archive/finalize-upload",
-                        {
-                            "recording_id": str(claimed.get("recording_id") or "").strip(),
-                            "session_id": sid,
-                            "line_calls": claimed.get("line_calls") if isinstance(claimed.get("line_calls"), list) else None,
-                        },
+                        fin_payload,
                         timeout_s=185.0,
                     )
                     ms = int((time.monotonic() - t0) * 1000)
@@ -516,7 +524,20 @@ class LineJudgeFirestoreBridge:
                         "recording_id": str(claimed.get("recording_id") or "").strip(),
                         "session_id": sid,
                     }
-                    for k in ("title", "starred", "notes", "tags", "court_mode", "highlights", "lowlights", "rally_annotations"):
+                    for k in (
+                        "title",
+                        "starred",
+                        "notes",
+                        "tags",
+                        "court_mode",
+                        "highlights",
+                        "lowlights",
+                        "rally_annotations",
+                        "longest_rally_sec",
+                        "longest_rally_shots",
+                        "longest_rally_start_sec",
+                        "fastest_shot_mph",
+                    ):
                         if k in claimed:
                             patch[k] = claimed[k]
                     res = await self._worker_post("/tennis/archive/update", patch, timeout_s=15.0)
@@ -530,6 +551,70 @@ class LineJudgeFirestoreBridge:
                                     await asyncio.to_thread(sref.update, sess_patch)
                             except Exception:
                                 pass
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "get_storage_status":
+                    res = await self._worker_get("/tennis/storage/status", timeout_s=15.0)
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "update_storage_policy":
+                    p_body = {
+                        k: claimed[k]
+                        for k in ("max_storage_gb", "max_training_gb", "auto_transcode_proxy", "auto_harvest_training", "protect_starred")
+                        if k in claimed
+                    }
+                    res = await self._worker_post("/tennis/storage/policy", p_body, timeout_s=30.0)
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "enforce_storage_cap":
+                    res = await self._worker_post("/tennis/storage/enforce", {}, timeout_s=30.0)
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "transcode_archive_proxy":
+                    res = await self._worker_post(
+                        "/tennis/archive/transcode-proxy",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": str(claimed.get("session_id") or "").strip(),
+                            "all_missing": bool(claimed.get("all_missing", False)),
+                            "force": bool(claimed.get("force", False)),
+                        },
+                        timeout_s=240.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "harvest_training_data":
+                    res = await self._worker_post(
+                        "/tennis/training/harvest",
+                        {
+                            "recording_id": str(claimed.get("recording_id") or "").strip(),
+                            "session_id": str(claimed.get("session_id") or "").strip(),
+                            "all": bool(claimed.get("all", False)),
+                        },
+                        timeout_s=240.0,
+                    )
+                    ms = int((time.monotonic() - t0) * 1000)
+                    await asyncio.to_thread(
+                        self.db.collection("tennis_requests").document(req_id).update,
+                        {"status": "done", "result": res, "latency_ms": ms, "completed_at": self._firestore_mod.SERVER_TIMESTAMP},
+                    )
+                elif kind == "export_training_manifest":
+                    res = await self._worker_get("/tennis/training/manifest", timeout_s=20.0)
                     ms = int((time.monotonic() - t0) * 1000)
                     await asyncio.to_thread(
                         self.db.collection("tennis_requests").document(req_id).update,

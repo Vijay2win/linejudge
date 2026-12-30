@@ -1,9 +1,11 @@
 import type { CourtMode, MatchFormat } from './tennisScore';
 
 export type VideoSourceMode = 'camera' | 'stream_url' | 'upload_video';
+export type RecordingQuality = 'high' | 'balanced';
 
 export interface TennisPreferences {
   videoSource: VideoSourceMode;
+  recordingQuality: RecordingQuality;
   cameraFacing: 'user' | 'environment';
   streamUrl: string;
   streamUsername: string;
@@ -22,6 +24,7 @@ const STORAGE_KEY = 'linejudge.prefs.v1';
 
 export const DEFAULT_TENNIS_PREFS: TennisPreferences = {
   videoSource: 'camera',
+  recordingQuality: 'high',
   cameraFacing: 'user',
   streamUrl: '',
   streamUsername: '',
@@ -57,6 +60,7 @@ export function loadTennisPrefs(): TennisPreferences {
           : t.videoSource === 'upload_video'
             ? 'upload_video'
             : 'camera',
+      recordingQuality: t.recordingQuality === 'balanced' ? 'balanced' : 'high',
       cameraFacing: t.cameraFacing === 'environment' ? 'environment' : 'user',
       streamUrl: typeof t.streamUrl === 'string' ? t.streamUrl.trim().slice(0, 2048) : '',
       streamUsername: typeof t.streamUsername === 'string' ? t.streamUsername.slice(0, 128) : '',

@@ -5,6 +5,11 @@ import {
   IconCamera,
   IconClock,
   IconCoach,
+  IconCpu,
+  IconDatabase,
+  IconDownload,
+  IconFlame,
+  IconHardDrive,
   IconMoreHorizontal,
   IconPause,
   IconPlay,
@@ -26,12 +31,14 @@ import { isNativeIOS, nativeSaveVideoBlob } from './nativeBridge';
 import type {
   ArchiveStorageStats,
   RallyAnnotation,
+  StoragePolicy,
   StreamArchiveItem,
   TennisHighlightItem,
   TennisLineCall,
   TennisSessionRecord,
   TennisShotPlacement,
 } from './types';
+import { getLocalVideoStorageStats } from './videoStore';
 import { getCallLabel, isFaultOrOut } from './umpireAudio';
 
 export type ReplayMode = 'full' | 'rallies' | 'highlights';
@@ -85,6 +92,11 @@ export interface MatchHubProps {
       rally_annotations?: RallyAnnotation[];
     }
   ) => void;
+  onUpdateStoragePolicy?: (patch: Partial<StoragePolicy>) => void;
+  onEnforceStorageCap?: () => void;
+  onTranscodeProxy?: (opts: { recordingId?: string; allMissing?: boolean }) => void;
+  onHarvestTraining?: (opts: { recordingId?: string; all?: boolean }) => void;
+  onExportTrainingManifest?: () => void;
   advancedVideoTools?: boolean;
   onDeleteArchive: (arch: StreamArchiveItem, deleteSession: boolean) => void;
   onDeleteSession: (session: TennisSessionRecord, deleteArchive: boolean) => void;
@@ -100,6 +112,7 @@ export interface MatchHubProps {
 }
 
 type MasterFilter = 'all' | 'starred' | 'analyzed' | 'needs_analysis';
+type MasterSort = 'recent' | 'longest' | 'largest';
 export type DetailTab = 'video' | 'stats' | 'court' | 'calls';
 type MomentFilter = 'all' | 'highlights' | 'fixes' | 'calls';
 
@@ -125,6 +138,16 @@ interface UnifiedMatch {
   lineCallCount: number;
   highlightCount: number;
   lowlightCount: number;
+  longestRallySec: number;
+  longestRallyShots: number;
+  longestRallyStartSec: number;
+  fastestShotMph: number;
+  fastestShotSec: number;
+  hasProxy: boolean;
+  proxySizeBytes: number;
+  harvested: boolean;
+  harvestClipCount: number;
+  harvestFrameCount: number;
   hostPath?: string;
   notes: string;
   tags: string[];
@@ -282,6 +305,11 @@ export default function MatchHub({
   onAnalyzeArchive,
   onStopLiveArchive,
   onUpdateArchive,
+  onUpdateStoragePolicy,
+  onEnforceStorageCap,
+  onTranscodeProxy,
+  onHarvestTraining,
+  onExportTrainingManifest,
   onDeleteArchive,
   onDeleteSession,
   onUpdateSessionMoments,
@@ -295,9 +323,11 @@ export default function MatchHub({
   const [detailTab, setDetailTab] = useState<DetailTab>(initialDetailTab || 'video');
   const [videoMode, setVideoMode] = useState<ReplayMode>('full');
   const [filter, setFilter] = useState<MasterFilter>('all');
+  const [sortBy, setSortBy] = useState<MasterSort>('recent');
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [storageOpen, setStorageOpen] = useState(false);
+  const [deviceCacheStats, setDeviceCacheStats] = useState<{ count: number; totalBytes: number; capBytes: number } | null>(null);
   const [menuOpenKey, setMenuOpenKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -328,6 +358,10 @@ export default function MatchHub({
       if (initialDetailTab) setDetailTab(initialDetailTab);
     }
   }, [initialSelectedSessionId, initialDetailTab]);
+
+  useEffect(() => {
+    void getLocalVideoStorageStats().then(setDeviceCacheStats);
+  }, [cachedSessionIds.length, storageOpen]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -371,6 +405,34 @@ export default function MatchHub({
         session?.line_calls?.find((c) => c.key_frame_data_url || c.snapshot_data_url)?.key_frame_data_url ||
         session?.line_calls?.find((c) => c.snapshot_data_url)?.snapshot_data_url;
 
+      let longestRallySec = Number(archive?.longest_rally_sec || 0);
+      let longestRallyShots = Number(archive?.longest_rally_shots || 0);
+      let longestRallyStartSec = Number(archive?.longest_rally_start_sec || 0);
+      let fastestShotMph = Number(archive?.fastest_shot_mph || session?.shot_breakdown?.max_serve_mph || 0);
+      let fastestShotSec = 0;
+
+      for (const r of archive?.rally_annotations || []) {
+        const dur = Math.max(0, Number(r.end_sec || 0) - Number(r.start_sec || 0));
+        if (dur > longestRallySec) {
+          longestRallySec = Number(dur.toFixed(1));
+          longestRallyStartSec = Number(Math.max(0, Number(r.start_sec || 0)).toFixed(1));
+        }
+        const shots = (r.bounces || []).length;
+        if (shots > longestRallyShots) longestRallyShots = shots;
+      }
+      for (const h of session?.highlights || []) {
+        if ((h.speed_mph || 0) > fastestShotMph) {
+          fastestShotMph = Math.round(h.speed_mph || 0);
+          fastestShotSec = Number(h.timestamp_sec || 0);
+        }
+      }
+      for (const c of session?.line_calls || []) {
+        if ((c.est_speed_mph || 0) > fastestShotMph) {
+          fastestShotMph = Math.round(c.est_speed_mph || 0);
+          fastestShotSec = Number(c.timestamp_sec || 0);
+        }
+      }
+
       out.push({
         key: sid,
         sessionId: sid,
@@ -393,6 +455,16 @@ export default function MatchHub({
         lineCallCount: Math.max(session?.line_calls?.length || 0, archive?.line_call_count || 0),
         highlightCount: Math.max(session?.highlights?.length || 0, archive?.highlight_count || 0),
         lowlightCount: Math.max(session?.lowlights?.length || 0, archive?.lowlight_count || 0),
+        longestRallySec,
+        longestRallyShots,
+        longestRallyStartSec,
+        fastestShotMph,
+        fastestShotSec,
+        hasProxy: Boolean(archive?.has_proxy),
+        proxySizeBytes: Number(archive?.proxy_size_bytes || 0),
+        harvested: Boolean(archive?.harvested),
+        harvestClipCount: Number(archive?.harvest_clip_count || 0),
+        harvestFrameCount: Number(archive?.harvest_frame_count || 0),
         hostPath: archive?.host_path || session?.archive_host_path,
         notes: archive?.notes || session?.notes || '',
         tags: archive?.tags || [],
@@ -406,16 +478,49 @@ export default function MatchHub({
     });
   }, [sessions, archives, cachedSet, recordedVideos]);
 
+  const careerRecords = useMemo(() => {
+    let longestRally: UnifiedMatch | null = null;
+    let fastestShot: UnifiedMatch | null = null;
+    let longestMatch: UnifiedMatch | null = null;
+    for (const m of unifiedMatches) {
+      if (m.longestRallySec > 0 && (!longestRally || m.longestRallySec > longestRally.longestRallySec)) {
+        longestRally = m;
+      }
+      if (m.fastestShotMph > 0 && (!fastestShot || m.fastestShotMph > fastestShot.fastestShotMph)) {
+        fastestShot = m;
+      }
+      if (m.durationSec > 0 && (!longestMatch || m.durationSec > longestMatch.durationSec)) {
+        longestMatch = m;
+      }
+    }
+    const ts = storage?.training_summary;
+    const harvestedMatches = ts?.harvested_matches ?? unifiedMatches.filter((m) => m.harvested).length;
+    const totalRallies = ts?.total_rallies ?? unifiedMatches.reduce((acc, m) => acc + (m.archive?.rally_annotation_count || 0), 0);
+    return { longestRally, fastestShot, longestMatch, harvestedMatches, totalRallies };
+  }, [unifiedMatches, storage]);
+
   const filteredMatches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return unifiedMatches.filter((m) => {
+    const list = unifiedMatches.filter((m) => {
       if (filter === 'starred' && !m.isStarred) return false;
       if (filter === 'analyzed' && !m.isAnalyzed) return false;
       if (filter === 'needs_analysis' && m.isAnalyzed) return false;
       if (!q) return true;
       return [m.displayTitle, m.notes, m.grade, m.courtMode, ...m.tags].join(' ').toLowerCase().includes(q);
     });
-  }, [unifiedMatches, filter, search]);
+    return [...list].sort((a, b) => {
+      if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+      if (sortBy === 'longest') {
+        if (b.longestRallySec !== a.longestRallySec) return b.longestRallySec - a.longestRallySec;
+        return b.durationSec - a.durationSec;
+      }
+      if (sortBy === 'largest') {
+        return b.sizeBytes - a.sizeBytes;
+      }
+      if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs;
+      return b.key.localeCompare(a.key);
+    });
+  }, [unifiedMatches, filter, search, sortBy]);
 
   const selectedMatch = useMemo(
     () => (selectedKey ? unifiedMatches.find((m) => m.key === selectedKey) || null : null),
@@ -446,10 +551,15 @@ export default function MatchHub({
   }, [sessions]);
 
   const totalBytes = storage?.total_bytes ?? archives.reduce((s, a) => s + (a.size_bytes || 0), 0);
-  const diskUsedPct =
-    storage && storage.disk_total_bytes > 0
-      ? Math.max(1, Math.min(100, (storage.total_bytes / storage.disk_total_bytes) * 100))
-      : 0;
+  const mastersBytes = storage?.masters_bytes ?? archives.reduce((s, a) => s + (a.size_bytes || 0), 0);
+  const proxiesBytes = storage?.proxies_bytes ?? 0;
+  const trainingBytes = storage?.training_bytes ?? 0;
+  const capBytes = storage?.cap_bytes ?? 200 * 1024 ** 3;
+  const capPct = capBytes > 0 ? Math.min(100, (totalBytes / capBytes) * 100) : 0;
+  const mastersPct = capBytes > 0 ? Math.min(100, (mastersBytes / capBytes) * 100) : 0;
+  const proxiesPct = capBytes > 0 ? Math.min(100 - mastersPct, (proxiesBytes / capBytes) * 100) : 0;
+  const trainingPct = capBytes > 0 ? Math.min(100 - mastersPct - proxiesPct, (trainingBytes / capBytes) * 100) : 0;
+  const activePolicy = storage?.policy;
 
   const beginEdit = (m: UnifiedMatch) => {
     setMenuOpenKey(null);
@@ -531,6 +641,30 @@ export default function MatchHub({
             }}
           >
             {m.isAnalyzed ? 'Re-analyze on Spark' : 'Analyze on Spark'}
+          </button>
+        )}
+        {m.archive && inDetail && bridgeOnline && !m.isLive && onTranscodeProxy && (
+          <button
+            type="button"
+            className="mh-menu-item"
+            onClick={() => {
+              setMenuOpenKey(null);
+              onTranscodeProxy({ recordingId: m.archive!.recording_id });
+            }}
+          >
+            <IconCpu size={14} /> {m.hasProxy ? 'Rebuild 720p Proxy' : 'Build 720p Proxy'}
+          </button>
+        )}
+        {m.archive && bridgeOnline && !m.isLive && onHarvestTraining && (
+          <button
+            type="button"
+            className="mh-menu-item"
+            onClick={() => {
+              setMenuOpenKey(null);
+              onHarvestTraining({ recordingId: m.archive!.recording_id });
+            }}
+          >
+            <IconDatabase size={14} /> {m.harvested ? 'Re-harvest Training Data' : 'Harvest for Training'}
           </button>
         )}
         {inDetail && advancedVideoTools && (
@@ -957,6 +1091,48 @@ export default function MatchHub({
               <div className="mh-rallies-banner">
                 Dead time removed — skipped <strong>{Math.round(cachedModeEntry.trimmedPct || 0)}%</strong>
                 {cachedModeEntry.segmentsCount ? ` across ${cachedModeEntry.segmentsCount} rallies` : ''}
+              </div>
+            )}
+
+            {(m.longestRallySec > 0 || m.fastestShotMph > 0 || m.hasProxy || m.harvested) && (
+              <div className="mh-detail-records">
+                {m.longestRallySec > 0 && (
+                  <button
+                    type="button"
+                    className="mh-record-chip is-interactive"
+                    onClick={() => {
+                      if (!activeVideoUrl) {
+                        onNotify('info', 'Load match video first to jump to the longest rally.');
+                        return;
+                      }
+                      seekTo(m.longestRallyStartSec);
+                    }}
+                  >
+                    <IconFlame size={13} />
+                    <span>
+                      Longest Rally {m.longestRallySec.toFixed(1)}s
+                      {m.longestRallyShots > 0 ? ` · ${m.longestRallyShots} shots` : ''}
+                    </span>
+                  </button>
+                )}
+                {m.fastestShotMph > 0 && (
+                  <span className="mh-record-chip">
+                    <IconBolt size={13} />
+                    <span>Fastest {m.fastestShotMph} mph</span>
+                  </span>
+                )}
+                {m.hasProxy && (
+                  <span className="mh-record-chip is-ok">
+                    <IconCpu size={13} />
+                    <span>HQ + Proxy</span>
+                  </span>
+                )}
+                {m.harvested && (
+                  <span className="mh-record-chip is-ok">
+                    <IconDatabase size={13} />
+                    <span>Harvested ({m.harvestClipCount} clips)</span>
+                  </span>
+                )}
               </div>
             )}
 
@@ -1719,9 +1895,13 @@ export default function MatchHub({
             type="button"
             className={`mh-storage-pill ${storageOpen ? 'is-active' : ''}`}
             onClick={() => setStorageOpen((v) => !v)}
-            title="Storage & Device Cache"
+            title="200 GB Storage Cap & Training Data"
           >
-            {fmtBytes(totalBytes)}
+            <IconHardDrive size={13} />
+            <span>
+              {fmtBytes(totalBytes)}
+              <span className="mh-storage-cap-suffix"> / {Math.round(capBytes / 1024 ** 3)} GB</span>
+            </span>
           </button>
           <button
             type="button"
@@ -1749,21 +1929,23 @@ export default function MatchHub({
         </div>
       )}
 
-      {/* Collapsible Storage Drawer */}
+      {/* Collapsible 200 GB Storage & Training Lab Drawer */}
       {storageOpen && (
         <section className="mh-storage-drawer">
           <div className="mh-storage-top">
             <div>
-              <strong>Spark Archive Storage</strong>
-              <div className="muted" style={{ fontSize: 12 }}>
-                {storage?.total_files ?? archives.length} videos · {fmtBytes(totalBytes)} used
-                {storage && storage.disk_free_bytes > 0 ? ` · ${fmtBytes(storage.disk_free_bytes)} free` : ''}
+              <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconHardDrive size={14} /> Storage &amp; Training Data
+              </strong>
+              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                {fmtBytes(totalBytes)} of {Math.round(capBytes / 1024 ** 3)} GB cap ({capPct.toFixed(1)}%)
+                {deviceCacheStats ? ` · Device cache ${fmtBytes(deviceCacheStats.totalBytes)} / 1.5 GB` : ''}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {cachedSessionIds.length > 0 && (
                 <button type="button" className="mh-btn-ghost-sm" onClick={onClearDeviceCache}>
-                  🧹 Clear Device Cache ({cachedSessionIds.length})
+                  Clear Device Cache ({cachedSessionIds.length})
                 </button>
               )}
               <button type="button" className="mh-btn-ghost-sm" onClick={() => setStorageOpen(false)}>
@@ -1771,11 +1953,78 @@ export default function MatchHub({
               </button>
             </div>
           </div>
-          {diskUsedPct > 0 && (
-            <div className="mh-meter">
-              <div className="mh-meter-fill" style={{ width: `${diskUsedPct}%`, background: '#3b82f6' }} />
+
+          <div className="storage-seg-bar" aria-label="Storage breakdown">
+            {mastersPct > 0 && <div className="storage-seg is-masters" style={{ width: `${Math.max(1.5, mastersPct)}%` }} />}
+            {proxiesPct > 0 && <div className="storage-seg is-proxies" style={{ width: `${Math.max(1, proxiesPct)}%` }} />}
+            {trainingPct > 0 && <div className="storage-seg is-training" style={{ width: `${Math.max(1, trainingPct)}%` }} />}
+          </div>
+          <div className="storage-legend-row">
+            <span><i className="storage-dot is-masters" /> HQ Masters {fmtBytes(mastersBytes)}</span>
+            <span><i className="storage-dot is-proxies" /> Proxies {fmtBytes(proxiesBytes)}</span>
+            <span><i className="storage-dot is-training" /> Training {fmtBytes(trainingBytes)}</span>
+          </div>
+
+          <div className="storage-controls-row">
+            {onUpdateStoragePolicy && (
+              <div className="storage-cap-pills" role="group" aria-label="Storage cap">
+                {[50, 100, 150, 200].map((gb) => (
+                  <button
+                    key={gb}
+                    type="button"
+                    className={`storage-cap-btn ${Math.round(activePolicy?.max_storage_gb ?? 200) === gb ? 'is-active' : ''}`}
+                    disabled={!bridgeOnline}
+                    onClick={() => onUpdateStoragePolicy({ max_storage_gb: gb })}
+                  >
+                    {gb} GB
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="storage-actions-row">
+              {onHarvestTraining && (
+                <button
+                  type="button"
+                  className="mh-btn-ghost-sm"
+                  disabled={!bridgeOnline}
+                  onClick={() => onHarvestTraining({ all: true })}
+                >
+                  <IconDatabase size={12} /> Harvest All
+                </button>
+              )}
+              {onTranscodeProxy && (
+                <button
+                  type="button"
+                  className="mh-btn-ghost-sm"
+                  disabled={!bridgeOnline}
+                  onClick={() => onTranscodeProxy({ allMissing: true })}
+                >
+                  <IconCpu size={12} /> Build Proxies
+                </button>
+              )}
+              {onEnforceStorageCap && (
+                <button
+                  type="button"
+                  className="mh-btn-ghost-sm"
+                  disabled={!bridgeOnline}
+                  onClick={onEnforceStorageCap}
+                >
+                  Enforce Cap
+                </button>
+              )}
+              {onExportTrainingManifest && (
+                <button
+                  type="button"
+                  className="mh-btn-ghost-sm"
+                  disabled={!bridgeOnline}
+                  onClick={onExportTrainingManifest}
+                >
+                  <IconDownload size={12} /> Manifest
+                </button>
+              )}
             </div>
-          )}
+          </div>
+
           {archives.length > 0 && (
             <div className="mh-storage-list">
               {archives.slice(0, 6).map((a) => {
@@ -1785,7 +2034,12 @@ export default function MatchHub({
                   <div key={a.recording_id} className="mh-storage-row">
                     <div className="mh-storage-row-info">
                       <span>{buildFriendlyTitle(a.title || '', a.court_mode || '', a.source_kind === 'live_camera' ? 'live_camera' : 'remote_stream', parseTimestampMs(a.started_at) || parseFilenameDateMs(a.filename))}</span>
-                      <span className="muted">{fmtBytes(a.size_bytes)}</span>
+                      <span className="muted">
+                        {fmtBytes(a.size_bytes)}
+                        {a.has_proxy ? ` · Proxy ${fmtBytes(a.proxy_size_bytes || 0)}` : ''}
+                        {a.harvested ? ' · Harvested' : ''}
+                        {a.protected ? ' · Protected' : ''}
+                      </span>
                     </div>
                     {!confirming ? (
                       <button
@@ -1824,26 +2078,127 @@ export default function MatchHub({
         </section>
       )}
 
-      {/* 4 Filter Pills */}
-      <div className="mh-filter-row" role="tablist" aria-label="Filter matches">
-        {(
-          [
-            ['all', 'All', null],
-            ['starred', 'Starred', <IconStar key="s" size={13} />],
-            ['analyzed', 'Analyzed', <IconSparkles key="a" size={13} />],
-            ['needs_analysis', 'Unanalyzed', <IconClock key="u" size={13} />],
-          ] as Array<[MasterFilter, string, React.ReactNode]>
-        ).map(([k, lbl, icon]) => (
+      {/* Career Records Strip ("Longest" & Training Data) */}
+      {(careerRecords.longestRally || careerRecords.fastestShot || careerRecords.longestMatch || careerRecords.harvestedMatches > 0) && (
+        <section className="mh-records-strip" aria-label="Match records">
           <button
-            key={k}
             type="button"
-            className={`mh-pill ${filter === k ? 'is-active' : ''}`}
-            onClick={() => setFilter(k)}
+            className="mh-record-card"
+            disabled={!careerRecords.longestRally}
+            onClick={() => {
+              const target = careerRecords.longestRally;
+              if (!target) return;
+              setSelectedKey(target.key);
+              setDetailTab('video');
+            }}
           >
-            {icon}
-            <span>{lbl}</span>
+            <span className="mh-record-lbl"><IconFlame size={13} /> Longest Rally</span>
+            <strong className="mh-record-val">
+              {careerRecords.longestRally
+                ? `${careerRecords.longestRally.longestRallySec.toFixed(1)}s`
+                : '--'}
+            </strong>
+            <span className="mh-record-sub">
+              {careerRecords.longestRally
+                ? careerRecords.longestRally.longestRallyShots > 0
+                  ? `${careerRecords.longestRally.longestRallyShots} shots`
+                  : careerRecords.longestRally.displayTitle
+                : 'Auto-tracked live'}
+            </span>
           </button>
-        ))}
+
+          <button
+            type="button"
+            className="mh-record-card"
+            disabled={!careerRecords.fastestShot}
+            onClick={() => {
+              const target = careerRecords.fastestShot;
+              if (!target) return;
+              setSelectedKey(target.key);
+              setDetailTab('video');
+            }}
+          >
+            <span className="mh-record-lbl"><IconBolt size={13} /> Fastest Shot</span>
+            <strong className="mh-record-val">
+              {careerRecords.fastestShot ? `${careerRecords.fastestShot.fastestShotMph} mph` : '--'}
+            </strong>
+            <span className="mh-record-sub">
+              {careerRecords.fastestShot ? careerRecords.fastestShot.displayTitle : 'Estimated on-device'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="mh-record-card"
+            disabled={!careerRecords.longestMatch}
+            onClick={() => {
+              const target = careerRecords.longestMatch;
+              if (!target) return;
+              setSelectedKey(target.key);
+              setDetailTab('video');
+            }}
+          >
+            <span className="mh-record-lbl"><IconClock size={13} /> Longest Match</span>
+            <strong className="mh-record-val">
+              {careerRecords.longestMatch ? fmtDur(careerRecords.longestMatch.durationSec) : '--'}
+            </strong>
+            <span className="mh-record-sub">
+              {careerRecords.longestMatch ? careerRecords.longestMatch.displayTitle : 'HQ archival masters'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="mh-record-card"
+            onClick={() => setStorageOpen(true)}
+          >
+            <span className="mh-record-lbl"><IconDatabase size={13} /> Training Set</span>
+            <strong className="mh-record-val">
+              {careerRecords.harvestedMatches} {careerRecords.harvestedMatches === 1 ? 'match' : 'matches'}
+            </strong>
+            <span className="mh-record-sub">
+              {careerRecords.totalRallies > 0
+                ? `${careerRecords.totalRallies} rallies · ${fmtBytes(trainingBytes)}`
+                : `${fmtBytes(totalBytes)} / ${Math.round(capBytes / 1024 ** 3)} GB`}
+            </span>
+          </button>
+        </section>
+      )}
+
+      {/* 4 Filter Pills + Sort Selector */}
+      <div className="mh-filter-bar">
+        <div className="mh-filter-row" role="tablist" aria-label="Filter matches">
+          {(
+            [
+              ['all', 'All', null],
+              ['starred', 'Starred', <IconStar key="s" size={13} />],
+              ['analyzed', 'Analyzed', <IconSparkles key="a" size={13} />],
+              ['needs_analysis', 'Unanalyzed', <IconClock key="u" size={13} />],
+            ] as Array<[MasterFilter, string, React.ReactNode]>
+          ).map(([k, lbl, icon]) => (
+            <button
+              key={k}
+              type="button"
+              className={`mh-pill ${filter === k ? 'is-active' : ''}`}
+              onClick={() => setFilter(k)}
+            >
+              {icon}
+              <span>{lbl}</span>
+            </button>
+          ))}
+        </div>
+        <div className="mh-sort-seg" role="group" aria-label="Sort matches">
+          {([['recent', 'Recent'], ['longest', 'Longest'], ['largest', 'Largest']] as Array<[MasterSort, string]>).map(([k, lbl]) => (
+            <button
+              key={k}
+              type="button"
+              className={`mh-sort-btn ${sortBy === k ? 'is-active' : ''}`}
+              onClick={() => setSortBy(k)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Compact Progress Strip */}
@@ -1999,7 +2354,10 @@ export default function MatchHub({
                   <div className="mh-card-meta">
                     {[
                       m.sizeBytes > 0 ? fmtBytes(m.sizeBytes) : '',
-                      m.isCached ? '📱 Cached' : '',
+                      m.hasProxy ? 'HQ+Proxy' : '',
+                      m.harvested ? 'Harvested' : '',
+                      m.longestRallySec > 0 ? `Longest ${m.longestRallySec.toFixed(1)}s` : '',
+                      m.isCached ? 'Cached' : '',
                       m.lineCallCount > 0 ? `${m.lineCallCount} calls` : '',
                       m.highlightCount > 0 ? `${m.highlightCount} highlights` : '',
                     ]

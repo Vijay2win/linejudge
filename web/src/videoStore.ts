@@ -6,7 +6,8 @@
 const DB_NAME = 'linejudge_match_videos';
 const DB_VERSION = 1;
 const STORE_NAME = 'videos';
-const MAX_STORED = 10;
+const MAX_STORED = 12;
+const MAX_DEVICE_BYTES = Math.round(1.5 * 1024 * 1024 * 1024); // 1.5 GiB local browser cache cap
 
 interface StoredVideoRecord {
   sessionId: string;
@@ -35,7 +36,9 @@ function openVideoDb(): Promise<IDBDatabase | null> {
   });
 }
 
-function listAllMeta(db: IDBDatabase): Promise<Array<{ sessionId: string; savedAt: number }>> {
+function listAllMeta(
+  db: IDBDatabase
+): Promise<Array<{ sessionId: string; savedAt: number; sizeBytes: number }>> {
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readonly');
@@ -44,7 +47,11 @@ function listAllMeta(db: IDBDatabase): Promise<Array<{ sessionId: string; savedA
         const rows = (req.result || []) as StoredVideoRecord[];
         resolve(
           rows
-            .map((r) => ({ sessionId: r.sessionId, savedAt: Number(r.savedAt || 0) }))
+            .map((r) => ({
+              sessionId: r.sessionId,
+              savedAt: Number(r.savedAt || 0),
+              sizeBytes: Number(r.sizeBytes || (r.blob instanceof Blob ? r.blob.size : 0)),
+            }))
             .sort((a, b) => a.savedAt - b.savedAt)
         );
       };
@@ -55,16 +62,14 @@ function listAllMeta(db: IDBDatabase): Promise<Array<{ sessionId: string; savedA
   });
 }
 
-async function pruneOldest(db: IDBDatabase, keepCount: number): Promise<void> {
-  const metas = await listAllMeta(db);
-  if (metas.length <= keepCount) return;
-  const drop = metas.slice(0, metas.length - keepCount);
+async function deleteSessionIds(db: IDBDatabase, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      for (const item of drop) {
-        store.delete(item.sessionId);
+      for (const id of ids) {
+        store.delete(id);
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -72,6 +77,30 @@ async function pruneOldest(db: IDBDatabase, keepCount: number): Promise<void> {
       resolve();
     }
   });
+}
+
+async function pruneOldest(db: IDBDatabase, keepCount: number): Promise<void> {
+  const metas = await listAllMeta(db);
+  if (metas.length <= keepCount) return;
+  const drop = metas.slice(0, metas.length - keepCount).map((m) => m.sessionId);
+  await deleteSessionIds(db, drop);
+}
+
+async function enforceDeviceCap(
+  db: IDBDatabase,
+  maxCount = MAX_STORED,
+  maxBytes = MAX_DEVICE_BYTES
+): Promise<void> {
+  const metas = await listAllMeta(db);
+  let total = metas.reduce((acc, m) => acc + m.sizeBytes, 0);
+  const drop: string[] = [];
+  let idx = 0;
+  while ((metas.length - drop.length > maxCount || total > maxBytes) && idx < metas.length - 1) {
+    drop.push(metas[idx].sessionId);
+    total -= metas[idx].sizeBytes;
+    idx += 1;
+  }
+  await deleteSessionIds(db, drop);
 }
 
 function putRecord(db: IDBDatabase, rec: StoredVideoRecord): Promise<'ok' | 'quota' | 'error'> {
@@ -117,7 +146,7 @@ export async function saveMatchVideo(
       status = await putRecord(db, rec);
     }
     if (status === 'ok') {
-      await pruneOldest(db, MAX_STORED);
+      await enforceDeviceCap(db, MAX_STORED, MAX_DEVICE_BYTES);
       return true;
     }
     return false;
@@ -175,6 +204,25 @@ export async function listStoredMatchVideoIds(): Promise<string[]> {
   try {
     const metas = await listAllMeta(db);
     return metas.reverse().map((m) => m.sessionId);
+  } finally {
+    db.close();
+  }
+}
+
+export async function getLocalVideoStorageStats(): Promise<{
+  count: number;
+  totalBytes: number;
+  capBytes: number;
+}> {
+  const db = await openVideoDb();
+  if (!db) return { count: 0, totalBytes: 0, capBytes: MAX_DEVICE_BYTES };
+  try {
+    const metas = await listAllMeta(db);
+    return {
+      count: metas.length,
+      totalBytes: metas.reduce((acc, m) => acc + m.sizeBytes, 0),
+      capBytes: MAX_DEVICE_BYTES,
+    };
   } finally {
     db.close();
   }
